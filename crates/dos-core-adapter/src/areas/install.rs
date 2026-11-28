@@ -6,6 +6,10 @@
 //! lists the client registry for a fake OS and environment. Everything happens under
 //! a fresh temporary directory through an explicit `Env`; nothing reads or writes the
 //! real home. Any host failure (no temp dir, I/O) is `internal_error`.
+//!
+//! Supersession (spec/CONFORMANCE.md): this adapter is never an oracle, so the runner does
+//! not send it the vectors a newer vector `supersedes`; it implements the corrected behaviour
+//! (E12) and is checked against the superseding vectors only.
 
 use std::fs;
 use std::path::{Path, PathBuf};

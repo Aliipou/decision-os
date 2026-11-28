@@ -149,6 +149,16 @@ pub fn format_number(n: &Number) -> Result<String, NonFinite> {
     }
 }
 
+/// A number as it was written in the source; refused when Python would print it as
+/// `Infinity`.
+fn raw_number(n: &Number) -> Result<String, NonFinite> {
+    let lex = n.as_str();
+    if lex.contains(['.', 'e', 'E']) && !lex.parse::<f64>().is_ok_and(f64::is_finite) {
+        return Err(NonFinite(lex.to_string()));
+    }
+    Ok(lex.to_string())
+}
+
 /// Python's `repr(float)` for a finite double: the shortest round-trip digits, fixed
 /// notation when the decimal point position is in -3..=16, else `d.ddde+XX`.
 pub fn py_float_repr(f: f64) -> String {
@@ -198,7 +208,15 @@ pub fn py_float_repr(f: f64) -> String {
 /// `json.dumps(value, indent=indent, ensure_ascii=ascii)`.
 pub fn dumps(value: &Value, indent: &Indent, ascii: bool) -> Result<String, NonFinite> {
     let mut out = String::new();
-    write_value(&mut out, value, &indent.unit(), 0, ascii)?;
+    write_value(&mut out, value, &indent.unit(), 0, ascii, false)?;
+    Ok(out)
+}
+
+/// Like [`dumps`], but every number is written as its source lexeme, byte for byte
+/// (RT-INSTALL-7). Non-finite numbers are still refused.
+pub fn dumps_raw(value: &Value, indent: &Indent, ascii: bool) -> Result<String, NonFinite> {
+    let mut out = String::new();
+    write_value(&mut out, value, &indent.unit(), 0, ascii, true)?;
     Ok(out)
 }
 
@@ -233,17 +251,21 @@ fn write_compact(out: &mut String, v: &Value) -> Result<(), NonFinite> {
             }
             out.push('}');
         }
-        other => write_scalar(out, other, true)?,
+        other => write_scalar(out, other, true, false)?,
     }
     Ok(())
 }
 
-fn write_scalar(out: &mut String, v: &Value, ascii: bool) -> Result<(), NonFinite> {
+fn write_scalar(out: &mut String, v: &Value, ascii: bool, raw: bool) -> Result<(), NonFinite> {
     match v {
         Value::Null => out.push_str("null"),
         Value::Bool(true) => out.push_str("true"),
         Value::Bool(false) => out.push_str("false"),
-        Value::Number(n) => out.push_str(&format_number(n)?),
+        Value::Number(n) => out.push_str(&if raw {
+            raw_number(n)?
+        } else {
+            format_number(n)?
+        }),
         Value::String(s) => push_string(out, s, ascii),
         Value::Array(_) | Value::Object(_) => {}
     }
@@ -263,6 +285,7 @@ fn write_value(
     unit: &str,
     level: usize,
     ascii: bool,
+    raw: bool,
 ) -> Result<(), NonFinite> {
     match v {
         Value::Array(a) if a.is_empty() => out.push_str("[]"),
@@ -274,13 +297,13 @@ fn write_value(
                     out.push(',');
                 }
                 newline(out, unit, level + 1);
-                write_value(out, x, unit, level + 1, ascii)?;
+                write_value(out, x, unit, level + 1, ascii, raw)?;
             }
             newline(out, unit, level);
             out.push(']');
         }
-        Value::Object(m) => write_object(out, m, unit, level, ascii)?,
-        other => write_scalar(out, other, ascii)?,
+        Value::Object(m) => write_object(out, m, unit, level, ascii, raw)?,
+        other => write_scalar(out, other, ascii, raw)?,
     }
     Ok(())
 }
@@ -291,6 +314,7 @@ fn write_object(
     unit: &str,
     level: usize,
     ascii: bool,
+    raw: bool,
 ) -> Result<(), NonFinite> {
     out.push('{');
     for (i, (k, x)) in m.iter().enumerate() {
@@ -300,7 +324,7 @@ fn write_object(
         newline(out, unit, level + 1);
         push_string(out, k, ascii);
         out.push_str(": ");
-        write_value(out, x, unit, level + 1, ascii)?;
+        write_value(out, x, unit, level + 1, ascii, raw)?;
     }
     newline(out, unit, level);
     out.push('}');

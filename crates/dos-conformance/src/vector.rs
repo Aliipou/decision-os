@@ -20,6 +20,9 @@ pub struct Vector {
     pub expected: Output,
     pub oracle_expected: Option<Output>,
     pub gap: Option<String>,
+    pub divergence: Option<String>,
+    /// Old vectors of the same area that this one replaces for non-oracle adapters.
+    pub supersedes: Vec<String>,
     pub source: String,
     pub path: PathBuf,
 }
@@ -83,6 +86,9 @@ pub fn load_all(root: &Path) -> Result<BTreeMap<String, Vec<Vector>>, Vec<String
         }
     }
     if errors.is_empty() {
+        errors = check_supersedes(&areas);
+    }
+    if errors.is_empty() {
         Ok(areas)
     } else {
         Err(errors)
@@ -141,7 +147,7 @@ fn load_area(area: &str, dir: &Path) -> Result<Vec<Vector>, Vec<String>> {
 }
 
 const REQUIRED: [&str; 6] = ["v", "area", "name", "input", "expected", "source"];
-const OPTIONAL: [&str; 3] = ["oracle_expected", "gap", "divergence"];
+const OPTIONAL: [&str; 4] = ["oracle_expected", "gap", "divergence", "supersedes"];
 
 fn load_one(area: &str, stem: &str, path: &Path) -> Result<Vector, String> {
     let size = fs::metadata(path).map_err(|e| e.to_string())?.len();
@@ -187,6 +193,7 @@ fn load_one(area: &str, stem: &str, path: &Path) -> Result<Vector, String> {
     let v_name = field_str("name")?.unwrap_or_default();
     let source = field_str("source")?.unwrap_or_default();
     let gap = field_str("gap")?;
+    let divergence = field_str("divergence")?;
     if v_area != area {
         return Err(format!(
             "area {v_area:?} does not match its directory {area:?}"
@@ -214,6 +221,13 @@ fn load_one(area: &str, stem: &str, path: &Path) -> Result<Vector, String> {
     };
     let expected = parse_expected("expected")?.ok_or("missing field \"expected\"")?;
     let oracle_expected = parse_expected("oracle_expected")?;
+    let supersedes = parse_supersedes(&j, stem)?;
+    if !supersedes.is_empty() && oracle_expected.is_none() && gap.is_none() && divergence.is_none()
+    {
+        return Err(
+            "\"supersedes\" needs \"oracle_expected\", \"gap\" or \"divergence\" to say why".into(),
+        );
+    }
     Ok(Vector {
         area: area.to_owned(),
         name: stem.to_owned(),
@@ -221,9 +235,83 @@ fn load_one(area: &str, stem: &str, path: &Path) -> Result<Vector, String> {
         expected,
         oracle_expected,
         gap,
+        divergence,
+        supersedes,
         source,
         path: path.to_owned(),
     })
+}
+
+/// The `"supersedes"` field: a non-empty array of distinct, valid names (or absent).
+fn parse_supersedes(j: &Json, stem: &str) -> Result<Vec<String>, String> {
+    let Some(v) = j.get("supersedes") else {
+        return Ok(Vec::new());
+    };
+    let items = v
+        .as_array()
+        .filter(|a| !a.is_empty())
+        .ok_or("\"supersedes\" must be a non-empty array of vector names")?;
+    let mut out: Vec<String> = Vec::new();
+    for item in items {
+        let name = item
+            .as_string()
+            .filter(|s| valid_ident(s))
+            .ok_or("\"supersedes\" entries must be valid vector names")?;
+        if name == stem {
+            return Err("a vector cannot supersede itself".into());
+        }
+        if out.contains(&name) {
+            return Err(format!("\"supersedes\" names {name:?} twice"));
+        }
+        out.push(name);
+    }
+    Ok(out)
+}
+
+/// Cross-vector checks: every target exists in the same area, and none is itself a
+/// superseding vector (no chains, no cycles).
+fn check_supersedes(areas: &BTreeMap<String, Vec<Vector>>) -> Vec<String> {
+    let mut errors = Vec::new();
+    for (area, vs) in areas {
+        for v in vs {
+            for target in &v.supersedes {
+                let Some(t) = vs.iter().find(|t| &t.name == target) else {
+                    let elsewhere = areas
+                        .iter()
+                        .any(|(a, o)| a != area && o.iter().any(|t| &t.name == target));
+                    let why = if elsewhere {
+                        "is in another area"
+                    } else {
+                        "does not exist"
+                    };
+                    errors.push(format!(
+                        "{}: supersedes {target:?}, which {why} (it must be a vector of area {area:?})",
+                        v.path.display()
+                    ));
+                    continue;
+                };
+                if !t.supersedes.is_empty() {
+                    errors.push(format!(
+                        "{}: supersedes {target:?}, which itself supersedes others (chains and cycles are refused)",
+                        v.path.display()
+                    ));
+                }
+            }
+        }
+    }
+    errors
+}
+
+/// Names of the vectors in `vs` that some other vector supersedes, each with the names
+/// of its superseders. Non-oracle adapters do not run these; the oracle still does.
+pub fn superseded_by(vs: &[Vector]) -> BTreeMap<&str, Vec<&str>> {
+    let mut m: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for v in vs {
+        for t in &v.supersedes {
+            m.entry(t.as_str()).or_default().push(v.name.as_str());
+        }
+    }
+    m
 }
 
 #[cfg(test)]

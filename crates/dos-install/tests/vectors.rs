@@ -337,15 +337,91 @@ fn replay_registry(v: &Value) -> R<Vec<String>> {
     Ok(fails)
 }
 
+/// Old vectors that a newer vector names in `"supersedes"` (spec/CONFORMANCE.md): the Rust
+/// implementation is not an oracle, so it is checked against the superseding vectors only.
+/// A target that is missing, in another area, itself, or itself superseding is an error.
+fn superseded_names(vectors: &[Value]) -> R<Vec<String>> {
+    let names: Vec<&str> = vectors
+        .iter()
+        .filter_map(|v| v.get("name")?.as_str())
+        .collect();
+    let mut out = Vec::new();
+    for v in vectors {
+        let me = s(v, "name")?;
+        let Some(list) = v.get("supersedes") else {
+            continue;
+        };
+        let list = list
+            .as_array()
+            .filter(|l| !l.is_empty())
+            .ok_or_else(|| format!("{me}: supersedes must be a non-empty array"))?;
+        if v.get("oracle_expected").is_none()
+            && v.get("gap").is_none()
+            && v.get("divergence").is_none()
+        {
+            return Err(
+                format!("{me}: supersedes without oracle_expected, gap or divergence").into(),
+            );
+        }
+        for t in list {
+            let t = t
+                .as_str()
+                .ok_or_else(|| format!("{me}: supersedes entry is not a string"))?;
+            if t == me || !names.contains(&t) {
+                return Err(format!(
+                    "{me}: supersedes {t:?}, which is itself or not an install vector"
+                )
+                .into());
+            }
+            let target = vectors
+                .iter()
+                .find(|x| x.get("name").and_then(Value::as_str) == Some(t));
+            if target.is_some_and(|x| x.get("supersedes").is_some()) {
+                return Err(
+                    format!("{me}: supersedes {t:?}, which itself supersedes (chain)").into(),
+                );
+            }
+            out.push(t.to_string());
+        }
+    }
+    Ok(out)
+}
+
+/// E12: these six vectors encode the oracle behaviour that RT-INSTALL-1/2/3/5/6/7 fix. Each
+/// must stay superseded, or the fixes would silently be un-pinned.
+const MUST_BE_SUPERSEDED: [&str; 6] = [
+    "json-wrapped-without-original-command",
+    "codex-wrapped-without-original-command",
+    "json-duplicate-keys",
+    "json-duplicate-keys-app-edit",
+    "json-numbers-python-format",
+    "json-remote-entries-untouched",
+];
+
 #[test]
 fn every_install_vector_matches_byte_for_byte() -> R<()> {
     let vectors = load_vectors()?;
     assert!(vectors.len() >= 40, "only {} vectors", vectors.len());
+    let superseded = superseded_names(&vectors)?;
+    for old in MUST_BE_SUPERSEDED {
+        assert!(
+            superseded.iter().any(|n| n == old),
+            "{old} is not superseded"
+        );
+    }
+    let mut skipped = 0;
     let mut fails = Vec::new();
     let mut runs = 0;
     let mut regs = 0;
     for v in &vectors {
         assert_eq!(v.get("area").and_then(Value::as_str), Some("install"));
+        if let Some(n) = v.get("name").and_then(Value::as_str)
+            && superseded.iter().any(|x| x == n)
+        {
+            skipped += 1;
+            eprintln!("superseded {n:?}: not replayed (the superseding vector pins the behaviour)");
+            continue;
+        }
         assert!(
             v.get("source").is_some(),
             "{:?} has no source",
@@ -372,7 +448,7 @@ fn every_install_vector_matches_byte_for_byte() -> R<()> {
         }
     }
     eprintln!(
-        "{} vectors: {runs} run, {regs} registry, {} failure(s)",
+        "{} vectors: {runs} run, {regs} registry, {skipped} superseded, {} failure(s)",
         vectors.len(),
         fails.len()
     );

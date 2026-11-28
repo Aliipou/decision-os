@@ -18,6 +18,8 @@ expected value is a spec change, not an edit.
   "expected": { "...": "what the spec requires" },
   "oracle_expected": { "...": "optional: what the oracle does, when it diverges" },
   "gap": "optional: KNOWN_GAPS id this case closes, e.g. DM-2",
+  "divergence": "optional: prose on how the oracle differs",
+  "supersedes": ["optional: old vector names of the same area"],
   "source": "where the case comes from (RFC section, oracle test, red-team finding)"
 }
 ```
@@ -28,6 +30,29 @@ expected value is a spec change, not an edit.
 - `oracle_expected` exists only for deliberate divergences (see `KNOWN_GAPS.md`). The
   oracle adapter is checked against `oracle_expected` when present, else `expected`;
   every other adapter is checked against `expected`.
+- `supersedes` (optional, on a NEW vector) lists vectors of the same area whose expected
+  value is wrong or outdated for a corrected implementation. See Supersession below.
+
+## Supersession
+
+Existing vectors are never edited, so a deliberate fix that changes what the oracle does is
+recorded by adding a new vector that names the old one: `"supersedes": ["<old name>", ...]`.
+A non-empty list of distinct names; the superseding vector must carry `oracle_expected`,
+`gap` or `divergence` text saying why.
+
+- Non-oracle adapter: a vector named in some other vector's `supersedes` is not run. The
+  runner prints `superseded  <area>/<name>  (superseded by <name>)` for it, lists it in the
+  JSON report with status `superseded`, and counts it in the summary (`superseded N`). It is
+  never silently dropped.
+- Oracle mode (`--oracle`, or manifest `oracle: true`): superseded vectors still run, against
+  their own `oracle_expected` or `expected`, and the superseding vectors are checked against
+  `oracle_expected` as before.
+- Hard loader errors (nothing runs, exit 2): a target that does not exist, is in another area,
+  or is the vector itself; a target that itself supersedes others (chains and cycles); a
+  malformed or empty list; a superseding vector with no `oracle_expected`, `gap` or
+  `divergence`.
+- Native test suites that replay vectors themselves (for example `dos-install`) apply the
+  same rule for a non-oracle implementation.
 
 ## Adapter protocol
 
