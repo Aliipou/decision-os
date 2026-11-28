@@ -379,6 +379,7 @@ fn sha256_16(text: &str) -> String {
 
 /// `parse_policy(text, source=source)`.
 pub fn parse_policy(text: &str, source: &str) -> Result<GatewayPolicy, PolicyError> {
+    crate::toml10::check(text).map_err(|m| PolicyError(format!("{source}: invalid TOML: {m}")))?;
     let doc: toml_edit::Document<String> = text.parse().map_err(|e: toml_edit::TomlError| {
         PolicyError(format!("{source}: invalid TOML: {}", e.message()))
     })?;

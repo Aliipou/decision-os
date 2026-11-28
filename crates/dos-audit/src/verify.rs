@@ -203,7 +203,7 @@ fn verify_line(
         // (everything written after the anchor was written by a signing sink).
         None if opts.python_compat
             && str_field(&m, "kid").is_none()
-            && !opts.anchor.as_ref().is_some_and(|a| index as u64 > a.seq) => {}
+            && opts.anchor.as_ref().is_none_or(|a| index as u64 <= a.seq) => {}
         None => return Err(err(n, VerifyErrorKind::MissingSignature)),
         Some(sig_hex) => {
             let bad = || err(n, VerifyErrorKind::BadSignature);

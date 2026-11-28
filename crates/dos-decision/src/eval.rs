@@ -205,7 +205,39 @@ pub fn classify_tool(name: &str, hints: &[String]) -> ToolKind {
     ToolKind::Unknown
 }
 
-fn arg_matches(value: &Value, patterns: &[String], env: &dyn PathEnv) -> bool {
+/// Divergence from the oracle (RT-DEC-03, approved in ESCALATION.md E11): for a DENY rule, an
+/// array or object argument also matches when ANY string leaf inside it matches (as a plain
+/// string, so path patterns normalise the leaf). This only widens what deny catches. Allow and
+/// ask rules keep the oracle behaviour (match the compact JSON text), so a wrapped value can
+/// never newly satisfy an allow rule.
+fn arg_matches(value: &Value, patterns: &[String], env: &dyn PathEnv, deny: bool) -> bool {
+    if deny {
+        match value {
+            Value::Array(items) if items.iter().any(|v| leaf_matches(v, patterns, env)) => {
+                return true;
+            }
+            Value::Object(members)
+                if members.iter().any(|(_, v)| leaf_matches(v, patterns, env)) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    scalar_or_text_matches(value, patterns, env)
+}
+
+/// Any string leaf of `value` (recursively) matches; non-string scalars never count as leaves.
+fn leaf_matches(value: &Value, patterns: &[String], env: &dyn PathEnv) -> bool {
+    match value {
+        Value::Str(_) => scalar_or_text_matches(value, patterns, env),
+        Value::Array(items) => items.iter().any(|v| leaf_matches(v, patterns, env)),
+        Value::Object(members) => members.iter().any(|(_, v)| leaf_matches(v, patterns, env)),
+        _ => false,
+    }
+}
+
+fn scalar_or_text_matches(value: &Value, patterns: &[String], env: &dyn PathEnv) -> bool {
     let text = match value {
         Value::Str(s) => s.clone(),
         Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) => dumps_default(value),
@@ -250,7 +282,7 @@ pub fn rule_matches(rule: &Rule, call: &Call<'_>, env: &dyn PathEnv) -> bool {
         let Some(args) = call.args else { return false };
         for (name, pats) in &rule.args {
             match args.get(name) {
-                Some(v) if arg_matches(v, pats, env) => {}
+                Some(v) if arg_matches(v, pats, env, rule.decision == Decision::Deny) => {}
                 _ => return false,
             }
         }
@@ -286,8 +318,15 @@ pub struct Match {
     pub source: Source,
 }
 
+/// Collision-free (RT-DEC-04): `%` and `|` inside a field are percent-escaped, so the two
+/// separators are unambiguous. Fields with neither character give exactly the old
+/// `client|server|tool` key, so existing `learned.json` entries keep working; an old entry
+/// whose field contained `%` or `|` no longer matches (the call asks again).
 pub fn learned_key(client: &str, server: &str, tool: &str) -> String {
-    format!("{client}|{server}|{tool}")
+    fn esc(s: &str) -> String {
+        s.replace('%', "%25").replace('|', "%7C")
+    }
+    format!("{}|{}|{}", esc(client), esc(server), esc(tool))
 }
 
 /// `evaluate`: first matching rule; a matched deny is final; then remembered
