@@ -433,7 +433,10 @@ mod tests {
 
     #[test]
     fn ascii_escaping() {
-        assert_eq!(json_string_ascii("é\u{7f}😀"), "\"\\u00e9\\u007f\\ud83d\\ude00\"");
+        assert_eq!(
+            json_string_ascii("é\u{7f}😀"),
+            "\"\\u00e9\\u007f\\ud83d\\ude00\""
+        );
         assert_eq!(json_string("é\u{7f}\u{1}"), "\"é\u{7f}\\u0001\"");
     }
 }

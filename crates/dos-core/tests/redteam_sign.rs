@@ -549,7 +549,7 @@ fn h11_signing_key_is_not_clone_or_copy() {
     }
     impl<T: ?Sized> AmbiguousIfClone<()> for T {}
     struct IsClone;
-    impl<T: ?Sized + Clone> AmbiguousIfClone<IsClone> for T {}
+    impl<T: Clone> AmbiguousIfClone<IsClone> for T {}
     <SigningKey as AmbiguousIfClone<_>>::check();
 }
 

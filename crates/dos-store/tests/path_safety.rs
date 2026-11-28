@@ -16,7 +16,9 @@ fn names(dir: &Path) -> Result<BTreeSet<String>, Box<dyn std::error::Error>> {
 }
 
 fn is_marker_name(n: &str) -> bool {
-    n.len() == 64 && n.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    n.len() == 64
+        && n.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// Spend `id` in a fresh store under a sandbox; check the sandbox and the store dir.
@@ -25,7 +27,11 @@ fn check_id(id: &str) -> TestResult {
     let dir = sandbox.path().join("store");
     let store = FileSpentStore::open(&dir).map_err(se)?;
     assert_eq!(store.try_spend(id, 1_000), Ok(Spend::First), "{id:?}");
-    assert_eq!(store.try_spend(id, 1_000), Ok(Spend::AlreadySpent), "{id:?}");
+    assert_eq!(
+        store.try_spend(id, 1_000),
+        Ok(Spend::AlreadySpent),
+        "{id:?}"
+    );
     let marker = FileSpentStore::marker_file_name(id).map_err(se)?;
     assert!(is_marker_name(&marker), "{marker}");
     assert_eq!(FileSpentStore::marker_file_name(id).map_err(se)?, marker);
@@ -110,7 +116,16 @@ fn many_distinct_ids_all_first_in_one_store() -> TestResult {
     let tmp = tempfile::tempdir()?;
     let store = FileSpentStore::open(tmp.path().join("s")).map_err(se)?;
     // Ids the oracle's old sanitizer collapsed (`a:b` vs `a_b`), plus near neighbours.
-    let ids = ["ipc:bot:a:b", "ipc:bot:a_b", "ipc/bot/a/b", "ipc\\bot\\a\\b", "A", "a", "a ", " a"];
+    let ids = [
+        "ipc:bot:a:b",
+        "ipc:bot:a_b",
+        "ipc/bot/a/b",
+        "ipc\\bot\\a\\b",
+        "A",
+        "a",
+        "a ",
+        " a",
+    ];
     for id in ids {
         assert_eq!(store.try_spend(id, 1), Ok(Spend::First), "{id:?}");
     }

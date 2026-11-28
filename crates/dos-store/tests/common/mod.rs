@@ -24,7 +24,10 @@ pub enum Backend {
 
 pub const BACKENDS: [Backend; 2] = [Backend::File, Backend::Sqlite];
 
-pub fn open(backend: Backend, root: &Path) -> Result<Box<dyn SpentStore + Send + Sync>, StoreError> {
+pub fn open(
+    backend: Backend,
+    root: &Path,
+) -> Result<Box<dyn SpentStore + Send + Sync>, StoreError> {
     Ok(match backend {
         Backend::File => Box::new(FileSpentStore::open(root.join("spent"))?),
         Backend::Sqlite => Box::new(SqliteSpentStore::open(root.join("spent.db"))?),
@@ -64,6 +67,9 @@ where
 /// (first, already_spent, errors)
 pub fn tally(results: &[Result<Spend, StoreError>]) -> (usize, usize, usize) {
     let first = results.iter().filter(|r| **r == Ok(Spend::First)).count();
-    let already = results.iter().filter(|r| **r == Ok(Spend::AlreadySpent)).count();
+    let already = results
+        .iter()
+        .filter(|r| **r == Ok(Spend::AlreadySpent))
+        .count();
     (first, already, results.len() - first - already)
 }

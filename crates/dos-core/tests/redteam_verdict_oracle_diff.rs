@@ -14,7 +14,7 @@ use dos_core::verdict::{Verdict, meet, parse};
 
 fn units(hex: &str) -> Result<Vec<u16>, String> {
     let b = hex.as_bytes();
-    if b.len() % 4 != 0 {
+    if !b.len().is_multiple_of(4) {
         return Err(format!("odd hex length {}", b.len()));
     }
     let mut out = Vec::with_capacity(b.len() / 4);

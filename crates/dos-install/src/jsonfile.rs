@@ -21,27 +21,30 @@ fn server_tables(fmt: Format, data: &Map<String, Value>) -> Vec<Vec<String>> {
     if data.get(key).is_some_and(Value::is_object) {
         out.push(vec![key.to_string()]);
     }
-    if fmt == Format::ClaudeCode {
-        if let Some(projects) = data.get("projects").and_then(Value::as_object) {
-            for (proj, cfg) in projects {
-                let non_empty = cfg
-                    .get("mcpServers")
-                    .and_then(Value::as_object)
-                    .is_some_and(|m| !m.is_empty());
-                if non_empty {
-                    out.push(vec![
-                        "projects".to_string(),
-                        proj.clone(),
-                        "mcpServers".to_string(),
-                    ]);
-                }
+    if fmt == Format::ClaudeCode
+        && let Some(projects) = data.get("projects").and_then(Value::as_object)
+    {
+        for (proj, cfg) in projects {
+            let non_empty = cfg
+                .get("mcpServers")
+                .and_then(Value::as_object)
+                .is_some_and(|m| !m.is_empty());
+            if non_empty {
+                out.push(vec![
+                    "projects".to_string(),
+                    proj.clone(),
+                    "mcpServers".to_string(),
+                ]);
             }
         }
     }
     out
 }
 
-fn table_mut<'a>(data: &'a mut Map<String, Value>, pointer: &[String]) -> Option<&'a mut Map<String, Value>> {
+fn table_mut<'a>(
+    data: &'a mut Map<String, Value>,
+    pointer: &[String],
+) -> Option<&'a mut Map<String, Value>> {
     let (first, rest) = pointer.split_first()?;
     let mut node = data.get_mut(first)?;
     for k in rest {
@@ -104,7 +107,11 @@ pub(crate) fn process(
         Err(_) => match serde_json::from_str::<Value>(&pyjson::strip_jsonc(&text)) {
             Ok(v) => (v, true),
             Err(e) => {
-                return rep.fail(Status::Error, Code::InvalidJson, format!("not valid JSON: {e}"));
+                return rep.fail(
+                    Status::Error,
+                    Code::InvalidJson,
+                    format!("not valid JSON: {e}"),
+                );
             }
         },
     };
@@ -156,15 +163,20 @@ pub(crate) fn process(
                         rep.already.push(tag);
                         continue;
                     }
-                    let Some(cmd_s) = cmd.as_ref().and_then(Value::as_str).filter(|s| !s.is_empty())
+                    let Some(cmd_s) = cmd
+                        .as_ref()
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
                     else {
                         continue;
                     };
                     let arg_strs: Vec<String> = match args.as_ref() {
                         None | Some(Value::Null) => Vec::new(),
-                        Some(Value::Array(a)) if all_strings(a) => {
-                            a.iter().filter_map(Value::as_str).map(str::to_string).collect()
-                        }
+                        Some(Value::Array(a)) if all_strings(a) => a
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect(),
                         Some(_) => {
                             rep.note(
                                 Code::ArgsNotStrings,
@@ -191,7 +203,11 @@ pub(crate) fn process(
                     if shape.is_none() {
                         continue;
                     }
-                    let a = args.as_ref().and_then(Value::as_array).cloned().unwrap_or_default();
+                    let a = args
+                        .as_ref()
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default();
                     let (o_cmd, o_args) = match entry::unwrap_args(&a) {
                         Ok(x) => x,
                         Err(_) => {
@@ -260,17 +276,18 @@ pub(crate) fn process(
         rep.unwrapped.clear();
         return rep;
     }
-    let mut new_text = match pyjson::dumps(&Value::Object(data), &pyjson::detect_indent(&text), false) {
-        Ok(t) => t,
-        Err(pyjson::NonFinite(n)) => {
-            rep.status = Status::Error;
-            rep.note(
-                Code::NonFiniteNumber,
-                format!("number {n} would be written as Infinity; not written"),
-            );
-            return rep;
-        }
-    };
+    let mut new_text =
+        match pyjson::dumps(&Value::Object(data), &pyjson::detect_indent(&text), false) {
+            Ok(t) => t,
+            Err(pyjson::NonFinite(n)) => {
+                rep.status = Status::Error;
+                rep.note(
+                    Code::NonFiniteNumber,
+                    format!("number {n} would be written as Infinity; not written"),
+                );
+                return rep;
+            }
+        };
     if text.ends_with('\n') {
         new_text.push('\n');
     }
@@ -284,7 +301,15 @@ pub(crate) fn process(
     }
     if !cx.dry_run {
         let install = action == Action::Install;
-        if let Err(m) = cx.commit(client, path, path_str, &bytes, new_text.as_bytes(), install, ops) {
+        if let Err(m) = cx.commit(
+            client,
+            path,
+            path_str,
+            &bytes,
+            new_text.as_bytes(),
+            install,
+            ops,
+        ) {
             rep.status = Status::Error;
             rep.message = Some(m);
         }

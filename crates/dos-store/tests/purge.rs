@@ -13,8 +13,16 @@ fn purge_boundaries() -> TestResult {
         let store = open(backend, tmp.path()).map_err(se)?;
         assert_eq!(store.try_spend("a", 1_000), Ok(Spend::First));
         assert_eq!(purge(backend, tmp.path(), 999), Ok(0), "{backend:?}");
-        assert_eq!(purge(backend, tmp.path(), 1_000), Ok(0), "{backend:?}: now == expiry keeps");
-        assert_eq!(store.try_spend("a", 1_000), Ok(Spend::AlreadySpent), "{backend:?}");
+        assert_eq!(
+            purge(backend, tmp.path(), 1_000),
+            Ok(0),
+            "{backend:?}: now == expiry keeps"
+        );
+        assert_eq!(
+            store.try_spend("a", 1_000),
+            Ok(Spend::AlreadySpent),
+            "{backend:?}"
+        );
         assert_eq!(purge(backend, tmp.path(), 1_001), Ok(1), "{backend:?}");
         assert_eq!(store.try_spend("a", 2_000), Ok(Spend::First), "{backend:?}");
     }
@@ -31,7 +39,11 @@ fn replay_with_later_expiry_extends_the_record() -> TestResult {
         // An earlier expiry never shortens it.
         assert_eq!(store.try_spend("a", 50), Ok(Spend::AlreadySpent));
         assert_eq!(purge(backend, tmp.path(), 5_000), Ok(0), "{backend:?}");
-        assert_eq!(store.try_spend("a", 1), Ok(Spend::AlreadySpent), "{backend:?}");
+        assert_eq!(
+            store.try_spend("a", 1),
+            Ok(Spend::AlreadySpent),
+            "{backend:?}"
+        );
         assert_eq!(purge(backend, tmp.path(), 10_001), Ok(1), "{backend:?}");
     }
     Ok(())
@@ -43,8 +55,14 @@ fn purge_removes_exactly_the_expired() -> TestResult {
         let tmp = tempfile::tempdir()?;
         let store = open(backend, tmp.path()).map_err(se)?;
         for i in 0..100 {
-            assert_eq!(store.try_spend(&format!("old-{i}"), 10 + i), Ok(Spend::First));
-            assert_eq!(store.try_spend(&format!("new-{i}"), 1_000 + i), Ok(Spend::First));
+            assert_eq!(
+                store.try_spend(&format!("old-{i}"), 10 + i),
+                Ok(Spend::First)
+            );
+            assert_eq!(
+                store.try_spend(&format!("new-{i}"), 1_000 + i),
+                Ok(Spend::First)
+            );
         }
         assert_eq!(purge(backend, tmp.path(), 500), Ok(100), "{backend:?}");
         for i in 0..100 {
@@ -67,11 +85,19 @@ fn file_unparsable_marker_is_spent_and_never_purged() -> TestResult {
         lock_timeout: Duration::from_millis(200),
     };
     let store = FileSpentStore::open_with(&dir, opts).map_err(se)?;
-    for (id, body) in [("empty", &b""[..]), ("partial", b"dos-spent-v1 12"), ("junk", b"\xff\xfe")] {
+    for (id, body) in [
+        ("empty", &b""[..]),
+        ("partial", b"dos-spent-v1 12"),
+        ("junk", b"\xff\xfe"),
+    ] {
         let marker = dir.join(FileSpentStore::marker_file_name(id).map_err(se)?);
         std::fs::write(&marker, body)?;
         assert_eq!(store.try_spend(id, 5), Ok(Spend::AlreadySpent), "{id}");
-        assert_eq!(store.try_spend(id, i64::MAX), Ok(Spend::AlreadySpent), "{id}");
+        assert_eq!(
+            store.try_spend(id, i64::MAX),
+            Ok(Spend::AlreadySpent),
+            "{id}"
+        );
     }
     assert_eq!(store.purge_expired(i64::MAX), Ok(0));
     for id in ["empty", "partial", "junk"] {
@@ -90,7 +116,10 @@ fn file_purge_removes_orphan_temp_files_only() -> TestResult {
     assert_eq!(store.try_spend("a", 10_000), Ok(Spend::First));
     store.purge_expired(1).map_err(se)?;
     assert!(!dir.join(".tmp-orphan-1-2").exists());
-    assert!(dir.join("unrelated.txt").exists(), "purge touches only its own names");
+    assert!(
+        dir.join("unrelated.txt").exists(),
+        "purge touches only its own names"
+    );
     assert!(dir.join(FileSpentStore::LOCK_FILE_NAME).exists());
     assert_eq!(store.try_spend("a", 10_000), Ok(Spend::AlreadySpent));
     Ok(())
@@ -155,7 +184,11 @@ fn purge_race(backend: Backend, prior_record: bool) -> TestResult {
             assert_eq!(first, 1, "{backend:?} round {round}: {results:?}");
         }
         // The record now carries expiry 10^9: a purge at 100 must keep it.
-        assert_eq!(purge(backend, tmp.path(), 100), Ok(0), "{backend:?} round {round}");
+        assert_eq!(
+            purge(backend, tmp.path(), 100),
+            Ok(0),
+            "{backend:?} round {round}"
+        );
         assert_eq!(
             first_store.try_spend(&id, 1_000_000_000),
             Ok(Spend::AlreadySpent),

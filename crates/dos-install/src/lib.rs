@@ -249,6 +249,10 @@ impl Ctx<'_> {
     /// Back up, record and write one config file (spec/install.md, "Writes").
     /// Install saves the state before the file, uninstall after it: a failure in
     /// between only leaves stale state, which is harmless.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "mirrors the oracle commit step; grouping the arguments is a refactor for the dos-install fix round"
+    )]
     pub(crate) fn commit(
         &mut self,
         client: &str,
@@ -259,8 +263,8 @@ impl Ctx<'_> {
         install: bool,
         ops: Vec<StateOp>,
     ) -> Result<(), Message> {
-        let meta = std::fs::metadata(path)
-            .map_err(|e| Message::new(Code::WriteFailed, e.to_string()))?;
+        let meta =
+            std::fs::metadata(path).map_err(|e| Message::new(Code::WriteFailed, e.to_string()))?;
         if meta.permissions().readonly() {
             return Err(Message::new(
                 Code::ReadOnly,
@@ -282,7 +286,10 @@ impl Ctx<'_> {
             self.apply(path_str, client, ops.clone());
             if let Err(e) = self.state.save(&self.binary, &self.updated) {
                 self.state = snapshot;
-                return Err(Message::new(Code::WriteFailed, format!("state not saved: {e}")));
+                return Err(Message::new(
+                    Code::WriteFailed,
+                    format!("state not saved: {e}"),
+                ));
             }
         }
         if let Some(h) = self.before_replace.as_mut() {
@@ -451,7 +458,16 @@ pub(crate) fn run_with_hook(
             continue;
         };
         if opts.action == Action::Uninstall && !opts.dry_run && path.exists() {
-            let before = process(&mut cx, spec.id, &path, &path_str, fmt, Action::Status, true).already;
+            let before = process(
+                &mut cx,
+                spec.id,
+                &path,
+                &path_str,
+                fmt,
+                Action::Status,
+                true,
+            )
+            .already;
             if !before.is_empty() && cx.restore_exact(&path, &path_str) {
                 let mut rep = FileReport::new(spec.id, &path, fmt);
                 rep.unwrapped = before;
@@ -461,7 +477,15 @@ pub(crate) fn run_with_hook(
             }
         }
         let force = opts.force_jsonc;
-        reports.push(process(&mut cx, spec.id, &path, &path_str, fmt, opts.action, force));
+        reports.push(process(
+            &mut cx,
+            spec.id,
+            &path,
+            &path_str,
+            fmt,
+            opts.action,
+            force,
+        ));
     }
     if writes {
         let (binary, updated) = (cx.binary.clone(), cx.updated.clone());
@@ -486,6 +510,10 @@ fn process(
 }
 
 /// Read a config file: `Err(report)` for missing, unreadable or non-UTF-8 files.
+#[allow(
+    clippy::result_large_err,
+    reason = "FileReport is the report the caller returns as is; boxing it is a refactor for the dos-install fix round"
+)]
 pub(crate) fn read_config(
     client: &'static str,
     path: &Path,

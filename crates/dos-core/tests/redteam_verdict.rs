@@ -163,6 +163,10 @@ fn rt_h4_lying_size_hint_is_ignored() {
 /// H4: a panicking iterator (caller code) unwinds out of compose; no verdict, and in
 /// particular no ALLOW, is produced. The caller must treat the unwind as DENY.
 #[test]
+#[allow(
+    clippy::panic,
+    reason = "the test needs an evaluator iterator that panics"
+)]
 fn rt_h4_panicking_iterator_yields_no_verdict() {
     let it = [Verdict::Allow, Verdict::Allow]
         .into_iter()

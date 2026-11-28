@@ -136,13 +136,13 @@ fn translate(pat: &[char]) -> Vec<Tok> {
                     while k > 0 {
                         let prev_last = chunks.get(k - 1).and_then(|c| c.last()).copied();
                         let cur_first = chunks.get(k).and_then(|c| c.first()).copied();
-                        if let (Some(a), Some(b)) = (prev_last, cur_first) {
-                            if a > b {
-                                let cur = chunks.remove(k);
-                                if let Some(p) = chunks.get_mut(k - 1) {
-                                    p.pop();
-                                    p.extend(cur.iter().skip(1));
-                                }
+                        if let (Some(a), Some(b)) = (prev_last, cur_first)
+                            && a > b
+                        {
+                            let cur = chunks.remove(k);
+                            if let Some(p) = chunks.get_mut(k - 1) {
+                                p.pop();
+                                p.extend(cur.iter().skip(1));
                             }
                         }
                         k -= 1;

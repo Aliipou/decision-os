@@ -19,7 +19,10 @@ fn file_regular_file_where_dir_should_be() -> TestResult {
     let tmp = tempfile::tempdir()?;
     let p = tmp.path().join("spent");
     fs::write(&p, b"not a dir")?;
-    assert_eq!(FileSpentStore::open(&p).err(), Some(StoreError::Unavailable));
+    assert_eq!(
+        FileSpentStore::open(&p).err(),
+        Some(StoreError::Unavailable)
+    );
     assert_eq!(
         FileSpentStore::open(p.join("below")).err(),
         Some(StoreError::Unavailable),
@@ -72,7 +75,11 @@ fn file_lock_held_past_timeout_refuses_purge_and_extension() -> TestResult {
     holder.lock()?;
     let t = Instant::now();
     assert_eq!(store.purge_expired(i64::MAX), Err(StoreError::Unavailable));
-    assert!(t.elapsed() >= Duration::from_millis(250), "{:?}", t.elapsed());
+    assert!(
+        t.elapsed() >= Duration::from_millis(250),
+        "{:?}",
+        t.elapsed()
+    );
     // Extending needs the lock too; a replay is still refused.
     assert_eq!(store.try_spend("a", 1_000), U);
     // A plain first spend does not need the lock.
@@ -87,13 +94,19 @@ fn sqlite_corrupt_file_refuses() -> TestResult {
     let tmp = tempfile::tempdir()?;
     let garbage = tmp.path().join("garbage.db");
     fs::write(&garbage, vec![0xA5u8; 8192])?;
-    assert_eq!(SqliteSpentStore::open(&garbage).err(), Some(StoreError::Unavailable));
+    assert_eq!(
+        SqliteSpentStore::open(&garbage).err(),
+        Some(StoreError::Unavailable)
+    );
     // A valid header over garbage pages.
     let torn = tmp.path().join("torn.db");
     let mut bytes = b"SQLite format 3\0".to_vec();
     bytes.extend(vec![0x5Au8; 8192]);
     fs::write(&torn, bytes)?;
-    assert_eq!(SqliteSpentStore::open(&torn).err(), Some(StoreError::Unavailable));
+    assert_eq!(
+        SqliteSpentStore::open(&torn).err(),
+        Some(StoreError::Unavailable)
+    );
     // A real database, then its pages overwritten (header kept).
     let real = tmp.path().join("real.db");
     {
@@ -109,7 +122,10 @@ fn sqlite_corrupt_file_refuses() -> TestResult {
     fs::write(&real, bytes)?;
     let _ = fs::remove_file(tmp.path().join("real.db-wal"));
     let _ = fs::remove_file(tmp.path().join("real.db-shm"));
-    assert_eq!(SqliteSpentStore::open(&real).err(), Some(StoreError::Unavailable));
+    assert_eq!(
+        SqliteSpentStore::open(&real).err(),
+        Some(StoreError::Unavailable)
+    );
     Ok(())
 }
 
@@ -118,7 +134,10 @@ fn sqlite_db_path_is_a_directory_or_under_a_file() -> TestResult {
     let tmp = tempfile::tempdir()?;
     let d = tmp.path().join("spent.db");
     fs::create_dir(&d)?;
-    assert_eq!(SqliteSpentStore::open(&d).err(), Some(StoreError::Unavailable));
+    assert_eq!(
+        SqliteSpentStore::open(&d).err(),
+        Some(StoreError::Unavailable)
+    );
     let f = tmp.path().join("file");
     fs::write(&f, b"x")?;
     assert_eq!(
@@ -137,7 +156,10 @@ fn sqlite_oracle_schema_refuses() -> TestResult {
         c.execute_batch("CREATE TABLE spent (token_id TEXT PRIMARY KEY)")?;
         c.execute("INSERT INTO spent (token_id) VALUES ('tok-1')", [])?;
     }
-    assert_eq!(SqliteSpentStore::open(&db).err(), Some(StoreError::Unavailable));
+    assert_eq!(
+        SqliteSpentStore::open(&db).err(),
+        Some(StoreError::Unavailable)
+    );
     Ok(())
 }
 
@@ -156,7 +178,11 @@ fn sqlite_lock_held_past_timeout_refuses_open() -> TestResult {
         SqliteSpentStore::open_with(&db, short()).err(),
         Some(StoreError::Unavailable)
     );
-    assert!(t.elapsed() >= Duration::from_millis(250), "{:?}", t.elapsed());
+    assert!(
+        t.elapsed() >= Duration::from_millis(250),
+        "{:?}",
+        t.elapsed()
+    );
     holder.unlock()?;
     let s = SqliteSpentStore::open_with(&db, short()).map_err(se)?;
     assert_eq!(s.try_spend("a", 1), Ok(Spend::First));
@@ -172,7 +198,11 @@ fn sqlite_write_lock_held_past_busy_timeout_refuses_spend() -> TestResult {
     c.execute_batch("BEGIN IMMEDIATE")?;
     let t = Instant::now();
     assert_eq!(s.try_spend("a", 1), U);
-    assert!(t.elapsed() >= Duration::from_millis(250), "{:?}", t.elapsed());
+    assert!(
+        t.elapsed() >= Duration::from_millis(250),
+        "{:?}",
+        t.elapsed()
+    );
     c.execute_batch("ROLLBACK")?;
     assert_eq!(s.try_spend("a", 1), Ok(Spend::First));
     Ok(())
@@ -228,13 +258,20 @@ mod unix {
             assert_eq!(store.try_spend("b", 10), U);
             assert_eq!(store.try_spend("a", 10), Ok(Spend::AlreadySpent));
         }
-        assert_eq!(store.try_spend("b", 10), Ok(Spend::First), "the failed spend left no marker");
+        assert_eq!(
+            store.try_spend("b", 10),
+            Ok(Spend::First),
+            "the failed spend left no marker"
+        );
         // A brand-new store in a read-only directory cannot even create its lock file.
         let fresh = tmp.path().join("fresh");
         fs::create_dir(&fresh)?;
         fs::set_permissions(&fresh, fs::Permissions::from_mode(0o700))?;
         let _ro = ReadOnly::new(&fresh)?;
-        assert_eq!(FileSpentStore::open(&fresh).err(), Some(StoreError::Unavailable));
+        assert_eq!(
+            FileSpentStore::open(&fresh).err(),
+            Some(StoreError::Unavailable)
+        );
         Ok(())
     }
 
@@ -260,10 +297,16 @@ mod unix {
         fs::set_permissions(&real, fs::Permissions::from_mode(0o700))?;
         let link = tmp.path().join("link");
         symlink(&real, &link)?;
-        assert_eq!(FileSpentStore::open(&link).err(), Some(StoreError::Unavailable));
+        assert_eq!(
+            FileSpentStore::open(&link).err(),
+            Some(StoreError::Unavailable)
+        );
         let dangling = tmp.path().join("dangling");
         symlink(tmp.path().join("nowhere"), &dangling)?;
-        assert_eq!(FileSpentStore::open(&dangling).err(), Some(StoreError::Unavailable));
+        assert_eq!(
+            FileSpentStore::open(&dangling).err(),
+            Some(StoreError::Unavailable)
+        );
         Ok(())
     }
 
@@ -290,7 +333,11 @@ mod unix {
             let dir = tmp.path().join("spent");
             fs::create_dir(&dir)?;
             fs::set_permissions(&dir, fs::Permissions::from_mode(mode))?;
-            assert_eq!(FileSpentStore::open(&dir).err(), Some(StoreError::Unavailable), "{mode:o}");
+            assert_eq!(
+                FileSpentStore::open(&dir).err(),
+                Some(StoreError::Unavailable),
+                "{mode:o}"
+            );
             let db_dir = tmp.path().join("db");
             fs::create_dir(&db_dir)?;
             fs::set_permissions(&db_dir, fs::Permissions::from_mode(mode))?;
@@ -311,7 +358,10 @@ mod unix {
         assert_eq!(fs::metadata(&dir)?.permissions().mode() & 0o777, 0o700);
         let db = tmp.path().join("b").join("spent.db");
         let _d = SqliteSpentStore::open(&db).map_err(se)?;
-        assert_eq!(fs::metadata(tmp.path().join("b"))?.permissions().mode() & 0o777, 0o700);
+        assert_eq!(
+            fs::metadata(tmp.path().join("b"))?.permissions().mode() & 0o777,
+            0o700
+        );
         assert_eq!(fs::metadata(&db)?.permissions().mode() & 0o777, 0o600);
         Ok(())
     }
@@ -324,7 +374,10 @@ mod unix {
             fs::create_dir(&dir)?;
             fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
             std::os::unix::fs::chown(&dir, Some(65534), Some(65534))?;
-            assert_eq!(FileSpentStore::open(&dir).err(), Some(StoreError::Unavailable));
+            assert_eq!(
+                FileSpentStore::open(&dir).err(),
+                Some(StoreError::Unavailable)
+            );
             let db_dir = tmp.path().join("db");
             fs::create_dir(&db_dir)?;
             fs::set_permissions(&db_dir, fs::Permissions::from_mode(0o700))?;
@@ -335,7 +388,10 @@ mod unix {
             );
         } else {
             // Not root: `/` is owned by root.
-            assert_eq!(FileSpentStore::open("/").err(), Some(StoreError::Unavailable));
+            assert_eq!(
+                FileSpentStore::open("/").err(),
+                Some(StoreError::Unavailable)
+            );
             assert_eq!(
                 SqliteSpentStore::open("/spent.db").err(),
                 Some(StoreError::Unavailable)
@@ -351,7 +407,10 @@ mod unix {
         drop(SqliteSpentStore::open(&real).map_err(se)?);
         let link = tmp.path().join("link.db");
         symlink(&real, &link)?;
-        assert_eq!(SqliteSpentStore::open(&link).err(), Some(StoreError::Unavailable));
+        assert_eq!(
+            SqliteSpentStore::open(&link).err(),
+            Some(StoreError::Unavailable)
+        );
         Ok(())
     }
 

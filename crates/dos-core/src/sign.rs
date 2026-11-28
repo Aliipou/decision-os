@@ -322,10 +322,10 @@ impl VerifyingKey {
         expected_kid_hex: Option<&str>,
         sig_hex: &str,
     ) -> Result<(), SignError> {
-        if let Some(k) = expected_kid_hex {
-            if self.kid() != Kid::from_hex(k)? {
-                return Err(SignError::KidMismatch);
-            }
+        if let Some(k) = expected_kid_hex
+            && self.kid() != Kid::from_hex(k)?
+        {
+            return Err(SignError::KidMismatch);
         }
         self.verify(domain, payload, &Signature::from_hex(sig_hex)?)
     }

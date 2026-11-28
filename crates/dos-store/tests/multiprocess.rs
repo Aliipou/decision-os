@@ -68,7 +68,9 @@ fn child_run(role: &str) -> Result<Spend, String> {
         }
         other => return Err(format!("unknown role {other}")),
     };
-    store.try_spend(&token, i64::MAX).map_err(|e| e.code().to_string())
+    store
+        .try_spend(&token, i64::MAX)
+        .map_err(|e| e.code().to_string())
 }
 
 fn child(role: &str) -> i32 {
@@ -131,7 +133,14 @@ fn spend_race(backend: &str) -> R {
     // Create the store once so the children only race the spend.
     drop(open(backend, &path)?);
     for round in 0..50 {
-        run_round("spend", backend, &path, &format!("tok-{round}"), 8, tmp.path())?;
+        run_round(
+            "spend",
+            backend,
+            &path,
+            &format!("tok-{round}"),
+            8,
+            tmp.path(),
+        )?;
     }
     Ok(())
 }
@@ -143,7 +152,14 @@ fn first_start_race(backend: &str) -> R {
             "file" => tmp.path().join("home").join("spent"),
             _ => tmp.path().join("home").join("spent.db"),
         };
-        run_round("open-spend", backend, &path, &format!("t{round}"), 16, tmp.path())?;
+        run_round(
+            "open-spend",
+            backend,
+            &path,
+            &format!("t{round}"),
+            16,
+            tmp.path(),
+        )?;
     }
     Ok(())
 }
@@ -152,9 +168,15 @@ fn parent() -> i32 {
     let filter: Option<String> = std::env::args().skip(1).find(|a| !a.starts_with('-'));
     let tests: [(&str, fn() -> R); 4] = [
         ("multiprocess_spend_race_file_8x50", || spend_race("file")),
-        ("multiprocess_spend_race_sqlite_8x50", || spend_race("sqlite")),
-        ("multiprocess_first_start_sqlite_16x20", || first_start_race("sqlite")),
-        ("multiprocess_first_start_file_16x20", || first_start_race("file")),
+        ("multiprocess_spend_race_sqlite_8x50", || {
+            spend_race("sqlite")
+        }),
+        ("multiprocess_first_start_sqlite_16x20", || {
+            first_start_race("sqlite")
+        }),
+        ("multiprocess_first_start_file_16x20", || {
+            first_start_race("file")
+        }),
     ];
     let mut failed = 0;
     let mut ran = 0;

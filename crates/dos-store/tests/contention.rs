@@ -55,9 +55,17 @@ fn concurrent_opens_of_a_new_store_all_succeed() -> TestResult {
         let dir = tmp.path().join("new").join("spent");
         let db = tmp.path().join("newdb").join("spent.db");
         let results = race(THREADS, |_| FileSpentStore::open(&dir)?.try_spend("t", 1));
-        assert_eq!(tally(&results), (1, THREADS - 1, 0), "file round {round}: {results:?}");
+        assert_eq!(
+            tally(&results),
+            (1, THREADS - 1, 0),
+            "file round {round}: {results:?}"
+        );
         let results = race(THREADS, |_| SqliteSpentStore::open(&db)?.try_spend("t", 1));
-        assert_eq!(tally(&results), (1, THREADS - 1, 0), "sqlite round {round}: {results:?}");
+        assert_eq!(
+            tally(&results),
+            (1, THREADS - 1, 0),
+            "sqlite round {round}: {results:?}"
+        );
     }
     Ok(())
 }

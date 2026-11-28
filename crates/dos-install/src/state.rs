@@ -33,7 +33,11 @@ pub(crate) fn key(path: &str, pointer: &[String], name: &str) -> String {
     pyjson::dumps_compact_ascii(&json!([path, pointer, name])).unwrap_or_default()
 }
 
-fn take_map(data: &mut Map<String, Value>, k: &str, path: &Path) -> Result<Map<String, Value>, InstallError> {
+fn take_map(
+    data: &mut Map<String, Value>,
+    k: &str,
+    path: &Path,
+) -> Result<Map<String, Value>, InstallError> {
     match data.shift_remove(k) {
         None => Ok(Map::new()),
         Some(Value::Object(m)) => Ok(m),
