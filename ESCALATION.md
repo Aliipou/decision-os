@@ -124,3 +124,27 @@ Open decisions (accepted limits, their tests are `#[ignore]` with this reference
 - **E-A1:** a key holder or file-level attacker who rolls back log AND anchor together to an older matching pair, or substitutes a log and anchor from another log under the same key, is undetectable with the file anchor (a02b, a03b, h04). Only an external anchor (WORM store, another host, a transparency log) closes it. Decide where the anchor goes before production. Also: an empty log without an anchor (never used, or wiped with the anchor deleted) cannot be told apart; verification with an anchor file now fails closed (`anchor_missing`).
 - **E-A2:** two paths to one log through a hard link get two lock files and can fork the chain (h07). Closing it needs file identity (`unsafe` or a new dependency); `dos-audit` has no `unsafe`. Operators must use one canonical path.
 - **E-A3:** `--python-compat` accepts unsigned oracle logs by design, so without an anchor a keyless forged oracle-format log passes that mode (a04, CLI part). The sink refuses to extend such a log unless `adopt_unanchored(true)` is set, and after the first Rust append all writers must be Rust (the sink verifies everything after the anchor as signed).
+
+## E11 (red team of dos-install and dos-decision, 2026-11-28): findings where Rust matches the oracle
+
+Fresh red-team rounds are on branches `review/rt-install` (c1f336d) and `review/rt-decision`
+(80a95ad); findings are in `findings/install-redteam.md` and `findings/decision-redteam.md`.
+Their failing repro tests are NOT merged into `rust/integrate` (they would turn CI red, and
+CLAUDE.md forbids skipping them). Rust-only findings are being fixed; the ones below behave the
+same in the frozen oracle, so fixing them is a deliberate divergence that needs your decision.
+
+| id | sev | finding | recommendation |
+|---|---|---|---|
+| RT-INSTALL-1 | S1 | "Already wrapped" looks only at `args`: `command:"evil"` with Rust-shaped args is skipped, reported protected, and launches ungated. | Check `command` too (the Rust binary path or the Python module launcher). |
+| RT-INSTALL-2 | S1 | Any args containing the python module, `mcp-proxy` and `--` count as already wrapped. | Match the exact argv shape. |
+| RT-INSTALL-3 | S2 | Uninstall of such a lookalike rewrites `command` to whatever follows the first `--`. | Follows from RT-INSTALL-2. |
+| RT-INSTALL-5 | S2 | Any `url` key, even `null`, makes a stdio server "remote" and it is never wrapped. | Require a non-empty string `url`. |
+| RT-INSTALL-6 | S2 | Duplicate server keys: the earlier entry is silently dropped on rewrite. | Refuse a config with duplicate keys. |
+| RT-INSTALL-7 | S2 | Non-server numbers are rewritten through f64 (`1.00000000000000000001` becomes `1.0`). | Keep number lexemes unchanged. |
+| RT-DEC-01 | S2 | toml_edit parses TOML 1.1; the oracle's tomllib is 1.0. A policy with `"\x73trict"` or a multi-line inline table loads in Rust, not in the oracle. | Reject 1.1-only syntax to match 1.0 (this is also open item 5 of PR #2). |
+| RT-DEC-03 | S1 | A deny rule `args.path = "/etc/*"` does not match `path = ["/etc/passwd"]`: non-string values are matched as JSON text, so the call falls through to the profile, which allows read tools. | Match each string inside arrays and objects, and match deny rules against every string leaf. |
+| RT-DEC-04 | S3 | `learned_key` joins fields with an unescaped `\|`: a choice for server `fs\|m` also applies to client `c\|fs` with server `m`. | Length-prefix or escape the fields (changes the learned-file format). |
+
+Fixed in Rust already or in progress: RT-INSTALL-4 (restore path escaping home/backups, branch
+`fix/install`), RT-DEC-02 (quadratic `normalize_path`). I could not run the oracle (no working
+Python here), so "matches the oracle" is from reading its rules and the vectors; please confirm.
