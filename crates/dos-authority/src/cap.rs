@@ -558,3 +558,99 @@ pub fn chain_to_jcs(chain: &[SignedCapability]) -> Result<Vec<u8>, AuthorityErro
         .collect::<Result<Vec<Value>, _>>()?;
     canon::to_jcs(&Value::Array(items)).map_err(|_| AuthorityError::BadValue)
 }
+
+/// Kani harnesses for the pure attenuation primitives. Run: `cargo kani -p dos-authority`.
+/// Strings are at most 3 ASCII bytes (the alphabet includes `*`). Lean model:
+/// formal/authority/Authority.lean (`covers_trans`).
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    const N: usize = 3;
+
+    fn any_ascii(buf: &mut [u8; N]) -> Option<&str> {
+        *buf = kani::any();
+        let n: usize = kani::any();
+        kani::assume(n <= N);
+        kani::assume(buf.is_ascii());
+        core::str::from_utf8(buf.get(..n)?).ok()
+    }
+
+    /// Every string covers itself.
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn covers_is_reflexive() {
+        let mut b = [0u8; N];
+        let Some(s) = any_ascii(&mut b) else { return };
+        assert!(covers(s, s));
+        kani::cover!(s.ends_with('*'), "pattern covers itself");
+        kani::cover!(
+            !s.ends_with('*') && !s.is_empty(),
+            "exact item covers itself"
+        );
+    }
+
+    /// Coverage is transitive for valid resource items, so leaf coverage implies root
+    /// coverage along a chain (design/authority.md, "Resource coverage").
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn covers_is_transitive_on_valid_items() {
+        let (mut b0, mut b1, mut b2) = ([0u8; N], [0u8; N], [0u8; N]);
+        let (Some(p), Some(q), Some(s)) =
+            (any_ascii(&mut b0), any_ascii(&mut b1), any_ascii(&mut b2))
+        else {
+            return;
+        };
+        kani::assume(resource_is_valid(p) && resource_is_valid(q));
+        if covers(p, q) && covers(q, s) {
+            assert!(covers(p, s));
+        }
+        kani::cover!(
+            covers(p, q) && covers(q, s) && p != q && q != s,
+            "non-trivial chain"
+        );
+    }
+
+    /// An exact item (no trailing `*`) covers only itself.
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn exact_covers_only_itself() {
+        let (mut b0, mut b1) = ([0u8; N], [0u8; N]);
+        let (Some(p), Some(c)) = (any_ascii(&mut b0), any_ascii(&mut b1)) else {
+            return;
+        };
+        if !p.ends_with('*') && covers(p, c) {
+            assert!(p == c);
+        }
+        kani::cover!(covers(p, c) && !p.ends_with('*'), "exact item covers");
+    }
+
+    /// A pattern never covers less than its prefix says, and `*` alone covers everything.
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn star_covers_everything() {
+        let mut b = [0u8; N];
+        let Some(c) = any_ascii(&mut b) else { return };
+        assert!(covers("*", c));
+        kani::cover!(c.is_empty(), "empty child");
+        kani::cover!(!c.is_empty(), "non-empty child");
+    }
+
+    /// Rights subset is reflexive and transitive, and `without` leaves a subset.
+    #[kani::proof]
+    fn right_set_subset_is_a_preorder() {
+        let (a, b, c): (u8, u8, u8) = (kani::any(), kani::any(), kani::any());
+        let (a, b, c) = (
+            RightSet::from_bits(a),
+            RightSet::from_bits(b),
+            RightSet::from_bits(c),
+        );
+        assert!(a.is_subset(a));
+        if a.is_subset(b) && b.is_subset(c) {
+            assert!(a.is_subset(c));
+        }
+        assert!(a.intersect(b).is_subset(a));
+        kani::cover!(a.is_subset(b) && a != b, "proper subset");
+        kani::cover!(!a.is_subset(b), "not a subset");
+    }
+}

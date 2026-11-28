@@ -74,3 +74,5 @@ jobs:
           cargo kani setup
       - name: Kani harnesses in dos-core
         run: cargo kani -p dos-core --output-format terse
+      - name: Kani harnesses in dos-authority
+        run: cargo kani -p dos-authority --output-format terse
