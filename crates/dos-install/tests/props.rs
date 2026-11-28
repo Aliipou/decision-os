@@ -5,7 +5,7 @@ use std::fs;
 use std::time::{Duration, SystemTime};
 
 use dos_install::clients::{Env, Os};
-use dos_install::entry::{unwrap_args, wrap_args, wrapped_shape};
+use dos_install::entry::{Match, unwrap_args, wrap_args, wrapped_shape};
 use dos_install::pyjson::{json_string, py_float_repr};
 use dos_install::{Action, Options, Status, run};
 use proptest::prelude::*;
@@ -47,7 +47,7 @@ proptest! {
     #[test]
     fn unwrap_inverts_wrap(name in arg(), cmd in arg(), args in prop::collection::vec(arg(), 0..6)) {
         let w: Vec<Value> = wrap_args("/h", "c", &name, &cmd, &args).into_iter().map(Value::String).collect();
-        prop_assert!(wrapped_shape(Some(&Value::Array(w.clone()))).is_some());
+        prop_assert!(wrapped_shape(Some(&Value::String("/b".into())), Some(&Value::Array(w.clone())), "/b", Match::Exact).is_some());
         let (c, a) = unwrap_args(&w).map_err(|_| TestCaseError::fail("no original"))?;
         prop_assert_eq!(c, Value::String(cmd));
         prop_assert_eq!(a, args.into_iter().map(Value::String).collect::<Vec<_>>());

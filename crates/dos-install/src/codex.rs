@@ -175,8 +175,16 @@ pub(crate) fn process(
         };
         let cmd = e.get("command").map(item_json);
         let args = e.get("args").map(item_json);
-        let shape = entry::wrapped_shape(args.as_ref());
-        if e.contains_key("url") {
+        let how = if action == Action::Uninstall {
+            entry::Match::ByName
+        } else {
+            entry::Match::Exact
+        };
+        let shape = entry::wrapped_shape(cmd.as_ref(), args.as_ref(), &cx.binary, how);
+        if e.get("url")
+            .and_then(Item::as_str)
+            .is_some_and(|s| !s.is_empty())
+        {
             rep.remote.push(name.to_string());
             continue;
         }

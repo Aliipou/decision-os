@@ -135,12 +135,21 @@ pub fn run(cfg: &Config) -> i32 {
         }
     }
     let mut cases: Vec<&Vector> = Vec::new();
+    // Vectors a newer vector supersedes: reported and counted, not run, unless the
+    // adapter is the oracle (spec/CONFORMANCE.md, "Supersession").
+    let mut superseded: Vec<(&Vector, String)> = Vec::new();
     for a in &selected {
         let v = all.get(a).map(Vec::as_slice).unwrap_or_default();
         if v.is_empty() {
             reasons.push(format!("area {a:?} is selected but empty (zero cases)"));
         }
-        cases.extend(v.iter());
+        let by = vector::superseded_by(v);
+        for c in v {
+            match by.get(c.name.as_str()) {
+                Some(who) if !cfg.oracle => superseded.push((c, who.join(", "))),
+                _ => cases.push(c),
+            }
+        }
     }
     if cases.is_empty() {
         reasons.push("zero cases selected".into());
@@ -196,6 +205,12 @@ pub fn run(cfg: &Config) -> i32 {
         };
         println!("{:<12}{}/{}{detail}", st.label(), v.area, v.name);
     }
+    for (v, by) in &superseded {
+        println!(
+            "{:<12}{}/{}  (superseded by {by})",
+            "superseded", v.area, v.name
+        );
+    }
     let [ok, fail, unsupported, missing, malformed, timeout] = counts;
 
     if let Some(e) = &session.adapter_error {
@@ -225,8 +240,9 @@ pub fn run(cfg: &Config) -> i32 {
     );
 
     println!(
-        "summary: {} cases (ok {ok}, FAIL {fail}, unsupported {unsupported}, MISSING {missing}, MALFORMED {malformed}, TIMEOUT {timeout}), extra lines {}",
-        cases.len(),
+        "summary: {} cases (ok {ok}, FAIL {fail}, unsupported {unsupported}, MISSING {missing}, MALFORMED {malformed}, TIMEOUT {timeout}, superseded {}), extra lines {}",
+        cases.len() + superseded.len(),
+        superseded.len(),
         session.extra
     );
     println!("adapter: {}", session.exit_text);
@@ -256,7 +272,13 @@ pub fn run(cfg: &Config) -> i32 {
 
     if let Some(path) = &cfg.json {
         let report = report_json(
-            cfg, &cases, &statuses, &required, &session, &reasons, counts,
+            cfg,
+            (&cases, &superseded),
+            &statuses,
+            &required,
+            &session,
+            &reasons,
+            counts,
         );
         if let Err(e) = std::fs::write(path, format!("{}\n", json::write(&report))) {
             eprintln!("error: cannot write report {}: {e}", path.display());
@@ -624,7 +646,7 @@ fn judge(v: &Vector, bytes: &[u8], oracle: bool) -> Status {
 
 fn report_json(
     cfg: &Config,
-    cases: &[&Vector],
+    (cases, superseded): (&[&Vector], &[(&Vector, String)]),
     statuses: &[Status],
     required: &BTreeSet<String>,
     s: &Session,
@@ -655,6 +677,15 @@ fn report_json(
             }
             Json::obj(m)
         })
+        .chain(superseded.iter().map(|(v, by)| {
+            Json::obj([
+                ("area", Json::str(&v.area)),
+                ("name", Json::str(&v.name)),
+                ("status", Json::str("superseded")),
+                ("expected", v.expected.to_json()),
+                ("detail", Json::str(&format!("superseded by {by}"))),
+            ])
+        }))
         .collect();
     let [ok, fail, unsupported, missing, malformed, timeout] = counts;
     Json::obj([
@@ -669,13 +700,14 @@ fn report_json(
         (
             "summary",
             Json::obj([
-                ("cases", Json::usize(cases.len())),
+                ("cases", Json::usize(cases.len() + superseded.len())),
                 ("ok", Json::usize(ok)),
                 ("fail", Json::usize(fail)),
                 ("unsupported", Json::usize(unsupported)),
                 ("missing", Json::usize(missing)),
                 ("malformed", Json::usize(malformed)),
                 ("timeout", Json::usize(timeout)),
+                ("superseded", Json::usize(superseded.len())),
                 ("extra", Json::usize(s.extra)),
             ]),
         ),

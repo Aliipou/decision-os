@@ -95,6 +95,7 @@ pub enum Code {
     ChangedDuringWrite,
     WriteFailed,
     NonUtf8Path,
+    DuplicateKeys,
 }
 
 impl Code {
@@ -119,6 +120,7 @@ impl Code {
             Code::ChangedDuringWrite => "changed-during-write",
             Code::WriteFailed => "write-failed",
             Code::NonUtf8Path => "non-utf8-path",
+            Code::DuplicateKeys => "duplicate-keys",
         }
     }
 }
@@ -340,7 +342,24 @@ impl Ctx<'_> {
             return false;
         };
         // Only backups this home made; anything else falls back to entry-by-entry.
-        if !backup.starts_with(self.home.join("backups")) {
+        // Lexically inside, with no `.` or `..` component (a `..` passes `starts_with`),
+        // and still inside once symlinks are resolved (red team RT-INSTALL-4).
+        let backups = self.home.join("backups");
+        if !backup.starts_with(&backups)
+            || backup.components().any(|c| {
+                matches!(
+                    c,
+                    std::path::Component::ParentDir | std::path::Component::CurDir
+                )
+            })
+        {
+            return false;
+        }
+        let (Ok(real_backup), Ok(real_backups)) = (backup.canonicalize(), backups.canonicalize())
+        else {
+            return false;
+        };
+        if !real_backup.starts_with(&real_backups) {
             return false;
         }
         let (Ok(current), Ok(original)) = (std::fs::read(path), std::fs::read(&backup)) else {

@@ -68,6 +68,18 @@ fn main() -> ExitCode {
             "bad_manifests_are_hard_errors",
             bad_manifests_are_hard_errors,
         ),
+        (
+            "supersession_skips_old_vector",
+            supersession_skips_old_vector,
+        ),
+        (
+            "supersession_oracle_still_runs_old",
+            supersession_oracle_still_runs_old,
+        ),
+        (
+            "bad_supersession_is_a_hard_error",
+            bad_supersession_is_a_hard_error,
+        ),
         ("usage_errors", usage_errors),
     ];
     let mut failed = 0usize;
@@ -817,6 +829,165 @@ fn usage_errors() -> Result<(), String> {
         run_cmd(cmd)?
             .expect_code(2)
             .map_err(|e| format!("args {args:?}: {e}"))?;
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------- supersession
+
+/// A vector with extra top-level fields spliced in before `source`.
+fn with_fields(area: &str, name: &str, value: &str, expected: &str, extra: &str) -> String {
+    vector_text(area, name, value, expected).replace("\"source\"", &format!("{extra}, \"source\""))
+}
+
+/// `t/old` can never pass (it echoes 1, expects 2); `t/new` replaces it and passes for
+/// every adapter except that the oracle answers differently.
+fn superseded_pair() -> Result<TempDir, String> {
+    let d = TempDir::new()?;
+    d.file("t/old.json", &vector_text("t", "old", "1", "2"))?;
+    d.file(
+        "t/new.json",
+        &with_fields(
+            "t",
+            "new",
+            "\"O\"",
+            "\"O\"",
+            "\"supersedes\": [\"old\"], \"gap\": \"G-1\"",
+        ),
+    )?;
+    Ok(d)
+}
+
+fn supersession_skips_old_vector() -> Result<(), String> {
+    let d = superseded_pair()?;
+    let o = runner(d.path(), "good", &[], &[])?;
+    o.expect_code(0)?
+        .expect_out("superseded  t/old  (superseded by new)")?
+        .expect_out("ok          t/new")?
+        .expect_out("2 cases")?
+        .expect_out("superseded 1)")?;
+    if o.stdout.contains("FAIL        ") {
+        return Err(format!("the superseded vector ran:\n{}", o.stdout));
+    }
+    // The skipped vector is also in the JSON report, never silently dropped.
+    let report = d.path().join("report.json");
+    let r = report.to_string_lossy().into_owned();
+    runner(d.path(), "good", &["--json", &r], &[])?.expect_code(0)?;
+    let text = fs::read_to_string(&report).map_err(|e| e.to_string())?;
+    if !text.contains("\"superseded\":1") && !text.contains("\"superseded\": 1") {
+        return Err(format!("report lacks the superseded count: {text}"));
+    }
+    if !text.contains("\"status\":\"superseded\"") && !text.contains("\"status\": \"superseded\"") {
+        return Err(format!("report lacks the superseded case: {text}"));
+    }
+    Ok(())
+}
+
+fn supersession_oracle_still_runs_old() -> Result<(), String> {
+    let d = TempDir::new()?;
+    d.file("t/old.json", &vector_text("t", "old", "1", "1"))?;
+    // Non-oracle expects "E" and the adapter says "O"; the oracle expects "O".
+    d.file(
+        "t/new.json",
+        &with_fields(
+            "t",
+            "new",
+            "\"O\"",
+            "\"E\"",
+            "\"supersedes\": [\"old\"], \"oracle_expected\": {\"ok\": \"O\"}",
+        ),
+    )?;
+    let o = runner(d.path(), "good", &["--oracle"], &[])?;
+    o.expect_code(0)?
+        .expect_out("ok          t/old")?
+        .expect_out("ok          t/new")?
+        .expect_out("superseded 0)")?;
+    if o.stdout.contains("superseded  ") {
+        return Err(format!("oracle mode skipped a vector:\n{}", o.stdout));
+    }
+    // And the old vector is really checked in oracle mode: make it fail.
+    let d = superseded_pair()?;
+    runner(d.path(), "good", &["--oracle"], &[])?
+        .expect_code(1)?
+        .expect_out("FAIL        t/old")?;
+    Ok(())
+}
+
+fn bad_supersession_is_a_hard_error() -> Result<(), String> {
+    let new = |extra: &str| with_fields("t", "new", "1", "1", extra);
+    let old = vector_text("t", "old", "1", "1");
+    let sup = |names: &str| format!("\"supersedes\": [{names}], \"gap\": \"G\"");
+    let cases: Vec<(&str, Vec<(&str, String)>)> = vec![
+        (
+            "missing target",
+            vec![("t/new.json", new(&sup("\"nope\"")))],
+        ),
+        ("self", vec![("t/new.json", new(&sup("\"new\"")))]),
+        (
+            "other area",
+            vec![
+                ("t/new.json", new(&sup("\"far\""))),
+                ("u/far.json", vector_text("u", "far", "1", "1")),
+            ],
+        ),
+        (
+            "cycle",
+            vec![
+                ("t/new.json", new(&sup("\"old\""))),
+                (
+                    "t/old.json",
+                    with_fields("t", "old", "1", "1", &sup("\"new\"")),
+                ),
+            ],
+        ),
+        (
+            "chain",
+            vec![
+                ("t/new.json", new(&sup("\"old\""))),
+                (
+                    "t/old.json",
+                    with_fields("t", "old", "1", "1", &sup("\"older\"")),
+                ),
+                ("t/older.json", vector_text("t", "older", "1", "1")),
+            ],
+        ),
+        (
+            "no reason",
+            vec![
+                ("t/new.json", new("\"supersedes\": [\"old\"]")),
+                ("t/old.json", old.clone()),
+            ],
+        ),
+        (
+            "empty list",
+            vec![("t/new.json", new("\"supersedes\": [], \"gap\": \"G\""))],
+        ),
+        (
+            "not an array",
+            vec![("t/new.json", new("\"supersedes\": \"old\", \"gap\": \"G\""))],
+        ),
+        ("bad name", vec![("t/new.json", new(&sup("\"a/b\"")))]),
+        (
+            "duplicate entry",
+            vec![
+                ("t/new.json", new(&sup("\"old\", \"old\""))),
+                ("t/old.json", old.clone()),
+            ],
+        ),
+    ];
+    for (what, files) in &cases {
+        let d = TempDir::new()?;
+        for (path, text) in files {
+            d.file(path, text)?;
+        }
+        let o = runner(d.path(), "good", &[], &[])?;
+        o.expect_code(2)
+            .and_then(|o| o.expect_out("vector error"))
+            .map_err(|e| format!("{what}: {e}"))?;
+        // Oracle mode must refuse the same files: the loader runs first.
+        runner(d.path(), "good", &["--oracle"], &[])?
+            .expect_code(2)
+            .map_err(|e| format!("{what} (oracle): {e}"))?;
     }
     Ok(())
 }
