@@ -7,7 +7,7 @@
 #  - in Axioms.v, any declared name other than the sig_ok oracle: sig_ok_pred, sig_ok, sig_ok_spec
 # This is a text guard: it is NOT a substitute for `Print Assumptions` on the final theorem.
 set -eu
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../../.."
 ROOT=formal/iris
 ESC='\b(Admitted|admit|give_up|Abort|Unset[[:space:]]+Guard|Unset[[:space:]]+Universe[[:space:]]+Checking|Unset[[:space:]]+Positivity)\b'
 DECL='^[[:space:]]*(#\[[^]]*\][[:space:]]*)*((Local|Global|Polymorphic|Monomorphic|Private)[[:space:]]+)*(Axioms?|Parameters?|Hypothes[ie]s|Variables?|Conjecture)\b'
