@@ -12,6 +12,8 @@ pub struct PolicyEngine {
     client: String,
     env: FixedEnv,
     learned_file: Option<std::path::PathBuf>,
+    /// Why the policy could not be loaded; every decision is then `Deny`.
+    broken: Option<String>,
 }
 
 impl PolicyEngine {
@@ -30,7 +32,32 @@ impl PolicyEngine {
                 vars: std::env::vars().collect(),
             },
             learned_file: None,
+            broken: None,
         }
+    }
+
+    /// An engine for a policy that could not be loaded: denies every call, and the audit
+    /// records why. Matches `design/decision.md` ("No policy loaded: Deny").
+    pub fn fail_closed(error: impl std::fmt::Display, client: impl Into<String>) -> Self {
+        let mut e = Self::new(GatewayPolicy::default(), client);
+        e.broken = Some(format!("policy error (fail-closed): {error}"));
+        e
+    }
+
+    /// The engine for a loaded policy, or the deny-all engine if loading failed.
+    pub fn from_loaded(policy: Result<GatewayPolicy, String>, client: impl Into<String>) -> Self {
+        match policy {
+            Ok(p) => Self::new(p, client),
+            Err(e) => Self::fail_closed(e, client),
+        }
+    }
+
+    /// Parses `text` (`origin` names it in errors); never fails, see [`Self::fail_closed`].
+    pub fn from_policy_text(text: &str, origin: &str, client: impl Into<String>) -> Self {
+        Self::from_loaded(
+            dos_decision::parse_policy(text, origin).map_err(|e| format!("policy: {e}")),
+            client,
+        )
     }
 
     /// Reads remembered "always allow/deny" choices from `path` on every decision.
@@ -42,7 +69,7 @@ impl PolicyEngine {
     fn learned(&self) -> Vec<(String, String)> {
         self.learned_file
             .as_deref()
-            .map(crate::learned::load)
+            .map(dos_ui::learned::load)
             .unwrap_or_default()
     }
 
@@ -82,6 +109,11 @@ fn approval_id(req: &CallRequest) -> String {
 
 impl DecisionEngine for PolicyEngine {
     fn decide(&self, req: &CallRequest, approval: Option<&str>) -> Result<Verdict, EngineError> {
+        if let Some(reason) = &self.broken {
+            return Ok(Verdict::Deny {
+                reason: reason.clone(),
+            });
+        }
         let args = to_py(&Value::Object(req.arguments.clone()));
         let call = Call {
             client: &self.client,
@@ -127,6 +159,9 @@ impl DecisionEngine for PolicyEngine {
         tool: &str,
         hints: &[String],
     ) -> Result<StaticVerdict, EngineError> {
+        if self.broken.is_some() {
+            return Ok(StaticVerdict::Deny);
+        }
         let call = Call {
             client: &self.client,
             server,
@@ -148,5 +183,44 @@ impl DecisionEngine for PolicyEngine {
 
     fn hide_denied_tools(&self) -> bool {
         self.policy.hide_denied_tools && !self.observing()
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    fn req(tool: &str) -> CallRequest {
+        CallRequest {
+            server: "s".into(),
+            tool: tool.into(),
+            arguments: serde_json::Map::new(),
+            hints: vec!["hint:readonly".into()],
+        }
+    }
+
+    #[test]
+    fn a_broken_policy_denies_every_call_even_an_approved_one() {
+        let e = PolicyEngine::from_policy_text("= nope", "p", "c");
+        for approval in [None, Some("ask-0000"), Some("")] {
+            match e.decide(&req("read_file"), approval).unwrap() {
+                Verdict::Deny { reason } => assert!(reason.contains("fail-closed"), "{reason}"),
+                v => panic!("{v:?}"),
+            }
+        }
+        assert_eq!(
+            e.static_decision("s", "read_file", &[]).unwrap(),
+            StaticVerdict::Deny
+        );
+    }
+
+    #[test]
+    fn a_good_policy_is_not_broken() {
+        let e = PolicyEngine::from_policy_text("profile = \"open\"", "p", "c");
+        assert!(matches!(
+            e.decide(&req("write_file"), None).unwrap(),
+            Verdict::Allow { .. }
+        ));
     }
 }

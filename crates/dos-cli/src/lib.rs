@@ -22,8 +22,6 @@
 //! `Ask` is refused (there is no interactive approval in this binary yet). Exit codes: the
 //! server's for the proxies; 0, 1 or 2 (usage) otherwise.
 
-mod approvals;
-mod engine;
 mod install_cmd;
 mod ui_cmd;
 
@@ -31,18 +29,14 @@ pub(crate) use dos_ui::{home, learned};
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
-use std::time::Duration;
 
-use dos_audit::FileSink;
 use dos_core::sign::SigningKey;
-use dos_decision::{GatewayPolicy, parse_policy};
-use dos_exec::{CoreAudit, Proxy};
+use dos_decision::GatewayPolicy;
+use dos_gateway::{GatewaySettings, build_proxy, load_policy};
 
-use approvals::FileApprovals;
 use dos_install::Action;
 
-pub use engine::{PolicyEngine, to_py};
+pub use dos_gateway::{PolicyEngine, to_py};
 
 use home::{Home, create_new_file, default_home, ensure_key, new_secret_hex, read_key};
 
@@ -110,57 +104,18 @@ fn keygen(path: &Path) -> ExitCode {
     }
 }
 
-/// Everything a proxy run needs.
-struct Settings {
-    secret: [u8; 32],
-    policy: GatewayPolicy,
-    audit: PathBuf,
-    lock: Option<PathBuf>,
-    /// Where `Ask` approvals live; `None` refuses every `Ask`.
-    approvals: Option<PathBuf>,
-    /// Remembered "always allow/deny" choices.
-    learned: Option<PathBuf>,
-    client: String,
-    server_name: String,
-    server: Vec<String>,
-}
-
-fn load_policy(path: &Path, required: bool) -> Result<GatewayPolicy, String> {
-    if !required && !path.exists() {
-        return Ok(GatewayPolicy::default());
-    }
-    let text =
-        std::fs::read_to_string(path).map_err(|e| format!("policy {}: {e}", path.display()))?;
-    parse_policy(&text, &path.display().to_string()).map_err(|e| format!("policy: {e}"))
-}
-
-fn serve(s: Settings) -> ExitCode {
-    let mut sink = match FileSink::open(&s.audit, &s.secret) {
-        Ok(k) => k,
-        Err(e) => {
-            eprintln!(
-                "decision-os: cannot open the audit log {}: {}",
-                s.audit.display(),
-                e.code()
-            );
-            return ExitCode::from(2);
+/// Starts the gateway proxy over this process's stdin and stdout; the exit code is the server's.
+fn serve(s: GatewaySettings, server: &[String]) -> ExitCode {
+    match build_proxy(s) {
+        Ok(proxy) => {
+            let code = proxy.run_stdio(server);
+            u8::try_from(code).map_or(ExitCode::from(1), ExitCode::from)
         }
-    };
-    if let Some(lock) = s.lock {
-        sink = sink.with_lock_path(lock);
+        Err(e) => {
+            eprintln!("decision-os: {e}");
+            ExitCode::from(2)
+        }
     }
-    let ask_timeout = Duration::from_secs_f64(s.policy.ask_timeout_seconds.clamp(1.0, 86_400.0));
-    let mut engine = PolicyEngine::new(s.policy, s.client);
-    if let Some(l) = s.learned {
-        engine = engine.with_learned_file(l);
-    }
-    let mut proxy =
-        Proxy::new(Arc::new(engine), &s.server_name).with_audit(Arc::new(CoreAudit::new(sink)));
-    if let Some(dir) = s.approvals {
-        proxy = proxy.with_approvals(Arc::new(FileApprovals::new(dir, ask_timeout)));
-    }
-    let code = proxy.run_stdio(&s.server);
-    u8::try_from(code).map_or(ExitCode::from(1), ExitCode::from)
 }
 
 /// `--flag value` pairs, then the server command that followed `--`.
@@ -234,17 +189,19 @@ fn proxy(args: impl Iterator<Item = String>) -> ExitCode {
                 })
                 .unwrap_or_default()
         });
-    serve(Settings {
-        secret,
-        policy,
-        audit: PathBuf::from(flag(&flags, "--audit").unwrap_or("decision-os-audit.jsonl")),
-        lock: None,
-        approvals: flag(&flags, "--approvals-dir").map(PathBuf::from),
-        learned: flag(&flags, "--learned-file").map(PathBuf::from),
-        client: flag(&flags, "--client").unwrap_or("decision-os").to_owned(),
-        server_name,
-        server,
-    })
+    serve(
+        GatewaySettings {
+            secret,
+            policy: Ok(policy),
+            audit: PathBuf::from(flag(&flags, "--audit").unwrap_or("decision-os-audit.jsonl")),
+            lock: None,
+            approvals: flag(&flags, "--approvals-dir").map(PathBuf::from),
+            learned: flag(&flags, "--learned-file").map(PathBuf::from),
+            client: flag(&flags, "--client").unwrap_or("decision-os").to_owned(),
+            server_name,
+        },
+        &server,
+    )
 }
 
 /// The entry `install` writes: everything comes from the gateway home.
@@ -277,17 +234,19 @@ fn mcp_proxy(args: impl Iterator<Item = String>) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    serve(Settings {
-        secret,
-        policy,
-        audit: home.audit(),
-        lock: Some(home.lock()),
-        approvals: Some(home.approvals()),
-        learned: Some(home.learned()),
-        client: flag(&flags, "--client").unwrap_or("decision-os").to_owned(),
-        server_name: flag(&flags, "--server").unwrap_or("server").to_owned(),
-        server,
-    })
+    serve(
+        GatewaySettings {
+            secret,
+            policy: Ok(policy),
+            audit: home.audit(),
+            lock: Some(home.lock()),
+            approvals: Some(home.approvals()),
+            learned: Some(home.learned()),
+            client: flag(&flags, "--client").unwrap_or("decision-os").to_owned(),
+            server_name: flag(&flags, "--server").unwrap_or("server").to_owned(),
+        },
+        &server,
+    )
 }
 
 /// `decision-os approvals` lists pending approvals; `approve <id>` and `deny <id>` resolve one.
