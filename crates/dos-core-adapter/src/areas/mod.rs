@@ -7,8 +7,12 @@
 use dos_conformance::protocol::Handler;
 
 mod audit;
+mod conv;
+mod install;
 mod jcs;
+mod llm;
 mod meet;
+mod policy;
 mod selftest;
 mod sign;
 
@@ -18,6 +22,9 @@ pub const AREAS: &[(&str, Handler)] = &[
     ("jcs", jcs::handle),
     ("meet", meet::handle),
     ("sign", sign::handle),
+    ("policy", policy::handle),
+    ("llm", llm::handle),
+    ("install", install::handle),
 ];
 
 #[cfg(test)]

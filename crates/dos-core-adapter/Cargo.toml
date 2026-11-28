@@ -14,3 +14,9 @@ workspace = true
 dos-conformance = { path = "../dos-conformance" }
 dos-core = { path = "../dos-core" }
 dos-audit = { path = "../dos-audit" }
+dos-decision = { path = "../dos-decision" }
+dos-llm = { path = "../dos-llm" }
+dos-install = { path = "../dos-install" }
+serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
+base64 = "0.22"
+tempfile = "3"
