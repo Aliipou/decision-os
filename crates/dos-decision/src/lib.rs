@@ -18,11 +18,13 @@ pub mod policy;
 pub mod py;
 
 pub use eval::{
-    Action, AuthorityResult, Call, Match, Source, ToolKind, authority_verdict, classify_tool, evaluate,
-    learned_key, parse_action, rule_matches, slug, tool_tokens,
+    Action, AuthorityResult, Call, Match, Source, ToolKind, authority_verdict, classify_tool,
+    evaluate, learned_key, parse_action, rule_matches, slug, tool_tokens,
 };
 pub use path::{FixedEnv, Flavor, PathEnv, normalize_path};
-pub use policy::{Decision, GatewayPolicy, GuardrailConfig, Mode, PolicyError, Profile, Rule, parse_policy};
+pub use policy::{
+    Decision, GatewayPolicy, GuardrailConfig, Mode, PolicyError, Profile, Rule, parse_policy,
+};
 pub use py::Value;
 
 #[cfg(test)]
@@ -34,15 +36,30 @@ mod tests {
     use dos_core::verdict::Verdict;
 
     fn env() -> FixedEnv {
-        FixedEnv { flavor: Flavor::Posix, vars: alloc::vec![("HOME".into(), "/home/u".into())] }
+        FixedEnv {
+            flavor: Flavor::Posix,
+            vars: alloc::vec![("HOME".into(), "/home/u".into())],
+        }
     }
 
     fn obj(pairs: &[(&str, &str)]) -> Value {
-        Value::Object(pairs.iter().map(|(k, v)| ((*k).into(), Value::Str((*v).into()))).collect())
+        Value::Object(
+            pairs
+                .iter()
+                .map(|(k, v)| ((*k).into(), Value::Str((*v).into())))
+                .collect(),
+        )
     }
 
     fn call<'a>(tool: &'a str, server: &'a str, args: Option<&'a Value>) -> Call<'a> {
-        Call { client: "c", server, tool, model: None, args, hints: &[] }
+        Call {
+            client: "c",
+            server,
+            tool,
+            model: None,
+            args,
+            hints: &[],
+        }
     }
 
     #[test]
@@ -72,11 +89,25 @@ mod tests {
 
     #[test]
     fn profiles() {
-        for (profile, read, write) in [("balanced", "allow", "ask"), ("strict", "ask", "ask"), ("open", "allow", "allow")] {
+        for (profile, read, write) in [
+            ("balanced", "allow", "ask"),
+            ("strict", "ask", "ask"),
+            ("open", "allow", "allow"),
+        ] {
             let p = parse_policy(&alloc::format!("profile = \"{profile}\""), "p").unwrap();
             let a = Value::Object(Vec::new());
-            assert_eq!(evaluate(&p, &call("read_file", "s", Some(&a)), &[], &env()).decision.as_str(), read);
-            assert_eq!(evaluate(&p, &call("write_file", "s", Some(&a)), &[], &env()).decision.as_str(), write);
+            assert_eq!(
+                evaluate(&p, &call("read_file", "s", Some(&a)), &[], &env())
+                    .decision
+                    .as_str(),
+                read
+            );
+            assert_eq!(
+                evaluate(&p, &call("write_file", "s", Some(&a)), &[], &env())
+                    .decision
+                    .as_str(),
+                write
+            );
         }
     }
 
@@ -90,14 +121,23 @@ mod tests {
         let e = env();
         let a = obj(&[("repo", "me/x")]);
         let m = evaluate(&p, &call("create_issue", "github", Some(&a)), &[], &e);
-        assert_eq!((m.decision, m.purpose.as_str()), (Decision::Allow, "rule:1"));
+        assert_eq!(
+            (m.decision, m.purpose.as_str()),
+            (Decision::Allow, "rule:1")
+        );
         let a = obj(&[("repo", "team/public-site")]);
-        assert_eq!(evaluate(&p, &call("create_issue", "github", Some(&a)), &[], &e).decision, Decision::Allow);
+        assert_eq!(
+            evaluate(&p, &call("create_issue", "github", Some(&a)), &[], &e).decision,
+            Decision::Allow
+        );
         let a = obj(&[("repo", "other/x")]);
         let m = evaluate(&p, &call("create_issue", "github", Some(&a)), &[], &e);
         assert_eq!(m.decision, Decision::Deny);
         assert_eq!(m.reason, "denied by rule 2 (server=github)");
-        assert_eq!(evaluate(&p, &call("create_issue", "github", None), &[], &e).decision, Decision::Deny);
+        assert_eq!(
+            evaluate(&p, &call("create_issue", "github", None), &[], &e).decision,
+            Decision::Deny
+        );
     }
 
     #[test]
@@ -105,12 +145,21 @@ mod tests {
         let p = parse_policy("[[rule]]\ntool = \"move_*\"\ndecision = \"ask\"\n[[rule]]\ntool = \"rm\"\ndecision = \"deny\"\n", "p").unwrap();
         let a = Value::Object(Vec::new());
         let before = evaluate(&p, &call("move_file", "fs", Some(&a)), &[], &env());
-        let learned = [("c|fs|move_file".into(), "allow".into()), ("*|fs|rm".into(), "allow".into())];
+        let learned = [
+            ("c|fs|move_file".into(), "allow".into()),
+            ("*|fs|rm".into(), "allow".into()),
+        ];
         let after = evaluate(&p, &call("move_file", "fs", Some(&a)), &learned, &env());
-        assert_eq!((before.decision, after.decision), (Decision::Ask, Decision::Allow));
+        assert_eq!(
+            (before.decision, after.decision),
+            (Decision::Ask, Decision::Allow)
+        );
         assert_eq!(before.purpose, after.purpose);
         assert_eq!(after.source, Source::Learned);
-        assert_eq!(evaluate(&p, &call("rm", "fs", Some(&a)), &learned, &env()).decision, Decision::Deny);
+        assert_eq!(
+            evaluate(&p, &call("rm", "fs", Some(&a)), &learned, &env()).decision,
+            Decision::Deny
+        );
     }
 
     #[test]
@@ -124,7 +173,11 @@ mod tests {
             ("/home/u/Projects/a", Decision::Ask),
         ] {
             let a = obj(&[("path", path)]);
-            assert_eq!(evaluate(&p, &call("write_file", "fs", Some(&a)), &[], &e).decision, d, "{path}");
+            assert_eq!(
+                evaluate(&p, &call("write_file", "fs", Some(&a)), &[], &e).decision,
+                d,
+                "{path}"
+            );
         }
     }
 
@@ -139,14 +192,27 @@ mod tests {
             payload: None,
         };
         let e = env();
-        assert_eq!(authority_verdict(Ok(&p), &act, &[], &e, || false).verdict, Verdict::Defer);
+        assert_eq!(
+            authority_verdict(Ok(&p), &act, &[], &e, || false).verdict,
+            Verdict::Defer
+        );
         let r = authority_verdict(Ok(&p), &act, &[], &e, || true);
         assert_eq!(r.verdict, Verdict::Allow);
         assert!(r.reason.starts_with("approved by you"));
-        assert_eq!(authority_verdict(Err("boom"), &act, &[], &e, || true).verdict, Verdict::Deny);
+        assert_eq!(
+            authority_verdict(Err("boom"), &act, &[], &e, || true).verdict,
+            Verdict::Deny
+        );
         act.action_purpose = Some("profile:balanced:write".into());
-        assert_eq!(authority_verdict(Ok(&p), &act, &[], &e, || true).verdict, Verdict::Deny);
-        let obs = parse_policy("mode = \"observe\"\n[[rule]]\ntool = \"write_file\"\ndecision = \"deny\"\n", "p").unwrap();
+        assert_eq!(
+            authority_verdict(Ok(&p), &act, &[], &e, || true).verdict,
+            Verdict::Deny
+        );
+        let obs = parse_policy(
+            "mode = \"observe\"\n[[rule]]\ntool = \"write_file\"\ndecision = \"deny\"\n",
+            "p",
+        )
+        .unwrap();
         act.action_purpose = Some("rule:1".into());
         let r = authority_verdict(Ok(&obs), &act, &[], &e, || false);
         assert_eq!(r.verdict, Verdict::Allow);

@@ -162,8 +162,12 @@ fn translate(pat: &[char]) -> Vec<Tok> {
                     res.push(Tok::Any);
                 } else {
                     let body: Vec<char> = match stuff.first() {
-                        Some('!') => core::iter::once('^').chain(stuff.iter().skip(1).copied()).collect(),
-                        Some('^' | '[') => core::iter::once('\\').chain(stuff.iter().copied()).collect(),
+                        Some('!') => core::iter::once('^')
+                            .chain(stuff.iter().skip(1).copied())
+                            .collect(),
+                        Some('^' | '[') => core::iter::once('\\')
+                            .chain(stuff.iter().copied())
+                            .collect(),
                         _ => stuff,
                     };
                     res.push(parse_class(&body));

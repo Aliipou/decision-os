@@ -1,13 +1,18 @@
 //! Replays every `conformance/vectors/policy/*.json` (generated from the oracle by
 //! `conformance/gen/policy_from_oracle.py`) through the Rust engine.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
 use std::fs;
 use std::path::PathBuf;
 
 use dos_decision::{
-    Action, Call, FixedEnv, Flavor, GatewayPolicy, Mode, Value, authority_verdict, classify_tool, evaluate,
-    normalize_path, parse_policy, slug,
+    Action, Call, FixedEnv, Flavor, GatewayPolicy, Mode, Value, authority_verdict, classify_tool,
+    evaluate, normalize_path, parse_policy, slug,
 };
 use serde_json::{Value as J, json};
 
@@ -46,11 +51,19 @@ fn env(input: &J) -> FixedEnv {
 }
 
 fn strs(j: &J) -> Vec<String> {
-    j.as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect()
+    j.as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_str().unwrap().to_string())
+        .collect()
 }
 
 fn learned(j: &J) -> Vec<(String, String)> {
-    j.as_object().unwrap().iter().map(|(k, v)| (k.clone(), v.as_str().unwrap().to_string())).collect()
+    j.as_object()
+        .unwrap()
+        .iter()
+        .map(|(k, v)| (k.clone(), v.as_str().unwrap().to_string()))
+        .collect()
 }
 
 fn summary(p: &GatewayPolicy) -> J {
@@ -97,12 +110,20 @@ fn run(input: &J) -> J {
             }
             Err(e) => json!({ "error": e.0 }),
         },
-        "classify" => json!({ "ok": classify_tool(input["name"].as_str().unwrap(), &strs(&input["hints"])).as_str() }),
-        "normalize_path" => json!({ "ok": normalize_path(input["path"].as_str().unwrap(), &env(input)) }),
+        "classify" => {
+            json!({ "ok": classify_tool(input["name"].as_str().unwrap(), &strs(&input["hints"])).as_str() })
+        }
+        "normalize_path" => {
+            json!({ "ok": normalize_path(input["path"].as_str().unwrap(), &env(input)) })
+        }
         "slug" => json!({ "ok": slug(input["name"].as_str().unwrap()) }),
         "evaluate" => {
             let p = parse_policy(input["policy"].as_str().unwrap(), "policy.toml").unwrap();
-            let args = if input["args"].is_null() { None } else { Some(to_value(&input["args"])) };
+            let args = if input["args"].is_null() {
+                None
+            } else {
+                Some(to_value(&input["args"]))
+            };
             let hints = strs(&input["hints"]);
             let call = Call {
                 client: input["client"].as_str().unwrap(),
@@ -135,10 +156,20 @@ fn run(input: &J) -> J {
                 tool: a["tool"].as_str().unwrap().to_string(),
                 action_purpose: a["action_purpose"].as_str().map(str::to_string),
                 data_labels: strs(&a["data_labels"]),
-                payload: if a["payload"].is_null() { None } else { Some(to_value(&a["payload"])) },
+                payload: if a["payload"].is_null() {
+                    None
+                } else {
+                    Some(to_value(&a["payload"]))
+                },
             };
             let approved = input["approved"].as_bool().unwrap();
-            let r = authority_verdict(policy, &action, &learned(&input["learned"]), &env(input), || approved);
+            let r = authority_verdict(
+                policy,
+                &action,
+                &learned(&input["learned"]),
+                &env(input),
+                || approved,
+            );
             json!({ "ok": { "verdict": r.verdict.as_str(), "reason": r.reason } })
         }
         op => panic!("unknown op {op}"),
@@ -159,10 +190,18 @@ fn policy_vectors_match_the_oracle() {
         assert_eq!(v["area"], "policy");
         let got = run(&v["input"]);
         if got != v["expected"] {
-            failures.push(format!("{}:\n  want {}\n  got  {}", v["name"], v["expected"], got));
+            failures.push(format!(
+                "{}:\n  want {}\n  got  {}",
+                v["name"], v["expected"], got
+            ));
         }
         n += 1;
     }
     assert!(n >= 300, "only {n} policy vectors");
-    assert!(failures.is_empty(), "{} of {n} failed:\n{}", failures.len(), failures.join("\n"));
+    assert!(
+        failures.is_empty(),
+        "{} of {n} failed:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
 }

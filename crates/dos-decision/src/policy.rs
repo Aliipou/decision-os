@@ -23,7 +23,10 @@ pub const DEFAULT_UPSTREAMS: [(&str, &str); 11] = [
     ("mistral", "https://api.mistral.ai/v1"),
     ("together", "https://api.together.xyz/v1"),
     ("xai", "https://api.x.ai/v1"),
-    ("gemini", "https://generativelanguage.googleapis.com/v1beta/openai"),
+    (
+        "gemini",
+        "https://generativelanguage.googleapis.com/v1beta/openai",
+    ),
 ];
 
 pub const DEFAULT_GUARDRAILS: [(&str, &str); 5] = [
@@ -46,7 +49,9 @@ const TOP_KEYS: [&str; 10] = [
     "rule",
     "llm",
 ];
-const RULE_KEYS: [&str; 8] = ["client", "server", "tool", "model", "args", "decision", "reason", "redact"];
+const RULE_KEYS: [&str; 8] = [
+    "client", "server", "tool", "model", "args", "decision", "reason", "redact",
+];
 
 /// The policy file is missing, unreadable or invalid. The gateway fails closed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -130,18 +135,26 @@ impl Rule {
     }
 
     pub fn describe(&self) -> String {
-        let mut parts: Vec<String> = [("client", &self.client), ("server", &self.server), ("tool", &self.tool)]
-            .iter()
-            .filter(|(_, v)| v.as_str() != "*")
-            .map(|(k, v)| format!("{k}={v}"))
-            .collect();
+        let mut parts: Vec<String> = [
+            ("client", &self.client),
+            ("server", &self.server),
+            ("tool", &self.tool),
+        ]
+        .iter()
+        .filter(|(_, v)| v.as_str() != "*")
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect();
         if let Some(m) = self.model.as_deref().filter(|m| !m.is_empty()) {
             parts.push(format!("model={m}"));
         }
         for (k, v) in &self.args {
             parts.push(format!("args.{k}={}", v.join("|")));
         }
-        let body = if parts.is_empty() { "everything".to_string() } else { parts.join(", ") };
+        let body = if parts.is_empty() {
+            "everything".to_string()
+        } else {
+            parts.join(", ")
+        };
         format!("rule {} ({body})", self.index)
     }
 }
@@ -157,7 +170,10 @@ impl Default for GuardrailConfig {
     fn default() -> Self {
         GuardrailConfig {
             enabled: true,
-            levels: DEFAULT_GUARDRAILS.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            levels: DEFAULT_GUARDRAILS
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
             extra_protected_paths: Vec::new(),
         }
     }
@@ -172,7 +188,12 @@ impl GuardrailConfig {
             .iter()
             .find(|(k, _)| k == name)
             .map(|(_, v)| v.clone())
-            .or_else(|| DEFAULT_GUARDRAILS.iter().find(|(k, _)| *k == name).map(|(_, v)| v.to_string()))
+            .or_else(|| {
+                DEFAULT_GUARDRAILS
+                    .iter()
+                    .find(|(k, _)| *k == name)
+                    .map(|(_, v)| v.to_string())
+            })
             .unwrap_or_else(|| "deny".into())
     }
 }
@@ -204,7 +225,10 @@ impl Default for GatewayPolicy {
             dashboard_port: 8766,
             guardrails: GuardrailConfig::default(),
             rules: Vec::new(),
-            upstreams: DEFAULT_UPSTREAMS.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            upstreams: DEFAULT_UPSTREAMS
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
             revision: "builtin".into(),
         }
     }
@@ -268,7 +292,10 @@ impl T {
             T::Array(a) => format!("[{}]", a.iter().map(T::repr).collect::<Vec<_>>().join(", ")),
             T::Table(t) => format!(
                 "{{{}}}",
-                t.iter().map(|(k, v)| format!("{}: {}", str_repr(k), v.repr())).collect::<Vec<_>>().join(", ")
+                t.iter()
+                    .map(|(k, v)| format!("{}: {}", str_repr(k), v.repr()))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ),
         }
     }
@@ -283,7 +310,11 @@ fn from_value(v: &toml_edit::Value) -> T {
         V::Boolean(b) => T::Bool(*b.value()),
         V::Datetime(d) => T::Datetime(d.value().to_string()),
         V::Array(a) => T::Array(a.iter().map(from_value).collect()),
-        V::InlineTable(t) => T::Table(t.iter().map(|(k, v)| (k.to_string(), from_value(v))).collect()),
+        V::InlineTable(t) => T::Table(
+            t.iter()
+                .map(|(k, v)| (k.to_string(), from_value(v)))
+                .collect(),
+        ),
     }
 }
 
@@ -298,23 +329,42 @@ fn from_item(i: &toml_edit::Item) -> Option<T> {
 }
 
 fn from_table(t: &toml_edit::Table) -> T {
-    T::Table(t.iter().filter_map(|(k, v)| from_item(v).map(|x| (k.to_string(), x))).collect())
+    T::Table(
+        t.iter()
+            .filter_map(|(k, v)| from_item(v).map(|x| (k.to_string(), x)))
+            .collect(),
+    )
 }
 
 fn one_of(xs: &[&str]) -> String {
-    format!("({})", xs.iter().map(|x| str_repr(x)).collect::<Vec<_>>().join(", "))
+    format!(
+        "({})",
+        xs.iter()
+            .map(|x| str_repr(x))
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
 }
 
 fn expect(cond: bool, msg: impl FnOnce() -> String) -> Result<(), PolicyError> {
-    if cond { Ok(()) } else { Err(PolicyError(msg())) }
+    if cond {
+        Ok(())
+    } else {
+        Err(PolicyError(msg()))
+    }
 }
 
 fn in_vocab(v: Option<&T>, vocab: &[&str]) -> Option<String> {
-    v.and_then(T::as_str).filter(|s| vocab.contains(s)).map(str::to_string)
+    v.and_then(T::as_str)
+        .filter(|s| vocab.contains(s))
+        .map(str::to_string)
 }
 
 fn upstream_name_ok(name: &str) -> bool {
-    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
 }
 
 fn sha256_16(text: &str) -> String {
@@ -329,13 +379,19 @@ fn sha256_16(text: &str) -> String {
 
 /// `parse_policy(text, source=source)`.
 pub fn parse_policy(text: &str, source: &str) -> Result<GatewayPolicy, PolicyError> {
-    let doc: toml_edit::Document<String> = text
-        .parse()
-        .map_err(|e: toml_edit::TomlError| PolicyError(format!("{source}: invalid TOML: {}", e.message())))?;
+    let doc: toml_edit::Document<String> = text.parse().map_err(|e: toml_edit::TomlError| {
+        PolicyError(format!("{source}: invalid TOML: {}", e.message()))
+    })?;
     let data = from_table(doc.as_table());
 
-    let unknown: Vec<String> = data.keys().into_iter().filter(|k| !TOP_KEYS.contains(&k.as_str())).collect();
-    expect(unknown.is_empty(), || format!("{source}: unknown setting(s) {}", list_repr(&unknown)))?;
+    let unknown: Vec<String> = data
+        .keys()
+        .into_iter()
+        .filter(|k| !TOP_KEYS.contains(&k.as_str()))
+        .collect();
+    expect(unknown.is_empty(), || {
+        format!("{source}: unknown setting(s) {}", list_repr(&unknown))
+    })?;
 
     let mode_v = data.get("mode");
     let mode = match mode_v {
@@ -367,7 +423,11 @@ pub fn parse_policy(text: &str, source: &str) -> Result<GatewayPolicy, PolicyErr
         Some(T::Float(f)) if *f > 0.0 => Some(*f),
         _ => None,
     };
-    let timeout = timeout.ok_or_else(|| PolicyError(format!("{source}: ask_timeout_seconds must be a positive number")))?;
+    let timeout = timeout.ok_or_else(|| {
+        PolicyError(format!(
+            "{source}: ask_timeout_seconds must be a positive number"
+        ))
+    })?;
     // isinstance(True, int) holds in Python, so `dashboard_port = true` is port 1.
     let port = match data.get("dashboard_port") {
         None => Some(8766u16),
@@ -377,43 +437,78 @@ pub fn parse_policy(text: &str, source: &str) -> Result<GatewayPolicy, PolicyErr
     };
     let port = port.ok_or_else(|| PolicyError(format!("{source}: invalid dashboard_port")))?;
     let mut flags = [true; 3];
-    for (slot, key) in flags.iter_mut().zip(["hide_denied_tools", "notify", "open_dashboard"]) {
+    for (slot, key) in flags
+        .iter_mut()
+        .zip(["hide_denied_tools", "notify", "open_dashboard"])
+    {
         match data.get(key) {
             None => {}
             Some(T::Bool(b)) => *slot = *b,
-            Some(_) => return Err(PolicyError(format!("{source}: {key} must be true or false"))),
+            Some(_) => {
+                return Err(PolicyError(format!(
+                    "{source}: {key} must be true or false"
+                )));
+            }
         }
     }
 
     let empty = T::Table(Vec::new());
     let g = data.get("guardrails").unwrap_or(&empty);
-    expect(matches!(g, T::Table(_)), || format!("{source}: [guardrails] must be a table"))?;
+    expect(matches!(g, T::Table(_)), || {
+        format!("{source}: [guardrails] must be a table")
+    })?;
     let unknown: Vec<String> = g
         .keys()
         .into_iter()
-        .filter(|k| k != "enabled" && k != "extra_protected_paths" && !DEFAULT_GUARDRAILS.iter().any(|(n, _)| n == k))
+        .filter(|k| {
+            k != "enabled"
+                && k != "extra_protected_paths"
+                && !DEFAULT_GUARDRAILS.iter().any(|(n, _)| n == k)
+        })
         .collect();
-    expect(unknown.is_empty(), || format!("{source}: unknown guardrail setting(s) {}", list_repr(&unknown)))?;
+    expect(unknown.is_empty(), || {
+        format!(
+            "{source}: unknown guardrail setting(s) {}",
+            list_repr(&unknown)
+        )
+    })?;
     let enabled = match g.get("enabled") {
         None => true,
         Some(T::Bool(b)) => *b,
-        Some(_) => return Err(PolicyError(format!("{source}: guardrails.enabled must be true or false"))),
+        Some(_) => {
+            return Err(PolicyError(format!(
+                "{source}: guardrails.enabled must be true or false"
+            )));
+        }
     };
-    let mut levels: Vec<(String, String)> =
-        DEFAULT_GUARDRAILS.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    let mut levels: Vec<(String, String)> = DEFAULT_GUARDRAILS
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
     for (key, val) in levels.iter_mut() {
         if let Some(v) = g.get(key) {
-            let lv = in_vocab(Some(v), &GUARD_LEVELS)
-                .ok_or_else(|| PolicyError(format!("{source}: guardrails.{key} must be one of {}", one_of(&GUARD_LEVELS))))?;
+            let lv = in_vocab(Some(v), &GUARD_LEVELS).ok_or_else(|| {
+                PolicyError(format!(
+                    "{source}: guardrails.{key} must be one of {}",
+                    one_of(&GUARD_LEVELS)
+                ))
+            })?;
             *val = lv;
         }
     }
     let extra = match g.get("extra_protected_paths") {
         None => Some(Vec::new()),
-        Some(T::Array(a)) => a.iter().map(|x| x.as_str().map(str::to_string)).collect::<Option<Vec<_>>>(),
+        Some(T::Array(a)) => a
+            .iter()
+            .map(|x| x.as_str().map(str::to_string))
+            .collect::<Option<Vec<_>>>(),
         Some(_) => None,
     };
-    let extra = extra.ok_or_else(|| PolicyError(format!("{source}: guardrails.extra_protected_paths must be a list of strings")))?;
+    let extra = extra.ok_or_else(|| {
+        PolicyError(format!(
+            "{source}: guardrails.extra_protected_paths must be a list of strings"
+        ))
+    })?;
 
     let mut rules = Vec::new();
     let no_rules = T::Array(Vec::new());
@@ -423,14 +518,29 @@ pub fn parse_policy(text: &str, source: &str) -> Result<GatewayPolicy, PolicyErr
     };
     for (i0, r) in raw_rules.iter().enumerate() {
         let i = i0 + 1;
-        expect(matches!(r, T::Table(_)), || format!("{source}: rule {i} must be a table"))?;
-        let unknown: Vec<String> = r.keys().into_iter().filter(|k| !RULE_KEYS.contains(&k.as_str())).collect();
-        expect(unknown.is_empty(), || format!("{source}: rule {i} has unknown field(s) {}", list_repr(&unknown)))?;
+        expect(matches!(r, T::Table(_)), || {
+            format!("{source}: rule {i} must be a table")
+        })?;
+        let unknown: Vec<String> = r
+            .keys()
+            .into_iter()
+            .filter(|k| !RULE_KEYS.contains(&k.as_str()))
+            .collect();
+        expect(unknown.is_empty(), || {
+            format!(
+                "{source}: rule {i} has unknown field(s) {}",
+                list_repr(&unknown)
+            )
+        })?;
         let decision = r
             .get("decision")
             .and_then(T::as_str)
             .and_then(Decision::parse)
-            .ok_or_else(|| PolicyError(format!("{source}: rule {i} needs decision = allow | ask | deny")))?;
+            .ok_or_else(|| {
+                PolicyError(format!(
+                    "{source}: rule {i} needs decision = allow | ask | deny"
+                ))
+            })?;
         for key in ["client", "server", "tool", "model", "reason"] {
             expect(r.get(key).is_none_or(|v| v.as_str().is_some()), || {
                 format!("{source}: rule {i}: {key} must be a string")
@@ -439,26 +549,41 @@ pub fn parse_policy(text: &str, source: &str) -> Result<GatewayPolicy, PolicyErr
         let no_args = T::Table(Vec::new());
         let args_raw = match r.get("args").unwrap_or(&no_args) {
             T::Table(m) => m,
-            _ => return Err(PolicyError(format!("{source}: rule {i}: args must be a table"))),
+            _ => {
+                return Err(PolicyError(format!(
+                    "{source}: rule {i}: args must be a table"
+                )));
+            }
         };
         let mut args = Vec::new();
         for (name, pat) in args_raw {
             let pats: Option<Vec<String>> = match pat {
                 T::Str(s) => Some(alloc::vec![s.clone()]),
-                T::Array(a) if !a.is_empty() => a.iter().map(|x| x.as_str().map(str::to_string)).collect(),
+                T::Array(a) if !a.is_empty() => {
+                    a.iter().map(|x| x.as_str().map(str::to_string)).collect()
+                }
                 _ => None,
             };
             let pats = pats.ok_or_else(|| {
-                PolicyError(format!("{source}: rule {i}: args.{name} must be a glob or a list of globs"))
+                PolicyError(format!(
+                    "{source}: rule {i}: args.{name} must be a glob or a list of globs"
+                ))
             })?;
             args.push((name.clone(), pats));
         }
         let redact = match r.get("redact") {
             None => Some(Vec::new()),
-            Some(T::Array(a)) => a.iter().map(|x| x.as_str().map(str::to_string)).collect::<Option<Vec<_>>>(),
+            Some(T::Array(a)) => a
+                .iter()
+                .map(|x| x.as_str().map(str::to_string))
+                .collect::<Option<Vec<_>>>(),
             Some(_) => None,
         };
-        let redact = redact.ok_or_else(|| PolicyError(format!("{source}: rule {i}: redact must be a list of argument names")))?;
+        let redact = redact.ok_or_else(|| {
+            PolicyError(format!(
+                "{source}: rule {i}: redact must be a list of argument names"
+            ))
+        })?;
         expect(redact.is_empty() || decision != Decision::Deny, || {
             format!("{source}: rule {i}: redact makes no sense on deny")
         })?;
@@ -476,18 +601,33 @@ pub fn parse_policy(text: &str, source: &str) -> Result<GatewayPolicy, PolicyErr
         });
     }
 
-    let mut upstreams: Vec<(String, String)> =
-        DEFAULT_UPSTREAMS.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    let mut upstreams: Vec<(String, String)> = DEFAULT_UPSTREAMS
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
     let llm = data.get("llm").unwrap_or(&empty);
-    expect(matches!(llm, T::Table(_)), || format!("{source}: [llm] must be a table"))?;
-    expect(llm.keys().iter().all(|k| k == "upstreams"), || format!("{source}: [llm] only supports upstreams"))?;
+    expect(matches!(llm, T::Table(_)), || {
+        format!("{source}: [llm] must be a table")
+    })?;
+    expect(llm.keys().iter().all(|k| k == "upstreams"), || {
+        format!("{source}: [llm] only supports upstreams")
+    })?;
     match llm.get("upstreams") {
         Some(T::Table(m)) => {
             for (name, url) in m {
-                let u = url.as_str().filter(|u| u.starts_with("http://") || u.starts_with("https://"));
-                let u = u.ok_or_else(|| PolicyError(format!("{source}: llm.upstreams.{name} must be an http(s) URL")))?;
+                let u = url
+                    .as_str()
+                    .filter(|u| u.starts_with("http://") || u.starts_with("https://"));
+                let u = u.ok_or_else(|| {
+                    PolicyError(format!(
+                        "{source}: llm.upstreams.{name} must be an http(s) URL"
+                    ))
+                })?;
                 expect(upstream_name_ok(name), || {
-                    format!("{source}: llm.upstreams name {} may only use letters, digits, _ . -", str_repr(name))
+                    format!(
+                        "{source}: llm.upstreams name {} may only use letters, digits, _ . -",
+                        str_repr(name)
+                    )
                 })?;
                 let u = u.trim_end_matches('/').to_string();
                 match upstreams.iter_mut().find(|(k, _)| k == name) {
@@ -498,14 +638,20 @@ pub fn parse_policy(text: &str, source: &str) -> Result<GatewayPolicy, PolicyErr
         }
         Some(v) if v.truthy() => {
             // The oracle raises AttributeError here (not a PolicyError); refuse anyway.
-            return Err(PolicyError(format!("{source}: llm.upstreams must be a table")));
+            return Err(PolicyError(format!(
+                "{source}: llm.upstreams must be a table"
+            )));
         }
         _ => {}
     }
 
     let [hide_denied_tools, notify, open_dashboard] = flags;
     Ok(GatewayPolicy {
-        mode: if mode == "observe" { Mode::Observe } else { Mode::Enforce },
+        mode: if mode == "observe" {
+            Mode::Observe
+        } else {
+            Mode::Enforce
+        },
         profile: match profile.as_str() {
             "strict" => Profile::Strict,
             "open" => Profile::Open,
@@ -516,7 +662,11 @@ pub fn parse_policy(text: &str, source: &str) -> Result<GatewayPolicy, PolicyErr
         notify,
         open_dashboard,
         dashboard_port: port,
-        guardrails: GuardrailConfig { enabled, levels, extra_protected_paths: extra },
+        guardrails: GuardrailConfig {
+            enabled,
+            levels,
+            extra_protected_paths: extra,
+        },
         rules,
         upstreams,
         revision: format!("sha256:{}", sha256_16(text)),
@@ -542,9 +692,18 @@ mod tests {
             ("mode = \"loud\"", "mode"),
             ("typo_setting = 1", "unknown setting"),
             ("[[rule]]\ntool = \"x\"", "decision"),
-            ("[[rule]]\ntool = \"x\"\ndecision = \"allow\"\nwhen = 1", "unknown field"),
-            ("[[rule]]\ntool = \"x\"\ndecision = \"deny\"\nredact = [\"a\"]", "redact"),
-            ("[guardrails]\nprotected_paths = \"maybe\"", "guardrails.protected_paths"),
+            (
+                "[[rule]]\ntool = \"x\"\ndecision = \"allow\"\nwhen = 1",
+                "unknown field",
+            ),
+            (
+                "[[rule]]\ntool = \"x\"\ndecision = \"deny\"\nredact = [\"a\"]",
+                "redact",
+            ),
+            (
+                "[guardrails]\nprotected_paths = \"maybe\"",
+                "guardrails.protected_paths",
+            ),
             ("[llm.upstreams]\nx = \"ftp://nope\"", "http"),
             ("this is not toml", "invalid TOML"),
         ] {
@@ -555,10 +714,22 @@ mod tests {
 
     #[test]
     fn exact_messages() {
-        assert_eq!(err("mode = \"loud\""), "policy.toml: mode must be one of ('enforce', 'observe'), got 'loud'");
-        assert_eq!(err("b = 1\na = 2"), "policy.toml: unknown setting(s) ['a', 'b']");
-        assert_eq!(err("profile = 3"), "policy.toml: profile must be one of ('balanced', 'strict', 'open'), got 3");
-        assert_eq!(err("ask_timeout_seconds = true"), "policy.toml: ask_timeout_seconds must be a positive number");
+        assert_eq!(
+            err("mode = \"loud\""),
+            "policy.toml: mode must be one of ('enforce', 'observe'), got 'loud'"
+        );
+        assert_eq!(
+            err("b = 1\na = 2"),
+            "policy.toml: unknown setting(s) ['a', 'b']"
+        );
+        assert_eq!(
+            err("profile = 3"),
+            "policy.toml: profile must be one of ('balanced', 'strict', 'open'), got 3"
+        );
+        assert_eq!(
+            err("ask_timeout_seconds = true"),
+            "policy.toml: ask_timeout_seconds must be a positive number"
+        );
         assert_eq!(err("rule = 1"), "policy.toml: use [[rule]] for rules");
     }
 
