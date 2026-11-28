@@ -163,3 +163,33 @@ recorded here as acceptance of the recommendations in those two entries only:
 
 Not covered by that reply and still open: E1-E7, E9 (RUSTSEC-2026-0573 in the frozen oracle),
 E10 (audit anchor, hard-link and --python-compat limits).
+
+## E12 (dos-install fixes for E11): six old vectors encode the behaviour being fixed
+
+Branch `fix/install` (90a0434) fixes RT-INSTALL-1/2/3/5/6/7 and all 12 red-team repros pass,
+with 18 unit and 4 property tests. It is NOT merged into `rust/integrate`: the vector replay
+`every_install_vector_matches_byte_for_byte` fails with 16 step failures, all from six
+existing vectors that expect the old (oracle) behaviour:
+
+`json-wrapped-without-original-command`, `codex-wrapped-without-original-command`,
+`json-duplicate-keys`, `json-duplicate-keys-app-edit`, `json-numbers-python-format`,
+`json-remote-entries-untouched` (its `n` entry has `"url": null`).
+
+CLAUDE.md and spec/CONFORMANCE.md forbid editing existing vectors ("a wrong expected value is
+a spec change, not an edit"). Seven new vectors with `gap`, `divergence` and `oracle_expected`
+are already on the branch and pass. Choose one:
+
+1. **Supersession (recommended):** a spec change adding an optional `supersedes: ["<old name>"]`
+   field to a vector. The Rust replay and the runner skip a superseded vector only for
+   non-oracle adapters; the oracle adapter keeps checking the old file unchanged. No
+   existing vector is edited; every skipped case is covered by a named new vector.
+2. **Edit the six vectors** to carry `oracle_expected` for the old behaviour and the new
+   `expected`. Smallest change, but it edits existing vector files.
+3. **Do not diverge** on these six: revert those fixes and accept the oracle behaviour
+   (leaves RT-INSTALL-1/2 open at S1).
+
+Also decide: (a) exponent numbers keep digits but serde_json writes `1E5` as `1e+5`; (b)
+uninstall also recognises a Rust-shaped entry by file name `decision-os` so a moved binary can
+still be undone, while install and status require the exact configured binary path. The
+`oracle_expected` values in the new vectors were written from the oracle source because Python
+does not run on the development machine; please have the oracle adapter confirm them in CI.
