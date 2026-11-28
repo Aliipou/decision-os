@@ -95,6 +95,7 @@ pub enum Code {
     ChangedDuringWrite,
     WriteFailed,
     NonUtf8Path,
+    DuplicateKeys,
 }
 
 impl Code {
@@ -119,6 +120,7 @@ impl Code {
             Code::ChangedDuringWrite => "changed-during-write",
             Code::WriteFailed => "write-failed",
             Code::NonUtf8Path => "non-utf8-path",
+            Code::DuplicateKeys => "duplicate-keys",
         }
     }
 }

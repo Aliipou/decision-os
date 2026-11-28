@@ -1,0 +1,74 @@
+{
+  "v": 1,
+  "area": "install",
+  "name": "json-null-or-empty-url-is-stdio",
+  "input": {
+    "kind": "run",
+    "client": "claude-desktop",
+    "project": false,
+    "path": ".config/Claude/claude_desktop_config.json",
+    "binary": "/opt/decision-os/bin/decision-os",
+    "before": {
+      "text": "{\"mcpServers\": {\"n\": {\"url\": null, \"command\": \"x\"}, \"e\": {\"url\": \"\", \"command\": \"y\", \"args\": [\"z\"]}, \"u\": {\"url\": \"https://a\"}}}"
+    },
+    "steps": [
+      {
+        "action": "install",
+        "dry_run": false,
+        "force_jsonc": false
+      }
+    ]
+  },
+  "expected": {
+    "ok": {
+      "steps": [
+        {
+          "report": {
+            "status": "ok",
+            "wrapped": [
+              "n",
+              "e"
+            ],
+            "already": [],
+            "plain": [],
+            "remote": [
+              "u"
+            ],
+            "unwrapped": [],
+            "message": null
+          },
+          "file": {
+            "text": "{\n  \"mcpServers\": {\n    \"n\": {\n      \"url\": null,\n      \"command\": \"/opt/decision-os/bin/decision-os\",\n      \"args\": [\n        \"mcp-proxy\",\n        \"--home\",\n        \"@DOS_HOME@\",\n        \"--client\",\n        \"claude-desktop\",\n        \"--server\",\n        \"n\",\n        \"--\",\n        \"x\"\n      ]\n    },\n    \"e\": {\n      \"url\": \"\",\n      \"command\": \"/opt/decision-os/bin/decision-os\",\n      \"args\": [\n        \"mcp-proxy\",\n        \"--home\",\n        \"@DOS_HOME@\",\n        \"--client\",\n        \"claude-desktop\",\n        \"--server\",\n        \"e\",\n        \"--\",\n        \"y\",\n        \"z\"\n      ]\n    },\n    \"u\": {\n      \"url\": \"https://a\"\n    }\n  }\n}"
+          }
+        }
+      ]
+    }
+  },
+  "oracle_expected": {
+    "ok": {
+      "steps": [
+        {
+          "report": {
+            "status": "unchanged",
+            "wrapped": [],
+            "already": [],
+            "plain": [],
+            "remote": [
+              "n",
+              "e",
+              "u"
+            ],
+            "unwrapped": [],
+            "message": null
+          },
+          "file": {
+            "text": "{\"mcpServers\": {\"n\": {\"url\": null, \"command\": \"x\"}, \"e\": {\"url\": \"\", \"command\": \"y\", \"args\": [\"z\"]}, \"u\": {\"url\": \"https://a\"}}}"
+          }
+        }
+      ]
+    }
+  },
+  "gap": "RT-INSTALL-5 (E11)",
+  "divergence": "the oracle treats the mere presence of a url key as remote, so \"url\": null or \"\" exempts a stdio server from the gate; Rust requires a non-empty string url",
+  "source": "findings/install-redteam.md RT-INSTALL-5; ESCALATION.md E11; supersedes the n entry of json-remote-entries-untouched"
+}

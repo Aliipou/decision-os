@@ -1,6 +1,7 @@
 //! JSON client configs (`mcpServers`, VS Code `servers`, `~/.claude.json`): the
 //! oracle's `_process_json`, with the printer of [`crate::pyjson`].
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use serde_json::{Map, Value};
@@ -102,10 +103,14 @@ pub(crate) fn process(
         rep.status = Status::Unchanged;
         return rep;
     }
+    let mut parsed_text = text.clone();
     let (parsed, has_comments) = match serde_json::from_str::<Value>(&text) {
         Ok(v) => (v, false),
         Err(_) => match serde_json::from_str::<Value>(&pyjson::strip_jsonc(&text)) {
-            Ok(v) => (v, true),
+            Ok(v) => {
+                parsed_text = pyjson::strip_jsonc(&text);
+                (v, true)
+            }
             Err(e) => {
                 return rep.fail(
                     Status::Error,
@@ -115,6 +120,15 @@ pub(crate) fn process(
             }
         },
     };
+    // A duplicate key would be collapsed silently by the rewrite (RT-INSTALL-6): refuse.
+    if has_duplicate_keys(&parsed_text) {
+        return rep.fail(
+            Status::Error,
+            Code::DuplicateKeys,
+            "config has duplicate keys in an object; a rewrite would silently drop one. \
+             Remove the duplicate and re-run. Nothing was changed",
+        );
+    }
     let Value::Object(mut data) = parsed else {
         return rep.fail(Status::Error, Code::NotObject, "top level is not an object");
     };
@@ -140,7 +154,12 @@ pub(crate) fn process(
             let tag = format!("{label}{name}");
             let cmd = entry.get("command").cloned();
             let args = entry.get("args").cloned();
-            let shape = entry::wrapped_shape(args.as_ref());
+            let how = if action == Action::Uninstall {
+                entry::Match::ByName
+            } else {
+                entry::Match::Exact
+            };
+            let shape = entry::wrapped_shape(cmd.as_ref(), args.as_ref(), &cx.binary, how);
             match action {
                 Action::Status => {
                     if entry::is_remote(entry) {
@@ -277,7 +296,7 @@ pub(crate) fn process(
         return rep;
     }
     let mut new_text =
-        match pyjson::dumps(&Value::Object(data), &pyjson::detect_indent(&text), false) {
+        match pyjson::dumps_raw(&Value::Object(data), &pyjson::detect_indent(&text), false) {
             Ok(t) => t,
             Err(pyjson::NonFinite(n)) => {
                 rep.status = Status::Error;
@@ -324,7 +343,61 @@ fn verify(new_text: &str, original: &Map<String, Value>, fmt: Format) -> bool {
         return false;
     };
     let ind = Indent::Spaces(0);
-    let a = pyjson::dumps(&Value::Object(strip_servers(&reparsed, fmt)), &ind, false);
-    let b = pyjson::dumps(&Value::Object(strip_servers(original, fmt)), &ind, false);
+    let a = pyjson::dumps_raw(&Value::Object(strip_servers(&reparsed, fmt)), &ind, false);
+    let b = pyjson::dumps_raw(&Value::Object(strip_servers(original, fmt)), &ind, false);
     matches!((a, b), (Ok(a), Ok(b)) if a == b)
+}
+
+/// Whether any object in this (already parsed, so well-formed) JSON text has the same
+/// key twice, compared after unescaping. Fails closed: a key that cannot be decoded
+/// counts as a duplicate.
+fn has_duplicate_keys(text: &str) -> bool {
+    let b = text.as_bytes();
+    let mut stack: Vec<Option<HashSet<String>>> = Vec::new();
+    let mut last = b' ';
+    let mut i = 0;
+    while let Some(&c) = b.get(i) {
+        match c {
+            b'{' => {
+                stack.push(Some(HashSet::new()));
+                last = c;
+            }
+            b'[' => {
+                stack.push(None);
+                last = c;
+            }
+            b'}' | b']' => {
+                stack.pop();
+                last = c;
+            }
+            b'"' => {
+                let start = i;
+                i += 1;
+                while let Some(&d) = b.get(i) {
+                    if d == b'\\' {
+                        i += 2;
+                        continue;
+                    }
+                    if d == b'"' {
+                        break;
+                    }
+                    i += 1;
+                }
+                let is_key = matches!(last, b'{' | b',');
+                if let (true, Some(Some(set))) = (is_key, stack.last_mut()) {
+                    let key = text
+                        .get(start..=i)
+                        .and_then(|lit| serde_json::from_str::<String>(lit).ok());
+                    if !key.is_some_and(|k| set.insert(k)) {
+                        return true;
+                    }
+                }
+                last = b'"';
+            }
+            c if c.is_ascii_whitespace() => {}
+            _ => last = c,
+        }
+        i += 1;
+    }
+    false
 }

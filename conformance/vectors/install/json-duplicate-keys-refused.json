@@ -1,0 +1,68 @@
+{
+  "v": 1,
+  "area": "install",
+  "name": "json-duplicate-keys-refused",
+  "input": {
+    "kind": "run",
+    "client": "claude-desktop",
+    "project": false,
+    "path": ".config/Claude/claude_desktop_config.json",
+    "binary": "/opt/decision-os/bin/decision-os",
+    "before": {
+      "text": "{\n  \"mcpServers\": {\n    \"a\": {\"command\": \"old\", \"args\": []},\n    \"b\": {\"command\": \"npx\", \"command\": \"uvx\"},\n    \"a\": {\"command\": \"npx\", \"args\": [\"new\"]}\n  },\n  \"k\": 1,\n  \"k\": 2\n}\n"
+    },
+    "steps": [
+      {
+        "action": "install",
+        "dry_run": false,
+        "force_jsonc": false
+      }
+    ]
+  },
+  "expected": {
+    "ok": {
+      "steps": [
+        {
+          "report": {
+            "status": "error",
+            "wrapped": [],
+            "already": [],
+            "plain": [],
+            "remote": [],
+            "unwrapped": [],
+            "message": "duplicate-keys"
+          },
+          "file": {
+            "text": "{\n  \"mcpServers\": {\n    \"a\": {\"command\": \"old\", \"args\": []},\n    \"b\": {\"command\": \"npx\", \"command\": \"uvx\"},\n    \"a\": {\"command\": \"npx\", \"args\": [\"new\"]}\n  },\n  \"k\": 1,\n  \"k\": 2\n}\n"
+          }
+        }
+      ]
+    }
+  },
+  "oracle_expected": {
+    "ok": {
+      "steps": [
+        {
+          "report": {
+            "status": "ok",
+            "wrapped": [
+              "a",
+              "b"
+            ],
+            "already": [],
+            "plain": [],
+            "remote": [],
+            "unwrapped": [],
+            "message": null
+          },
+          "file": {
+            "text": "{\n  \"mcpServers\": {\n    \"a\": {\n      \"command\": \"/opt/decision-os/bin/decision-os\",\n      \"args\": [\n        \"mcp-proxy\",\n        \"--home\",\n        \"@DOS_HOME@\",\n        \"--client\",\n        \"claude-desktop\",\n        \"--server\",\n        \"a\",\n        \"--\",\n        \"npx\",\n        \"new\"\n      ]\n    },\n    \"b\": {\n      \"command\": \"/opt/decision-os/bin/decision-os\",\n      \"args\": [\n        \"mcp-proxy\",\n        \"--home\",\n        \"@DOS_HOME@\",\n        \"--client\",\n        \"claude-desktop\",\n        \"--server\",\n        \"b\",\n        \"--\",\n        \"uvx\"\n      ]\n    }\n  },\n  \"k\": 2\n}\n"
+          }
+        }
+      ]
+    }
+  },
+  "gap": "RT-INSTALL-6 (E11)",
+  "divergence": "the oracle keeps the last duplicate key and silently drops the others on rewrite; Rust refuses a config with duplicate keys and leaves the file untouched",
+  "source": "findings/install-redteam.md RT-INSTALL-6; ESCALATION.md E11; supersedes json-duplicate-keys and json-duplicate-keys-app-edit for the Rust implementation"
+}

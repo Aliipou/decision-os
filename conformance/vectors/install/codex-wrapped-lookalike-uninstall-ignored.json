@@ -1,0 +1,57 @@
+{
+  "v": 1,
+  "area": "install",
+  "name": "codex-wrapped-lookalike-uninstall-ignored",
+  "input": {
+    "kind": "run",
+    "client": "codex",
+    "project": false,
+    "path": ".codex/config.toml",
+    "binary": "/opt/decision-os/bin/decision-os",
+    "before": {
+      "text": "[mcp_servers.a]\ncommand = \"p\"\nargs = [\"-m\", \"decision_os_min.gateway\", \"mcp-proxy\", \"--\"]\n"
+    },
+    "steps": [
+      {
+        "action": "uninstall",
+        "dry_run": false,
+        "force_jsonc": false
+      }
+    ]
+  },
+  "expected": {
+    "ok": {
+      "steps": [
+        {
+          "file": {
+            "text": "[mcp_servers.a]\ncommand = \"p\"\nargs = [\"-m\", \"decision_os_min.gateway\", \"mcp-proxy\", \"--\"]\n"
+          },
+          "report": {
+            "status": "unchanged",
+            "wrapped": [],
+            "already": [],
+            "plain": [],
+            "remote": [],
+            "unwrapped": [],
+            "message": null
+          }
+        }
+      ]
+    }
+  },
+  "oracle_expected": {
+    "ok": {
+      "steps": [
+        {
+          "crash": "ValueError",
+          "file": {
+            "text": "[mcp_servers.a]\ncommand = \"p\"\nargs = [\"-m\", \"decision_os_min.gateway\", \"mcp-proxy\", \"--\"]\n"
+          }
+        }
+      ]
+    }
+  },
+  "gap": "RT-INSTALL-2 (E11)",
+  "divergence": "the oracle treats args containing the module, mcp-proxy and -- as wrapped and crashes on the missing original command; Rust does not consider this entry wrapped and leaves it alone",
+  "source": "findings/install-redteam.md RT-INSTALL-2; ESCALATION.md E11; supersedes codex-wrapped-without-original-command for the Rust implementation"
+}

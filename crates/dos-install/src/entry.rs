@@ -23,9 +23,6 @@ pub enum Shape {
     Rust,
     /// `<python> [-P] -m decision_os_min.gateway --home H mcp-proxy --client C --server S -- cmd ...`
     Python,
-    /// Anything else the oracle's predicate accepts (args contain the module, `mcp-proxy`
-    /// and `--`); unwrapped after the first `--`, like the oracle.
-    PythonLoose,
 }
 
 /// The args of a wrapped entry.
@@ -92,40 +89,59 @@ fn strict(a: &[Value]) -> Option<(Shape, usize)> {
     None
 }
 
-fn contains(a: &[Value], s: &str) -> bool {
-    a.iter().any(|v| v.as_str() == Some(s))
+/// The file name of a command path, lowercased, without a trailing `.exe`; handles both
+/// `/` and `\` separators on every platform.
+fn stem(cmd: &str) -> String {
+    let name = cmd.rsplit(['/', '\\']).next().unwrap_or(cmd).to_lowercase();
+    name.strip_suffix(".exe").unwrap_or(&name).to_string()
 }
 
-/// The shape of a wrapped entry, or `None` when `args` is not a wrapped args list.
-pub fn wrapped_shape(args: Option<&Value>) -> Option<Shape> {
-    let a = args?.as_array()?;
-    if let Some((shape, _)) = strict(a) {
-        return Some(shape);
-    }
-    (contains(a, PY_MODULE) && contains(a, "mcp-proxy") && contains(a, "--"))
-        .then_some(Shape::PythonLoose)
+/// A Python launcher: `python`, `pythonw`, `python3`, `python3.12`, `py`.
+fn is_python_launcher(cmd: &str) -> bool {
+    let s = stem(cmd);
+    s == "py"
+        || s.strip_prefix("python").is_some_and(|r| {
+            r.chars()
+                .all(|c| c.is_ascii_digit() || c == '.' || c == 'w')
+        })
 }
 
-/// Whether this args value is a wrapped entry (Rust or Python).
-pub fn is_wrapped(args: Option<&Value>) -> bool {
-    wrapped_shape(args).is_some()
+/// How strictly `command` must name our own launcher.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Match {
+    /// Install and status: the Rust shape needs `command` to be exactly this binary.
+    Exact,
+    /// Uninstall: a binary moved since install is still recognized by its file name
+    /// (`decision-os`), so the entry can be undone.
+    ByName,
+}
+
+/// The shape of a wrapped entry, or `None` when `command` and `args` are not exactly
+/// what `wrap_args` (or the Python gateway) writes. A foreign command with
+/// wrapper-shaped args is NOT wrapped (RT-INSTALL-1, -2).
+pub fn wrapped_shape(
+    command: Option<&Value>,
+    args: Option<&Value>,
+    binary: &str,
+    how: Match,
+) -> Option<Shape> {
+    let cmd = command?.as_str()?;
+    let (shape, _) = strict(args?.as_array()?)?;
+    let ours = match shape {
+        Shape::Rust => cmd == binary || (how == Match::ByName && stem(cmd) == "decision-os"),
+        Shape::Python => is_python_launcher(cmd),
+    };
+    ours.then_some(shape)
 }
 
 /// The wrapped entry has nothing after `--`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NoOriginalCommand;
 
-/// The original command and args of a wrapped args list.
+/// The original command and args of a wrapped args list (already checked by
+/// [`wrapped_shape`]).
 pub fn unwrap_args(a: &[Value]) -> Result<(Value, Vec<Value>), NoOriginalCommand> {
-    let start = match strict(a) {
-        Some((_, i)) => i,
-        None => {
-            a.iter()
-                .position(|v| v.as_str() == Some("--"))
-                .ok_or(NoOriginalCommand)?
-                + 1
-        }
-    };
+    let (_, start) = strict(a).ok_or(NoOriginalCommand)?;
     let rest = a.get(start..).unwrap_or(&[]);
     let (first, tail) = rest.split_first().ok_or(NoOriginalCommand)?;
     Ok((first.clone(), tail.to_vec()))
@@ -143,6 +159,17 @@ pub fn truthy(v: &Value) -> bool {
     }
 }
 
+/// Only a non-empty string URL makes a server remote (RT-INSTALL-5): `"url": null`, `""`,
+/// a number or an object does not exempt a stdio server from the gate.
+pub fn has_url(entry: &Map<String, Value>) -> bool {
+    ["url", "serverUrl", "httpUrl"].iter().any(|k| {
+        entry
+            .get(*k)
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty())
+    })
+}
+
 /// The oracle's `is_remote`: `type or transport` names a remote transport, or a URL key
 /// is present.
 pub fn is_remote(entry: &Map<String, Value>) -> bool {
@@ -155,10 +182,7 @@ pub fn is_remote(entry: &Map<String, Value>) -> bool {
     let by_type = pick
         .and_then(Value::as_str)
         .is_some_and(|t| REMOTE_TYPES.contains(&t.to_lowercase().as_str()));
-    by_type
-        || ["url", "serverUrl", "httpUrl"]
-            .iter()
-            .any(|k| entry.contains_key(*k))
+    by_type || has_url(entry)
 }
 
 #[cfg(test)]
@@ -188,7 +212,12 @@ mod tests {
             "x",
         ]);
         assert_eq!(
-            wrapped_shape(Some(&Value::Array(a.clone()))),
+            wrapped_shape(
+                Some(&json!("python3")),
+                Some(&Value::Array(a.clone())),
+                "/b",
+                Match::Exact
+            ),
             Some(Shape::Python)
         );
         assert_eq!(unwrap_args(&a), Ok((json!("npx"), vals(&["x"]))));
@@ -209,13 +238,29 @@ mod tests {
     }
 
     #[test]
-    fn loose_shape_uses_first_double_dash() {
-        let a = vals(&["-m", PY_MODULE, "mcp-proxy", "--", "x", "--", "y"]);
+    fn lookalikes_are_not_wrapped() {
+        let rust = json!([
+            "mcp-proxy",
+            "--home",
+            "h",
+            "--client",
+            "c",
+            "--server",
+            "s",
+            "--",
+            "x"
+        ]);
+        let w = |c: &str, a: &Value, m| wrapped_shape(Some(&json!(c)), Some(a), "/b/dos", m);
+        assert_eq!(w("/b/dos", &rust, Match::Exact), Some(Shape::Rust));
+        assert_eq!(w("evil", &rust, Match::Exact), None);
+        assert_eq!(w("/old/decision-os.exe", &rust, Match::Exact), None);
         assert_eq!(
-            wrapped_shape(Some(&Value::Array(a.clone()))),
-            Some(Shape::PythonLoose)
+            w("/old/decision-os.exe", &rust, Match::ByName),
+            Some(Shape::Rust)
         );
-        assert_eq!(unwrap_args(&a), Ok((json!("x"), vals(&["--", "y"]))));
+        assert_eq!(w("evil", &rust, Match::ByName), None);
+        let loose = json!(["srv.js", PY_MODULE, "mcp-proxy", "--"]);
+        assert_eq!(w("node", &loose, Match::ByName), None);
         assert_eq!(
             unwrap_args(&vals(&["-m", PY_MODULE, "mcp-proxy", "--"])),
             Err(NoOriginalCommand)
@@ -224,8 +269,9 @@ mod tests {
 
     #[test]
     fn plain_args_are_not_wrapped() {
-        assert!(!is_wrapped(Some(&json!(["mcp-proxy", "--"]))));
-        assert!(!is_wrapped(Some(&json!("x"))));
-        assert!(!is_wrapped(None));
+        let w = |a: Option<&Value>| wrapped_shape(Some(&json!("/b")), a, "/b", Match::Exact);
+        assert!(w(Some(&json!(["mcp-proxy", "--"]))).is_none());
+        assert!(w(Some(&json!("x"))).is_none());
+        assert!(w(None).is_none());
     }
 }
