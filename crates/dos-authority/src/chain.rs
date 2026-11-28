@@ -19,6 +19,8 @@ use alloc::vec::Vec;
 use dos_core::sign::{Domain, Kid, SignError, VerifyingKey};
 use dos_core::store::{KeyStore, RevocationSource};
 
+#[cfg(kani)]
+use crate::cap::RightSet;
 use crate::cap::{CapId, Capability, Link, MAX_CHAIN_LEN, Right, SignedCapability, covers};
 use crate::error::AuthorityError;
 
@@ -52,6 +54,21 @@ fn sig_error(e: SignError) -> AuthorityError {
     }
 }
 
+/// Every resource of `child` is covered by some resource of `parent`.
+pub(crate) fn scope_within(child: &[String], parent: &[String]) -> bool {
+    child.iter().all(|c| parent.iter().any(|p| covers(p, c)))
+}
+
+/// A child never outlives its parent.
+pub(crate) fn expiry_narrows(child_ms: i64, parent_ms: i64) -> bool {
+    child_ms <= parent_ms
+}
+
+/// A child's epoch is never below its parent's.
+pub(crate) fn epoch_narrows(child: u64, parent: u64) -> bool {
+    child >= parent
+}
+
 /// `child` narrows `parent` in every dimension, and `parent` may delegate.
 fn check_attenuation(parent: &Capability, child: &Capability) -> Result<(), AuthorityError> {
     if !parent.rights().contains(Right::Delegate) {
@@ -60,17 +77,13 @@ fn check_attenuation(parent: &Capability, child: &Capability) -> Result<(), Auth
     if !child.rights().is_subset(parent.rights()) {
         return Err(AuthorityError::RightsAmplified);
     }
-    let covered = child
-        .resources()
-        .iter()
-        .all(|c| parent.resources().iter().any(|p| covers(p, c)));
-    if !covered {
+    if !scope_within(child.resources(), parent.resources()) {
         return Err(AuthorityError::ResourcesAmplified);
     }
-    if child.expires_at_ms() > parent.expires_at_ms() {
+    if !expiry_narrows(child.expires_at_ms(), parent.expires_at_ms()) {
         return Err(AuthorityError::ExpiryExtended);
     }
-    if child.epoch() < parent.epoch() {
+    if !epoch_narrows(child.epoch(), parent.epoch()) {
         return Err(AuthorityError::EpochLowered);
     }
     Ok(())
@@ -186,4 +199,99 @@ pub fn verify_chain<K: KeyStore + ?Sized, R: RevocationSource + ?Sized>(
         ids,
         leaf: prev.capability().clone(),
     })
+}
+
+/// Kani harnesses (bounded model checking of the real functions). Run:
+/// `cargo kani -p dos-authority`. Bounds are stated on each harness; they cover strings of at
+/// most 3 ASCII bytes (which include `*`), at most 2 parent resources and 1 child resource.
+/// Lean model of the same rules: formal/authority/Authority.lean.
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    const N: usize = 3;
+
+    /// An arbitrary ASCII string of at most `N` bytes, stored in `buf`.
+    fn any_ascii(buf: &mut [u8; N]) -> Option<&str> {
+        *buf = kani::any();
+        let n: usize = kani::any();
+        kani::assume(n <= N);
+        kani::assume(buf.is_ascii());
+        core::str::from_utf8(buf.get(..n)?).ok()
+    }
+
+    /// Expiry narrowing is transitive and a child with a later expiry is refused.
+    #[kani::proof]
+    fn expiry_narrowing_is_monotone() {
+        let (a, b, c): (i64, i64, i64) = (kani::any(), kani::any(), kani::any());
+        if expiry_narrows(a, b) && expiry_narrows(b, c) {
+            assert!(expiry_narrows(a, c));
+        }
+        if a > b {
+            assert!(!expiry_narrows(a, b));
+        }
+        kani::cover!(
+            expiry_narrows(a, b) && a < b,
+            "strictly narrower expiry accepted"
+        );
+        kani::cover!(!expiry_narrows(a, b), "later expiry refused");
+    }
+
+    /// Epoch narrowing is transitive and a child with a lower epoch is refused.
+    #[kani::proof]
+    fn epoch_narrowing_is_monotone() {
+        let (a, b, c): (u64, u64, u64) = (kani::any(), kani::any(), kani::any());
+        if epoch_narrows(a, b) && epoch_narrows(b, c) {
+            assert!(epoch_narrows(a, c));
+        }
+        if a < b {
+            assert!(!epoch_narrows(a, b));
+        }
+        kani::cover!(epoch_narrows(a, b) && a > b, "higher epoch accepted");
+        kani::cover!(!epoch_narrows(a, b), "lower epoch refused");
+    }
+
+    /// Scope containment: a child item is accepted only if some parent item covers it, and
+    /// a parent item that covers it makes the scope check pass. Bounds: 2 parent items, 1
+    /// child item, each at most 3 ASCII bytes. Unwinding: string loops over at most 3 bytes.
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn scope_within_means_some_parent_covers() {
+        let (mut b0, mut b1, mut b2) = ([0u8; N], [0u8; N], [0u8; N]);
+        let (Some(p0), Some(p1), Some(c0)) =
+            (any_ascii(&mut b0), any_ascii(&mut b1), any_ascii(&mut b2))
+        else {
+            return;
+        };
+        let parent = [String::from(p0), String::from(p1)];
+        let child = [String::from(c0)];
+        let within = scope_within(&child, &parent);
+        assert!(within == (covers(p0, c0) || covers(p1, c0)));
+        kani::cover!(within, "child scope accepted");
+        kani::cover!(!within, "child scope refused");
+        kani::cover!(
+            within && p0.ends_with('*') && p0 != c0,
+            "accepted through a prefix pattern"
+        );
+    }
+
+    /// Rights: a subset check that passes never lets a right through that the parent lacks.
+    #[kani::proof]
+    fn rights_subset_does_not_amplify() {
+        let (child, parent): (u8, u8) = (kani::any(), kani::any());
+        let (child, parent) = (RightSet::from_bits(child), RightSet::from_bits(parent));
+        let i: usize = kani::any();
+        kani::assume(i < Right::ALL.len());
+        let Some(r) = Right::ALL.get(i).copied() else {
+            return;
+        };
+        if child.is_subset(parent) && child.contains(r) {
+            assert!(parent.contains(r));
+        }
+        kani::cover!(
+            child.is_subset(parent) && child.contains(r),
+            "right passes the subset check"
+        );
+        kani::cover!(!child.is_subset(parent), "amplifying child refused");
+    }
 }
