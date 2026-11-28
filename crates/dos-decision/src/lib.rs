@@ -16,6 +16,7 @@ pub mod glob;
 pub mod path;
 pub mod policy;
 pub mod py;
+mod toml10;
 
 pub use eval::{
     Action, AuthorityResult, Call, Match, Source, ToolKind, authority_verdict, classify_tool,
