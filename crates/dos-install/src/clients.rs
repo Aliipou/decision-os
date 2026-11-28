@@ -83,7 +83,9 @@ impl Env {
         let found = match self.os {
             Os::Windows => set(&self.userprofile).map(PathBuf::from).or_else(|| {
                 set(&self.homepath).map(|p| {
-                    let mut s = set(&self.homedrive).map(OsStr::to_os_string).unwrap_or_default();
+                    let mut s = set(&self.homedrive)
+                        .map(OsStr::to_os_string)
+                        .unwrap_or_default();
                     s.push(p);
                     PathBuf::from(s)
                 })
@@ -102,9 +104,11 @@ impl Env {
         if s == "~" {
             return self.home_dir();
         }
-        let rest = s
-            .strip_prefix("~/")
-            .or_else(|| (self.os == Os::Windows).then(|| s.strip_prefix("~\\")).flatten());
+        let rest = s.strip_prefix("~/").or_else(|| {
+            (self.os == Os::Windows)
+                .then(|| s.strip_prefix("~\\"))
+                .flatten()
+        });
         match rest {
             Some(rest) => Ok(self.home_dir()?.join(rest)),
             None => Ok(PathBuf::from(p)),
@@ -240,13 +244,7 @@ pub const CLIENTS: &[ClientSpec] = &[
         &[(".vscode/mcp.json", Format::Servers)],
         "run 'MCP: List Servers' and restart them",
     ),
-    spec(
-        "copilot",
-        "GitHub Copilot CLI",
-        Format::McpServers,
-        &[],
-        "",
-    ),
+    spec("copilot", "GitHub Copilot CLI", Format::McpServers, &[], ""),
     spec(
         "windsurf",
         "Windsurf",
@@ -310,7 +308,10 @@ impl ClientSpec {
                 .into_iter()
                 .map(|d| d.join("mcp.json"))
                 .collect(),
-            "copilot" => vec![env.rooted(&env.copilot_home, ".copilot")?.join("mcp-config.json")],
+            "copilot" => vec![
+                env.rooted(&env.copilot_home, ".copilot")?
+                    .join("mcp-config.json"),
+            ],
             "windsurf" => vec![h(&[".codeium", "windsurf", "mcp_config.json"])],
             "gemini-cli" => vec![h(&[".gemini", "settings.json"])],
             "codex" => vec![env.rooted(&env.codex_home, ".codex")?.join("config.toml")],

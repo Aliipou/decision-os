@@ -199,13 +199,18 @@ fn replay_run(v: &Value) -> R<Vec<String>> {
         let reports = run(&home, &env, &opts)?;
         let mine: Vec<&FileReport> = reports.iter().filter(|r| r.path == target).collect();
         let [rep] = mine.as_slice() else {
-            fails.push(format!("{name} step {i}: {} reports for the target", mine.len()));
+            fails.push(format!(
+                "{name} step {i}: {} reports for the target",
+                mine.len()
+            ));
             continue;
         };
         let got = report_json(rep);
         let want = exp.get("report").cloned().unwrap_or(Value::Null);
         if got != want {
-            fails.push(format!("{name} step {i}: report\n  got  {got}\n  want {want}"));
+            fails.push(format!(
+                "{name} step {i}: report\n  got  {got}\n  want {want}"
+            ));
         }
         let data = if target.exists() {
             Some(replace_bytes(
@@ -227,7 +232,9 @@ fn replay_run(v: &Value) -> R<Vec<String>> {
         if let Some(want_link) = exp.get("symlink").and_then(Value::as_bool) {
             let is_link = fs::symlink_metadata(&target)?.file_type().is_symlink();
             if is_link != want_link {
-                fails.push(format!("{name} step {i}: symlink {is_link}, want {want_link}"));
+                fails.push(format!(
+                    "{name} step {i}: symlink {is_link}, want {want_link}"
+                ));
             }
         }
     }
@@ -321,7 +328,10 @@ fn replay_registry(v: &Value) -> R<Vec<String>> {
         let ok = got.len() == want_paths.len()
             && got.iter().zip(&want_paths).all(|(a, b)| same_path(a, b));
         if !ok {
-            fails.push(format!("{name}/{}: paths {got:?}, want {want_paths:?}", c.id));
+            fails.push(format!(
+                "{name}/{}: paths {got:?}, want {want_paths:?}",
+                c.id
+            ));
         }
     }
     Ok(fails)
@@ -345,7 +355,10 @@ fn every_install_vector_matches_byte_for_byte() -> R<()> {
             // Windows without Developer Mode or admin cannot create symlinks (error 1314);
             // the symlink vector runs wherever symlinks can be made (Linux, macOS, CI).
             Some("run") if v.pointer("/input/symlink_to").is_some() && !symlinks_available() => {
-                eprintln!("skipped {:?}: this host cannot create symlinks", v.get("name"));
+                eprintln!(
+                    "skipped {:?}: this host cannot create symlinks",
+                    v.get("name")
+                );
             }
             Some("run") => {
                 runs += 1;

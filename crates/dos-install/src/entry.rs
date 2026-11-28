@@ -29,9 +29,23 @@ pub enum Shape {
 }
 
 /// The args of a wrapped entry.
-pub fn wrap_args(home: &str, client: &str, server: &str, command: &str, args: &[String]) -> Vec<String> {
+pub fn wrap_args(
+    home: &str,
+    client: &str,
+    server: &str,
+    command: &str,
+    args: &[String],
+) -> Vec<String> {
     let mut out: Vec<String> = [
-        "mcp-proxy", "--home", home, "--client", client, "--server", server, "--", command,
+        "mcp-proxy",
+        "--home",
+        home,
+        "--client",
+        client,
+        "--server",
+        server,
+        "--",
+        command,
     ]
     .iter()
     .map(|s| s.to_string())
@@ -88,7 +102,8 @@ pub fn wrapped_shape(args: Option<&Value>) -> Option<Shape> {
     if let Some((shape, _)) = strict(a) {
         return Some(shape);
     }
-    (contains(a, PY_MODULE) && contains(a, "mcp-proxy") && contains(a, "--")).then_some(Shape::PythonLoose)
+    (contains(a, PY_MODULE) && contains(a, "mcp-proxy") && contains(a, "--"))
+        .then_some(Shape::PythonLoose)
 }
 
 /// Whether this args value is a wrapped entry (Rust or Python).
@@ -140,7 +155,10 @@ pub fn is_remote(entry: &Map<String, Value>) -> bool {
     let by_type = pick
         .and_then(Value::as_str)
         .is_some_and(|t| REMOTE_TYPES.contains(&t.to_lowercase().as_str()));
-    by_type || ["url", "serverUrl", "httpUrl"].iter().any(|k| entry.contains_key(*k))
+    by_type
+        || ["url", "serverUrl", "httpUrl"]
+            .iter()
+            .any(|k| entry.contains_key(*k))
 }
 
 #[cfg(test)]
@@ -155,21 +173,53 @@ mod tests {
     #[test]
     fn python_shapes_unwrap_by_position() {
         let a = vals(&[
-            "-P", "-m", PY_MODULE, "--home", "/h", "mcp-proxy", "--client", "c", "--server", "--", "--",
-            "npx", "x",
+            "-P",
+            "-m",
+            PY_MODULE,
+            "--home",
+            "/h",
+            "mcp-proxy",
+            "--client",
+            "c",
+            "--server",
+            "--",
+            "--",
+            "npx",
+            "x",
         ]);
-        assert_eq!(wrapped_shape(Some(&Value::Array(a.clone()))), Some(Shape::Python));
+        assert_eq!(
+            wrapped_shape(Some(&Value::Array(a.clone()))),
+            Some(Shape::Python)
+        );
         assert_eq!(unwrap_args(&a), Ok((json!("npx"), vals(&["x"]))));
-        let old = vals(&["-m", PY_MODULE, "--home", "/h", "mcp-proxy", "--client", "c", "--server", "s", "--", "u"]);
+        let old = vals(&[
+            "-m",
+            PY_MODULE,
+            "--home",
+            "/h",
+            "mcp-proxy",
+            "--client",
+            "c",
+            "--server",
+            "s",
+            "--",
+            "u",
+        ]);
         assert_eq!(unwrap_args(&old), Ok((json!("u"), vec![])));
     }
 
     #[test]
     fn loose_shape_uses_first_double_dash() {
         let a = vals(&["-m", PY_MODULE, "mcp-proxy", "--", "x", "--", "y"]);
-        assert_eq!(wrapped_shape(Some(&Value::Array(a.clone()))), Some(Shape::PythonLoose));
+        assert_eq!(
+            wrapped_shape(Some(&Value::Array(a.clone()))),
+            Some(Shape::PythonLoose)
+        );
         assert_eq!(unwrap_args(&a), Ok((json!("x"), vals(&["--", "y"]))));
-        assert_eq!(unwrap_args(&vals(&["-m", PY_MODULE, "mcp-proxy", "--"])), Err(NoOriginalCommand));
+        assert_eq!(
+            unwrap_args(&vals(&["-m", PY_MODULE, "mcp-proxy", "--"])),
+            Err(NoOriginalCommand)
+        );
     }
 
     #[test]

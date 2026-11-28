@@ -53,7 +53,10 @@ fn toml_array(items: &[String]) -> String {
 /// The byte range of the whole lines from the line holding `start` through the line
 /// holding `end` (its newline included).
 fn whole_lines(text: &str, start: usize, end: usize) -> Range<usize> {
-    let ls = text.get(..start).and_then(|t| t.rfind('\n')).map_or(0, |i| i + 1);
+    let ls = text
+        .get(..start)
+        .and_then(|t| t.rfind('\n'))
+        .map_or(0, |i| i + 1);
     let le = text
         .get(end..)
         .and_then(|t| t.find('\n'))
@@ -84,11 +87,7 @@ fn stmt(text: &str, table: &toml_edit::Table, key: &str) -> Option<Stmt> {
         Some(i) if i > 0 && text.as_bytes().get(i - 1) == Some(&b'\r') => "\r\n",
         _ => "\n",
     };
-    Some(Stmt {
-        lines,
-        indent,
-        nl,
-    })
+    Some(Stmt { lines, indent, nl })
 }
 
 /// The splices that set `command` (and `args`, or remove it when `None`) of the
@@ -135,11 +134,21 @@ pub(crate) fn process(
     let mut rep = FileReport::new(client, path, fmt);
     if text.starts_with('\u{feff}') {
         // tomllib refuses a BOM; so do we
-        return rep.fail(Status::Error, Code::InvalidToml, "not valid TOML: byte order mark");
+        return rep.fail(
+            Status::Error,
+            Code::InvalidToml,
+            "not valid TOML: byte order mark",
+        );
     }
     let doc = match Document::parse(text.as_str()) {
         Ok(d) => d,
-        Err(e) => return rep.fail(Status::Error, Code::InvalidToml, format!("not valid TOML: {e}")),
+        Err(e) => {
+            return rep.fail(
+                Status::Error,
+                Code::InvalidToml,
+                format!("not valid TOML: {e}"),
+            );
+        }
     };
     let unchanged = |mut rep: FileReport| {
         rep.status = if action == Action::Status {
@@ -149,7 +158,11 @@ pub(crate) fn process(
         };
         rep
     };
-    let Some(servers) = doc.as_table().get("mcp_servers").and_then(Item::as_table_like) else {
+    let Some(servers) = doc
+        .as_table()
+        .get("mcp_servers")
+        .and_then(Item::as_table_like)
+    else {
         return unchanged(rep);
     };
     let pointer = vec!["mcp_servers".to_string()];
@@ -194,9 +207,11 @@ pub(crate) fn process(
                 };
                 let arg_strs: Vec<String> = match args.as_ref() {
                     None => Vec::new(),
-                    Some(Value::Array(a)) if a.iter().all(Value::is_string) => {
-                        a.iter().filter_map(Value::as_str).map(str::to_string).collect()
-                    }
+                    Some(Value::Array(a)) if a.iter().all(Value::is_string) => a
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect(),
                     Some(_) => {
                         rep.note(
                             Code::ArgsNotStrings,
@@ -232,7 +247,11 @@ pub(crate) fn process(
                 if shape.is_none() {
                     continue;
                 }
-                let a = args.as_ref().and_then(Value::as_array).cloned().unwrap_or_default();
+                let a = args
+                    .as_ref()
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
                 let Ok((o_cmd, o_args)) = entry::unwrap_args(&a) else {
                     rep.note(
                         Code::NoOriginalCommand,
@@ -240,14 +259,19 @@ pub(crate) fn process(
                     );
                     continue;
                 };
-                let (Some(o_cmd), true) = (o_cmd.as_str(), o_args.iter().all(Value::is_string)) else {
+                let (Some(o_cmd), true) = (o_cmd.as_str(), o_args.iter().all(Value::is_string))
+                else {
                     rep.note(
                         Code::ArgsNotStrings,
                         format!("{name}: args is not a list of strings; skipped"),
                     );
                     continue;
                 };
-                let o_args: Vec<String> = o_args.iter().filter_map(Value::as_str).map(str::to_string).collect();
+                let o_args: Vec<String> = o_args
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect();
                 let orig = cx.state.original(path_str, &pointer, name);
                 let keep_args = match orig {
                     Some(o)
@@ -262,7 +286,10 @@ pub(crate) fn process(
                 };
                 let Some(sp) = edit_server(&text, &doc, name, o_cmd, keep_args.as_deref()) else {
                     rep.status = Status::Manual;
-                    rep.note(Code::TableNotFound, format!("{name}: could not locate its table"));
+                    rep.note(
+                        Code::TableNotFound,
+                        format!("{name}: could not locate its table"),
+                    );
                     return rep;
                 };
                 splices.extend(sp);
@@ -283,7 +310,10 @@ pub(crate) fn process(
     for (r, s) in &splices {
         if new_text.get(r.clone()).is_none() {
             rep.status = Status::Error;
-            rep.note(Code::VerifyFailed, "verification failed: overlapping edits; not written");
+            rep.note(
+                Code::VerifyFailed,
+                "verification failed: overlapping edits; not written",
+            );
             return rep;
         }
         new_text.replace_range(r.clone(), s);
@@ -308,7 +338,10 @@ pub(crate) fn process(
             || got.and_then(|g| g.get("args")) != want_args.as_ref()
         {
             rep.status = Status::Error;
-            rep.note(Code::VerifyFailed, format!("verification failed for {name}; not written"));
+            rep.note(
+                Code::VerifyFailed,
+                format!("verification failed for {name}; not written"),
+            );
             return rep;
         }
         for d in [&mut old_data, &mut new_data] {
@@ -332,7 +365,15 @@ pub(crate) fn process(
     }
     if !cx.dry_run {
         let install = action == Action::Install;
-        if let Err(m) = cx.commit(client, path, path_str, &bytes, new_text.as_bytes(), install, ops) {
+        if let Err(m) = cx.commit(
+            client,
+            path,
+            path_str,
+            &bytes,
+            new_text.as_bytes(),
+            install,
+            ops,
+        ) {
             rep.status = Status::Error;
             rep.message = Some(m);
         }

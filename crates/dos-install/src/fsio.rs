@@ -217,7 +217,14 @@ pub(crate) fn civil(secs: i64) -> (i64, u32, u32, u32, u32, u32) {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if m <= 2 { y + 1 } else { y };
     let t = |v: i64| u32::try_from(v).unwrap_or(0);
-    (y, t(m), t(d), t(rem / 3600), t(rem % 3600 / 60), t(rem % 60))
+    (
+        y,
+        t(m),
+        t(d),
+        t(rem / 3600),
+        t(rem % 3600 / 60),
+        t(rem % 60),
+    )
 }
 
 #[cfg(test)]

@@ -2,7 +2,12 @@
 //! Every test runs in its own temp directory through an explicit `Env`; nothing reads
 //! or writes the real user configuration.
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -72,7 +77,10 @@ fn install_then_uninstall_restores_bytes() {
     assert_eq!(r.status, Status::Ok);
     assert_eq!(r.wrapped, vec!["a"]);
     assert_ne!(fs::read_to_string(&p).unwrap(), DESK);
-    let r = one(run(&f.home, &f.env, &opts(Action::Uninstall, 1)).unwrap(), &p);
+    let r = one(
+        run(&f.home, &f.env, &opts(Action::Uninstall, 1)).unwrap(),
+        &p,
+    );
     assert_eq!(r.message.unwrap().code, Code::RestoredExact);
     assert_eq!(fs::read_to_string(&p).unwrap(), DESK);
 }
@@ -104,7 +112,10 @@ fn corrupt_state_refuses_the_run() {
     let e = run(&f.home, &f.env, &opts(Action::Install, 0)).unwrap_err();
     assert!(matches!(e, InstallError::StateCorrupt(_)));
     assert_eq!(fs::read_to_string(&p).unwrap(), DESK);
-    assert_eq!(fs::read_to_string(f.home.join("state.json")).unwrap(), "{not json");
+    assert_eq!(
+        fs::read_to_string(f.home.join("state.json")).unwrap(),
+        "{not json"
+    );
 }
 
 #[test]
@@ -185,7 +196,8 @@ fn concurrent_installs_do_not_lose_state() {
 fn codex_command_inside_multiline_string_is_not_matched() {
     let f = fx();
     let p = f.user.join(".codex/config.toml");
-    let src = "[mcp_servers.a]\nnote = \"\"\"\ncommand = \"fake\"\n[x]\n\"\"\"\ncommand = \"real\"\n";
+    let src =
+        "[mcp_servers.a]\nnote = \"\"\"\ncommand = \"fake\"\n[x]\n\"\"\"\ncommand = \"real\"\n";
     f.put(&p, src);
     let mut o = opts(Action::Install, 0);
     o.clients = vec!["codex".into()];

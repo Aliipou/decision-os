@@ -259,8 +259,8 @@ impl Ctx<'_> {
         install: bool,
         ops: Vec<StateOp>,
     ) -> Result<(), Message> {
-        let meta = std::fs::metadata(path)
-            .map_err(|e| Message::new(Code::WriteFailed, e.to_string()))?;
+        let meta =
+            std::fs::metadata(path).map_err(|e| Message::new(Code::WriteFailed, e.to_string()))?;
         if meta.permissions().readonly() {
             return Err(Message::new(
                 Code::ReadOnly,
@@ -282,7 +282,10 @@ impl Ctx<'_> {
             self.apply(path_str, client, ops.clone());
             if let Err(e) = self.state.save(&self.binary, &self.updated) {
                 self.state = snapshot;
-                return Err(Message::new(Code::WriteFailed, format!("state not saved: {e}")));
+                return Err(Message::new(
+                    Code::WriteFailed,
+                    format!("state not saved: {e}"),
+                ));
             }
         }
         if let Some(h) = self.before_replace.as_mut() {
@@ -333,7 +336,24 @@ impl Ctx<'_> {
             return false;
         };
         // Only backups this home made; anything else falls back to entry-by-entry.
-        if !backup.starts_with(self.home.join("backups")) {
+        // Lexically inside, with no `.` or `..` component (a `..` passes `starts_with`),
+        // and still inside once symlinks are resolved (red team RT-INSTALL-4).
+        let backups = self.home.join("backups");
+        if !backup.starts_with(&backups)
+            || backup.components().any(|c| {
+                matches!(
+                    c,
+                    std::path::Component::ParentDir | std::path::Component::CurDir
+                )
+            })
+        {
+            return false;
+        }
+        let (Ok(real_backup), Ok(real_backups)) = (backup.canonicalize(), backups.canonicalize())
+        else {
+            return false;
+        };
+        if !real_backup.starts_with(&real_backups) {
             return false;
         }
         let (Ok(current), Ok(original)) = (std::fs::read(path), std::fs::read(&backup)) else {
@@ -451,7 +471,16 @@ pub(crate) fn run_with_hook(
             continue;
         };
         if opts.action == Action::Uninstall && !opts.dry_run && path.exists() {
-            let before = process(&mut cx, spec.id, &path, &path_str, fmt, Action::Status, true).already;
+            let before = process(
+                &mut cx,
+                spec.id,
+                &path,
+                &path_str,
+                fmt,
+                Action::Status,
+                true,
+            )
+            .already;
             if !before.is_empty() && cx.restore_exact(&path, &path_str) {
                 let mut rep = FileReport::new(spec.id, &path, fmt);
                 rep.unwrapped = before;
@@ -461,7 +490,15 @@ pub(crate) fn run_with_hook(
             }
         }
         let force = opts.force_jsonc;
-        reports.push(process(&mut cx, spec.id, &path, &path_str, fmt, opts.action, force));
+        reports.push(process(
+            &mut cx,
+            spec.id,
+            &path,
+            &path_str,
+            fmt,
+            opts.action,
+            force,
+        ));
     }
     if writes {
         let (binary, updated) = (cx.binary.clone(), cx.updated.clone());
