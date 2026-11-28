@@ -7,6 +7,8 @@
 //! decision-os proxy --key-file <f> [--policy <toml>] [--audit <log>] [--client <name>]
 //!                   [--server-name <name>] -- <server command...>
 //! decision-os keygen <key-file>
+//! decision-os approvals [--home <dir>] | approve|deny <id> [--always] [--home <dir>]
+//! decision-os ui [--home <dir>] [--port <n>]
 //! decision-os audit verify <log> --key <pubkey-hex>... [--anchor-file <p>] [--python-compat]
 //! ```
 //!
@@ -22,9 +24,10 @@
 
 mod approvals;
 mod engine;
-mod home;
 mod install_cmd;
-mod learned;
+mod ui_cmd;
+
+pub(crate) use dos_ui::{home, learned};
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -45,7 +48,7 @@ use home::{Home, create_new_file, default_home, ensure_key, new_secret_hex, read
 
 pub(crate) fn usage() -> ExitCode {
     eprintln!(
-        "usage:\n  decision-os install|uninstall|status [--client <id>]... [--project <dir>] [--home <dir>] [--dry-run] [--force-jsonc]\n  decision-os mcp-proxy --home <dir> --client <id> --server <name> -- <server command...>\n  decision-os proxy --key-file <f> [--policy <toml>] [--audit <log>] [--client <name>] [--server-name <name>] -- <server command...>\n  decision-os keygen <key-file>\n  decision-os audit verify <log> --key <pubkey-hex>... [--anchor-file <p>] [--python-compat] [--no-anchor]"
+        "usage:\n  decision-os install|uninstall|status [--client <id>]... [--project <dir>] [--home <dir>] [--dry-run] [--force-jsonc]\n  decision-os mcp-proxy --home <dir> --client <id> --server <name> -- <server command...>\n  decision-os proxy --key-file <f> [--policy <toml>] [--audit <log>] [--client <name>] [--server-name <name>] -- <server command...>\n  decision-os keygen <key-file>\n  decision-os approvals [--home <dir>] | approve|deny <id> [--always] [--home <dir>]\n  decision-os ui [--home <dir>] [--port <n>]\n  decision-os audit verify <log> --key <pubkey-hex>... [--anchor-file <p>] [--python-compat] [--no-anchor]"
     );
     ExitCode::from(2)
 }
@@ -66,6 +69,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> ExitCode {
         Some("approvals") => approvals_cmd(None, args),
         Some("approve") => approvals_cmd(Some(true), args),
         Some("deny") => approvals_cmd(Some(false), args),
+        Some("ui") => ui_cmd::command(args),
         _ => usage(),
     }
 }
@@ -306,13 +310,13 @@ fn approvals_cmd(resolve: Option<bool>, mut args: impl Iterator<Item = String>) 
     let dir = home.approvals();
     match (resolve, id) {
         (None, None) => {
-            for (id, server, tool, reason) in approvals::pending(&dir) {
-                println!("{id}  {server}/{tool}  {reason}");
+            for p in dos_ui::approvals::pending(&dir) {
+                println!("{}  {}/{}  {}", p.id, p.server, p.tool, p.reason);
             }
             ExitCode::SUCCESS
         }
         (Some(approve), Some(id)) => {
-            if let Some((server, tool)) = approvals::resolve(&dir, &id, approve) {
+            if let Some((server, tool)) = dos_ui::approvals::resolve(&dir, &id, approve) {
                 println!("{} {id}", if approve { "approved" } else { "denied" });
                 if always {
                     let choice = if approve { "allow" } else { "deny" };

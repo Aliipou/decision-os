@@ -1,6 +1,7 @@
 //! The gateway home (`~/.decision-os`): policy, audit log, audit key, locks.
 //! The layout is the Python gateway's, so both can share one home:
 //! `policy.toml`, `audit.jsonl`, `locks/audit.lock`, plus `keys/audit.key` (new).
+//! Shared by `dos-cli` (the proxies and commands) and the dashboard.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -15,6 +16,10 @@ impl Home {
     }
     pub fn audit(&self) -> PathBuf {
         self.0.join("audit.jsonl")
+    }
+    /// The signed chain head `FileSink` keeps next to the log.
+    pub fn audit_anchor(&self) -> PathBuf {
+        self.0.join("audit.jsonl.anchor")
     }
     pub fn approvals(&self) -> PathBuf {
         self.0.join("approvals")
