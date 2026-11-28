@@ -13,7 +13,8 @@ use dos_core::store::{KeyStore, RevocationSource};
 use dos_core::verdict::{self, Verdict};
 
 use crate::cap::{CapId, MAX_STR_BYTES, RightSet, SignedCapability};
-use crate::chain::verify_chain;
+use crate::anchor::TrustAnchors;
+use crate::chain::{ValidChain, verify_chain, verify_chain_owned};
 use crate::error::AuthorityError;
 
 /// Bound on a foreign PDP's reason, in characters (oracle `MAX_REASON_CHARS`).
@@ -120,6 +121,29 @@ impl BuiltinPdp {
         revocations: &R,
         now_unix_ms: i64,
     ) -> AuthorityDecision {
+        self.decide_with(request, || verify_chain(chain, keys, revocations, now_unix_ms))
+    }
+
+    /// As [`BuiltinPdp::decide`], but the chain must also satisfy the owner domain of its
+    /// root anchor (OWNER-DOMAIN): human anchor, non-empty domain covering the root.
+    pub fn decide_owned<A: TrustAnchors + ?Sized, R: RevocationSource + ?Sized>(
+        &self,
+        chain: &[SignedCapability],
+        request: &Request<'_>,
+        anchors: &A,
+        revocations: &R,
+        now_unix_ms: i64,
+    ) -> AuthorityDecision {
+        self.decide_with(request, || {
+            verify_chain_owned(chain, anchors, revocations, now_unix_ms)
+        })
+    }
+
+    fn decide_with(
+        &self,
+        request: &Request<'_>,
+        verify: impl FnOnce() -> Result<ValidChain, AuthorityError>,
+    ) -> AuthorityDecision {
         if !request_ok(request) {
             return AuthorityDecision::deny(AuthorityError::BadRequest);
         }
@@ -128,7 +152,7 @@ impl BuiltinPdp {
         {
             return AuthorityDecision::deny(AuthorityError::AmbiguousCapability);
         }
-        let valid = match verify_chain(chain, keys, revocations, now_unix_ms) {
+        let valid = match verify() {
             Ok(v) => v,
             Err(e) => return AuthorityDecision::deny(e),
         };

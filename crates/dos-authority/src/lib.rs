@@ -11,6 +11,7 @@
 
 extern crate alloc;
 
+pub mod anchor;
 pub mod cap;
 pub mod chain;
 pub mod error;
@@ -18,8 +19,9 @@ pub mod mint;
 pub mod pdp;
 pub mod revocation;
 
+pub use anchor::{OwnerKind, TrustAnchor, TrustAnchors};
 pub use cap::{CapId, Capability, Link, Right, RightSet, SignedCapability};
-pub use chain::{ValidChain, verify_chain};
+pub use chain::{ValidChain, verify_chain, verify_chain_owned};
 pub use error::AuthorityError;
 pub use mint::{Grant, delegate, issue_root};
 pub use pdp::{AuthorityDecision, BuiltinPdp, Request};
