@@ -305,6 +305,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "dos-pep"
+version = "0.1.0"
+dependencies = [
+ "dos-core",
+ "proptest",
+ "sha2",
+]
+
+[[package]]
 name = "dos-store"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,18 @@
+[package]
+name = "dos-pep"
+version = "0.1.0"
+description = "Decision OS policy enforcement point: verify, bind, expire, revoke, spend once, audit, then run the effect."
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+dos-core = { path = "../dos-core" }
+sha2 = { version = "=0.10.9", default-features = false }
+
+[dev-dependencies]
+proptest = "1"
