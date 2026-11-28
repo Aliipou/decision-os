@@ -1,0 +1,138 @@
+name: rust-strict
+
+# Machine enforcement of the Rust workspace standards (see docs/STANDARDS.md).
+# Supply chain, three-OS tests, docs, MSRV, source policy and a bounded fuzz smoke.
+# The oracle workspaces have their own checks and are not covered here.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  policy:
+    name: Source policy and its self-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Self-test of the policy script (every rule must fail on a violation)
+        run: bash scripts/test-check-rust-policy.sh
+      - name: Policy on the real tree
+        run: bash scripts/check-rust-policy.sh
+
+  deny:
+    name: cargo-deny (advisories, licenses, bans, sources)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: Cargo.toml
+          command: check
+          arguments: --all-features
+
+  audit:
+    name: cargo-audit (root Cargo.lock)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --version 0.23.0 --locked
+      - name: Audit the root lockfile
+        run: cargo audit --file Cargo.lock --deny warnings
+
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v5
+      # rust-toolchain.toml pins the toolchain; this installs exactly that one.
+      - name: Install the pinned toolchain
+        shell: bash
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@9bdad043e88c75890e36ad3bbc8d27f0090dd609
+      - name: Test the workspace
+        run: cargo test --workspace --locked
+
+  doc:
+    name: cargo doc (warnings are errors)
+    runs-on: ubuntu-latest
+    env:
+      RUSTDOCFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install the pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@9bdad043e88c75890e36ad3bbc8d27f0090dd609
+      - run: cargo doc --workspace --no-deps --locked
+
+  msrv:
+    name: MSRV build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Read rust-version from Cargo.toml
+        id: msrv
+        run: |
+          v="$(sed -n 's/^rust-version[[:space:]]*=[[:space:]]*"\([0-9][0-9.]*\)".*/\1/p' Cargo.toml | head -n1)"
+          test -n "$v" || { echo "no rust-version in Cargo.toml" >&2; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "MSRV is $v"
+      - name: Install the MSRV toolchain
+        run: rustup toolchain install "${{ steps.msrv.outputs.version }}" --profile minimal
+      - name: Build with the MSRV toolchain
+        env:
+          RUSTUP_TOOLCHAIN: ${{ steps.msrv.outputs.version }}
+        run: |
+          cargo --version
+          cargo build --workspace --all-targets --locked
+
+  fuzz:
+    name: fuzz smoke (${{ matrix.dir }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - dir: fuzz
+            continue: false
+          # Never built in CI before: it must not block until it is known to build.
+          - dir: fuzz-conformance
+            continue: true
+    continue-on-error: ${{ matrix.continue }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@nightly
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --locked
+      - name: Run every target for 60 seconds
+        run: |
+          set -u
+          failed=0
+          for src in ${{ matrix.dir }}/fuzz_targets/*.rs; do
+            t="$(basename "$src" .rs)"
+            echo "::group::fuzz $t"
+            if ! cargo +nightly fuzz run --fuzz-dir "${{ matrix.dir }}" "$t" -- -max_total_time=60 -rss_limit_mb=2048; then
+              echo "::error::fuzz target $t failed"
+              failed=1
+            fi
+            echo "::endgroup::"
+          done
+          exit "$failed"
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: fuzz-artifacts-${{ matrix.dir }}
+          path: ${{ matrix.dir }}/artifacts
+          if-no-files-found: ignore

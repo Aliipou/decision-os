@@ -5,6 +5,7 @@ description = "Decision OS stores: durable, atomic one-time spend of token ids (
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+publish = false
 
 [lints]
 workspace = true
