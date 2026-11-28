@@ -166,7 +166,8 @@ fn first_start_race(backend: &str) -> R {
 
 fn parent() -> i32 {
     let filter: Option<String> = std::env::args().skip(1).find(|a| !a.starts_with('-'));
-    let tests: [(&str, fn() -> R); 4] = [
+    type Case<'a> = (&'a str, fn() -> R);
+    let tests: [Case; 4] = [
         ("multiprocess_spend_race_file_8x50", || spend_race("file")),
         ("multiprocess_spend_race_sqlite_8x50", || {
             spend_race("sqlite")
