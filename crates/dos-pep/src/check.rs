@@ -4,7 +4,7 @@
 
 use crate::Request;
 use crate::code::Code;
-use crate::fingerprint;
+use dos_core::fingerprint::{self, FingerprintError};
 use crate::value::{MAX_SAFE, as_int, as_obj, as_str, get, sha256_hex};
 use dos_core::canon::{Value, parse_strict, to_jcs};
 use dos_core::sign::{Domain, Kid, SignError, Signature, VerifyingKey};
@@ -107,7 +107,10 @@ pub(crate) fn run<K: KeyStore, R: RevocationSource>(
         .map_or(Verdict::Deny, verdict::parse);
     // 11 to 14: the action is parsed once; its fingerprint must be the signed binding
     let action = parse_strict(req.action).map_err(|_| Code::MalformedAction)?;
-    let view = fingerprint::view(&action)?;
+    let view = fingerprint::view(&action).map_err(|e| match e {
+        FingerprintError::Malformed => Code::MalformedAction,
+        FingerprintError::Ambiguous => Code::AmbiguousAction,
+    })?;
     if view.binding != signed_binding {
         return Err(Code::BindingMismatch);
     }

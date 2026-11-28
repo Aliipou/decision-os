@@ -13,7 +13,6 @@
 mod audit;
 mod check;
 mod code;
-mod fingerprint;
 mod value;
 
 pub use audit::unknown_outcomes;
