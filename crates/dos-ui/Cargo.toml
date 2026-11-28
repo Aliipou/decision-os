@@ -1,0 +1,18 @@
+[package]
+name = "dos-ui"
+version = "0.1.0"
+description = "Decision OS local dashboard: approvals and audit status over loopback HTTP, token and Host checked. Also the shared gateway-home file formats."
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+dos-core = { path = "../dos-core" }
+dos-audit = { path = "../dos-audit" }
+dos-decision = { path = "../dos-decision" }
+serde_json = "1"
+getrandom = "0.4"

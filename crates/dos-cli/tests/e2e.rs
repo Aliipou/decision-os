@@ -767,3 +767,193 @@ fn always_deny_is_remembered_and_a_broken_learned_file_grants_nothing() {
     let (r3, _) = one_write(&home, &log, "three", Some((false, false)));
     assert!(blocked(&r3), "{r3}");
 }
+
+/// A raw HTTP/1.1 request to the dashboard; returns (status, body).
+fn http(port: u16, method: &str, path: &str, token: Option<&str>, body: &str) -> (u16, String) {
+    use std::io::Read as _;
+    let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    s.set_read_timeout(Some(std::time::Duration::from_secs(10)))
+        .unwrap();
+    let tok = token.map_or(String::new(), |t| format!("X-DOS-Token: {t}\r\n"));
+    let req = format!(
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\n{tok}Content-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    s.write_all(req.as_bytes()).unwrap();
+    s.shutdown(std::net::Shutdown::Write).unwrap();
+    let mut out = String::new();
+    s.read_to_string(&mut out).unwrap();
+    let code = out.split(' ').nth(1).unwrap().parse().unwrap();
+    let body = out.split_once("\r\n\r\n").map_or("", |(_, b)| b).to_owned();
+    (code, body)
+}
+
+/// Kills the dashboard when the test ends, pass or fail.
+struct Kill(std::process::Child);
+impl Drop for Kill {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Starts `decision-os ui --port 0` on `home`; returns the process, port and token.
+fn start_ui(home: &std::path::Path) -> (Kill, u16, String) {
+    use std::io::BufRead as _;
+    let mut child = Command::new(BIN)
+        .args(["ui", "--port", "0", "--home"])
+        .arg(home)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    std::io::BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let guard = Kill(child);
+    let url = line
+        .trim()
+        .strip_prefix("Decision OS dashboard: http://127.0.0.1:")
+        .unwrap_or_else(|| panic!("unexpected first line {line:?}"));
+    let (port, token) = url.split_once("/?t=").unwrap();
+    assert_eq!(token.len(), 64, "{line}");
+    (guard, port.parse().unwrap(), token.to_owned())
+}
+
+#[test]
+fn ui_usage_errors_exit_2() {
+    for args in [
+        &["ui", "--port", "x"][..],
+        &["ui", "--port", "70000"],
+        &["ui", "--port"],
+        &["ui", "extra"],
+    ] {
+        let o = Command::new(BIN).args(args).output().unwrap();
+        assert_eq!(o.status.code(), Some(2), "{args:?}");
+    }
+}
+
+#[test]
+fn ui_approves_an_ask_the_proxy_waits_on_and_shows_the_audit() {
+    let d = tmpdir("ui-e2e");
+    let home = d.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join("policy.toml"), "ask_timeout_seconds = 30\n").unwrap();
+    let (_ui, port, token) = start_ui(&home);
+
+    // the page and the API refuse without the token
+    assert_eq!(http(port, "GET", "/", None, "").0, 403);
+    assert_eq!(http(port, "GET", "/api/approvals", None, "").0, 403);
+    let (code, page) = http(port, "GET", &format!("/?t={token}"), None, "");
+    assert_eq!(code, 200);
+    assert!(page.contains("Decision OS") && !page.contains(&token));
+    let (_, status) = http(port, "GET", "/api/audit/status", Some(&token), "");
+    let status: serde_json::Value = serde_json::from_str(&status).unwrap();
+    assert_eq!(status["ok"], true, "{status}");
+
+    let server_log = d.join("server.log");
+    let mut child = Command::new(BIN)
+        .args(["mcp-proxy", "--home"])
+        .arg(&home)
+        .args(["--client", "t", "--server", "fake", "--"])
+        .arg(fake_server())
+        .arg(&server_log)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut si = child.stdin.take().unwrap();
+    writeln!(si, r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"write_file","arguments":{{"path":"/tmp/x","content":"hi"}}}}}}"#).unwrap();
+    si.flush().unwrap();
+
+    // the dashboard lists the pending approval, then approves it over HTTP
+    let mut id = None;
+    for _ in 0..200 {
+        let (code, body) = http(port, "GET", "/api/approvals", Some(&token), "");
+        assert_eq!(code, 200, "{body}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        if let Some(p) = v["pending"].as_array().and_then(|a| a.first()) {
+            assert_eq!(p["server"], "fake");
+            assert_eq!(p["tool"], "write_file");
+            id = p["id"].as_str().map(str::to_owned);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let id = id.expect("the proxy never asked for approval");
+    // a wrong token cannot approve it
+    let wrong = "0".repeat(64);
+    let path = format!("/api/approvals/{id}/approve");
+    assert_eq!(http(port, "POST", &path, Some(&wrong), "").0, 403);
+    let (code, body) = http(port, "POST", &path, Some(&token), "");
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(
+        http(port, "POST", &path, Some(&token), "").0,
+        404,
+        "resolved twice"
+    );
+
+    drop(si);
+    let out = child.wait_with_output().unwrap();
+    let reply: serde_json::Value = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .find(|v| v["id"] == 7)
+        .unwrap_or_else(|| panic!("no reply: {}", String::from_utf8_lossy(&out.stderr)));
+    assert!(!blocked(&reply), "{reply}");
+    assert!(
+        std::fs::read_to_string(&server_log)
+            .unwrap_or_default()
+            .contains("write_file")
+    );
+
+    // the audit status now verifies the entries the proxy wrote with the home key
+    let (_, status) = http(port, "GET", "/api/audit/status", Some(&token), "");
+    let status: serde_json::Value = serde_json::from_str(&status).unwrap();
+    assert_eq!(status["ok"], true, "{status}");
+    assert!(status["entries"].as_u64().unwrap() >= 1, "{status}");
+    // and reports a tampered log
+    let log = std::fs::read_to_string(home.join("audit.jsonl")).unwrap();
+    std::fs::write(home.join("audit.jsonl"), log.replacen("ALLOW", "DENY", 1)).unwrap();
+    let (_, status) = http(port, "GET", "/api/audit/status", Some(&token), "");
+    let status: serde_json::Value = serde_json::from_str(&status).unwrap();
+    assert_eq!(status["ok"], false, "{status}");
+}
+
+#[test]
+fn ui_deny_always_from_the_dashboard_is_remembered() {
+    let d = tmpdir("ui-deny");
+    let home = d.join("home");
+    let dir = home.join("approvals");
+    std::fs::create_dir_all(&dir).unwrap();
+    // a pending record in the proxy's format, listed and resolved through the binary's ui
+    std::fs::write(
+        dir.join("ask-1.json"),
+        r#"{"id":"ask-1","server":"fake","tool":"write_file","reason":"r","state":"pending","created_unix":1}"#,
+    )
+    .unwrap();
+    let (_ui, port, token) = start_ui(&home);
+    let (code, body) = http(
+        port,
+        "POST",
+        "/api/approvals/ask-1/deny",
+        Some(&token),
+        r#"{"always":true}"#,
+    );
+    assert_eq!(code, 200, "{body}");
+    let rec: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("ask-1.json")).unwrap()).unwrap();
+    assert_eq!(rec["state"], "denied");
+    let learned: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(home.join("learned.json")).unwrap()).unwrap();
+    assert_eq!(learned["choices"]["*|fake|write_file"], "deny", "{learned}");
+    // the CLI sees the same record as resolved
+    let o = Command::new(BIN)
+        .args(["approve", "ask-1", "--home"])
+        .arg(&home)
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(1));
+}

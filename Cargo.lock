@@ -209,6 +209,7 @@ dependencies = [
  "dos-decision",
  "dos-exec",
  "dos-install",
+ "dos-ui",
  "getrandom",
  "serde_json",
  "sha2",
@@ -293,6 +294,17 @@ dependencies = [
  "rustix",
  "sha2",
  "tempfile",
+]
+
+[[package]]
+name = "dos-ui"
+version = "0.1.0"
+dependencies = [
+ "dos-audit",
+ "dos-core",
+ "dos-decision",
+ "getrandom",
+ "serde_json",
 ]
 
 [[package]]
