@@ -148,3 +148,18 @@ same in the frozen oracle, so fixing them is a deliberate divergence that needs 
 Fixed in Rust already or in progress: RT-INSTALL-4 (restore path escaping home/backups, branch
 `fix/install`), RT-DEC-02 (quadratic `normalize_path`). I could not run the oracle (no working
 Python here), so "matches the oracle" is from reading its rules and the vectors; please confirm.
+
+## Resolutions recorded 2026-11-28
+
+On 2026-11-28 the owner replied "solve all open" after E8 and E11 were written up. That is
+recorded here as acceptance of the recommendations in those two entries only:
+
+- **E8 accepted:** `dos-exec` keeps dropping client lines that are not strict JSON (duplicate
+  keys, NaN, lone surrogates). The behaviour is pinned by `crates/dos-exec/tests/proxy.rs`
+  (the NaN case and the duplicate-key case). Deliberate divergence from the oracle, fail closed.
+- **E11 accepted (fix in progress):** the recommendations for RT-INSTALL-1/2/3/5/6/7 and
+  RT-DEC-01/03/04 are implemented on `fix/install` and `fix/decision`, merged here only when
+  their repro tests pass. RT-INSTALL-4 and RT-DEC-02 were Rust-only and are already fixed.
+
+Not covered by that reply and still open: E1-E7, E9 (RUSTSEC-2026-0573 in the frozen oracle),
+E10 (audit anchor, hard-link and --python-compat limits).
