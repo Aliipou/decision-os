@@ -321,6 +321,13 @@ fn execute(cfg: &Config, cases: &[&Vector]) -> Session {
     if let Some(d) = &cfg.cwd {
         cmd.current_dir(d);
     }
+    // The adapter leads its own process group, so `kill` can take its children with it
+    // (red team H8). Safe std API; the group id equals the adapter's pid.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     if let Some(dir) = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|d| d.as_os_str().to_owned()))
@@ -514,7 +521,22 @@ fn wait_until(child: &mut Child, case: Duration, deadline: Instant) -> Option<Ex
     }
 }
 
+/// Kill the adapter and, on Unix, everything in its process group. Call it before the
+/// child is reaped, while its pid still names the group. std has no `killpg` and this
+/// crate takes no dependencies and forbids `unsafe`, so the group is signalled through
+/// kill(1). On Windows only the adapter itself is killed (a job object needs `unsafe`).
 fn kill(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        let _ = Command::new("kill")
+            .arg("-KILL")
+            .arg("--")
+            .arg(format!("-{}", child.id()))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
     let _ = child.kill();
 }
 
