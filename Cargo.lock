@@ -239,9 +239,15 @@ dependencies = [
 name = "dos-core-adapter"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "dos-audit",
  "dos-conformance",
  "dos-core",
+ "dos-decision",
+ "dos-install",
+ "dos-llm",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
