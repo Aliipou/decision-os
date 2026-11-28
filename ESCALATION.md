@@ -193,3 +193,25 @@ uninstall also recognises a Rust-shaped entry by file name `decision-os` so a mo
 still be undone, while install and status require the exact configured binary path. The
 `oracle_expected` values in the new vectors were written from the oracle source because Python
 does not run on the development machine; please have the oracle adapter confirm them in CI.
+
+## E13 (dos-pep, first implementation): three questions for the owner
+
+`crates/dos-pep` is implemented (task/pep-impl, 27 tests: attacks 10, crash 5, props 6,
+refusals 6; the refusal table covers 55 mutations over 30 of 31 refusal codes). Open:
+
+1. **Audit entries (U-AUDIT).** The design says exactly one audit entry per call; the
+   implementation writes an intent entry and an outcome entry on the executing path
+   (approach B), so a crash between them leaves a recorded intent with an unknown
+   outcome (`unknown_outcomes`). Please confirm this reading of U-AUDIT or ask for one entry.
+2. **Fingerprint.** `dos_core::fingerprint` is still a stub, so dos-pep carries a private
+   copy (`crates/dos-pep/src/fingerprint.rs`). The oracle cross-check could not run
+   (no Python on the development machine). Decide whether the fingerprint moves into
+   dos-core with a conformance area, and have CI run the oracle cross-check.
+3. **Clock ratchet.** Any in-range `now` raises the high-water mark, so an absurd future
+   `now` from the host expires every decision until restart. `now` must come from the host
+   clock; decide whether the PEP should also bound how far one step can advance it.
+
+Not done in this round: conformance vectors and adapter for the `executor` area, Kani and
+fuzz targets for dos-pep, and a red-team and verifier round. The sqlite and file spent
+stores are not exercised by dos-pep's own tests (an in-memory fake is used); the
+store crates have their own tests.
