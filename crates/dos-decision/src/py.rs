@@ -100,7 +100,11 @@ fn json_float(f: f64) -> String {
     if f.is_nan() {
         "NaN".into()
     } else if f.is_infinite() {
-        if f > 0.0 { "Infinity".into() } else { "-Infinity".into() }
+        if f > 0.0 {
+            "Infinity".into()
+        } else {
+            "-Infinity".into()
+        }
     } else {
         float_repr(f)
     }
@@ -200,7 +204,11 @@ fn printable(c: char) -> bool {
 
 /// Python `repr(str)`.
 pub fn str_repr(s: &str) -> String {
-    let q = if s.contains('\'') && !s.contains('"') { '"' } else { '\'' };
+    let q = if s.contains('\'') && !s.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
     let mut out = String::new();
     out.push(q);
     for c in s.chars() {
@@ -265,7 +273,10 @@ mod tests {
     #[test]
     fn dumps_matches_python() {
         let v = Value::Object(alloc::vec![
-            ("b".into(), Value::Array(alloc::vec![Value::Int(1), Value::Float(2.0), Value::Null])),
+            (
+                "b".into(),
+                Value::Array(alloc::vec![Value::Int(1), Value::Float(2.0), Value::Null])
+            ),
             ("a".into(), Value::Str("é\u{7f}\"\u{1f600}".into())),
         ]);
         assert_eq!(

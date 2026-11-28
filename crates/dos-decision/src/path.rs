@@ -31,7 +31,13 @@ impl PathEnv for FixedEnv {
         self.vars
             .iter()
             .rev()
-            .find(|(k, _)| if nt { k.eq_ignore_ascii_case(name) } else { k == name })
+            .find(|(k, _)| {
+                if nt {
+                    k.eq_ignore_ascii_case(name)
+                } else {
+                    k == name
+                }
+            })
             .map(|(_, v)| v.clone())
     }
     fn flavor(&self) -> Flavor {
@@ -44,7 +50,9 @@ fn chars(s: &str) -> Vec<char> {
 }
 
 fn sub(v: &[char], a: usize, b: usize) -> String {
-    v.get(a..b.min(v.len())).map(|x| x.iter().collect()).unwrap_or_default()
+    v.get(a..b.min(v.len()))
+        .map(|x| x.iter().collect())
+        .unwrap_or_default()
 }
 
 // ------------------------------------------------------------------ posixpath
@@ -53,7 +61,11 @@ fn posix_expanduser(path: &str, env: &dyn PathEnv) -> String {
     if !path.starts_with('~') {
         return path.to_string();
     }
-    let i = path.get(1..).and_then(|r| r.find('/')).map(|x| x + 1).unwrap_or(path.len());
+    let i = path
+        .get(1..)
+        .and_then(|r| r.find('/'))
+        .map(|x| x + 1)
+        .unwrap_or(path.len());
     if i != 1 {
         // ~user needs the password database; the Rust port does no I/O here.
         return path.to_string();
@@ -74,49 +86,60 @@ fn posix_expandvars(path: &str, env: &dyn PathEnv) -> String {
     if !path.contains('$') {
         return path.to_string();
     }
-    let mut p = chars(path);
-    let mut i = 0usize;
-    loop {
-        // search r'\$(\w+|\{[^}]*\})' from i
-        let mut found = None;
-        let mut s = i;
-        while s < p.len() {
-            if p.get(s) == Some(&'$') {
-                let mut e = s + 1;
-                if p.get(e) == Some(&'{') {
-                    let mut f = e + 1;
-                    while p.get(f).is_some_and(|c| *c != '}') {
-                        f += 1;
-                    }
-                    if p.get(f) == Some(&'}') {
-                        found = Some((s, f + 1, sub(&p, e + 1, f)));
-                        break;
-                    }
+    // One pass over the original text. Python's expandvars never rescans an inserted value
+    // and resumes searching after the match, so the result is the original with each
+    // match replaced (or kept when the variable is unset). Copying the tail on every
+    // substitution made this quadratic (red team RT-DEC-02b).
+    let p = chars(path);
+    let mut out: Vec<char> = Vec::with_capacity(p.len());
+    let mut copied = 0usize; // p[..copied] is already in `out`
+    let mut s = 0usize;
+    // Once a `${` finds no closing brace, no later `${` can find one either.
+    let mut no_close = false;
+    while s < p.len() {
+        if p.get(s) != Some(&'$') {
+            s += 1;
+            continue;
+        }
+        let e = s + 1;
+        // (end of match, variable name)
+        let mut found: Option<(usize, String)> = None;
+        if p.get(e) == Some(&'{') {
+            if !no_close {
+                let mut f = e + 1;
+                while p.get(f).is_some_and(|c| *c != '}') {
+                    f += 1;
+                }
+                if p.get(f) == Some(&'}') {
+                    found = Some((f + 1, sub(&p, e + 1, f)));
                 } else {
-                    while p.get(e).is_some_and(|c| is_word_ascii(*c)) {
-                        e += 1;
-                    }
-                    if e > s + 1 {
-                        found = Some((s, e, sub(&p, s + 1, e)));
-                        break;
-                    }
+                    no_close = true;
                 }
             }
-            s += 1;
-        }
-        let Some((a, b, name)) = found else { break };
-        match env.var(&name) {
-            None => i = b,
-            Some(value) => {
-                let tail: Vec<char> = p.get(b..).unwrap_or(&[]).to_vec();
-                p.truncate(a);
-                p.extend(value.chars());
-                i = p.len();
-                p.extend(tail);
+        } else {
+            let mut f = e;
+            while p.get(f).is_some_and(|c| is_word_ascii(*c)) {
+                f += 1;
+            }
+            if f > e {
+                found = Some((f, sub(&p, e, f)));
             }
         }
+        match found {
+            Some((end, name)) => {
+                out.extend(p.get(copied..s).unwrap_or(&[]).iter());
+                match env.var(&name) {
+                    Some(value) => out.extend(value.chars()),
+                    None => out.extend(p.get(s..end).unwrap_or(&[]).iter()),
+                }
+                copied = end;
+                s = end;
+            }
+            None => s += 1,
+        }
     }
-    p.into_iter().collect()
+    out.extend(p.get(copied..).unwrap_or(&[]).iter());
+    out.into_iter().collect()
 }
 
 fn posix_normpath(path: &str) -> String {
@@ -125,7 +148,9 @@ fn posix_normpath(path: &str) -> String {
     }
     let (initial, rest) = if !path.starts_with('/') {
         ("", path)
-    } else if !path.get(1..).unwrap_or("").starts_with('/') || path.get(2..).unwrap_or("").starts_with('/') {
+    } else if !path.get(1..).unwrap_or("").starts_with('/')
+        || path.get(2..).unwrap_or("").starts_with('/')
+    {
         ("/", path.get(1..).unwrap_or(""))
     } else {
         ("//", path.get(2..).unwrap_or(""))
@@ -154,15 +179,26 @@ fn is_sep(c: char) -> bool {
 /// `ntpath.splitroot` (pure Python version), returns (drive, root, tail).
 fn nt_splitroot(p: &str) -> (String, String, String) {
     let v = chars(p);
-    let norm: Vec<char> = v.iter().map(|c| if *c == '/' { '\\' } else { *c }).collect();
+    let norm: Vec<char> = v
+        .iter()
+        .map(|c| if *c == '/' { '\\' } else { *c })
+        .collect();
     let find = |from: usize| (from..norm.len()).find(|&x| norm.get(x) == Some(&'\\'));
     if norm.first() == Some(&'\\') {
         if norm.get(1) == Some(&'\\') {
             let head: String = norm.iter().take(8).collect::<String>().to_uppercase();
             let start = if head == "\\\\?\\UNC\\" { 8 } else { 2 };
-            let Some(index) = find(start) else { return (p.into(), String::new(), String::new()) };
-            let Some(index2) = find(index + 1) else { return (p.into(), String::new(), String::new()) };
-            (sub(&v, 0, index2), sub(&v, index2, index2 + 1), sub(&v, index2 + 1, v.len()))
+            let Some(index) = find(start) else {
+                return (p.into(), String::new(), String::new());
+            };
+            let Some(index2) = find(index + 1) else {
+                return (p.into(), String::new(), String::new());
+            };
+            (
+                sub(&v, 0, index2),
+                sub(&v, index2, index2 + 1),
+                sub(&v, index2 + 1, v.len()),
+            )
         } else {
             (String::new(), sub(&v, 0, 1), sub(&v, 1, v.len()))
         }
@@ -199,7 +235,10 @@ fn nt_join(a: &str, b: &str) -> String {
         }
         rp.push_str(&pp);
     }
-    if !rp.is_empty() && rr.is_empty() && rd.chars().last().is_some_and(|c| !(c == ':' || is_sep(c))) {
+    if !rp.is_empty()
+        && rr.is_empty()
+        && rd.chars().last().is_some_and(|c| !(c == ':' || is_sep(c)))
+    {
         return alloc::format!("{rd}\\{rp}");
     }
     alloc::format!("{rd}{rr}{rp}")
@@ -214,7 +253,10 @@ fn nt_split(p: &str) -> (String, String) {
     }
     let head = sub(&v, 0, i);
     let tail = sub(&v, i, v.len());
-    (alloc::format!("{d}{r}{}", head.trim_end_matches(is_sep)), tail)
+    (
+        alloc::format!("{d}{r}{}", head.trim_end_matches(is_sep)),
+        tail,
+    )
 }
 
 fn nt_expanduser(path: &str, env: &dyn PathEnv) -> String {
@@ -361,25 +403,31 @@ fn nt_expandvars(path: &str, env: &dyn PathEnv) -> String {
 }
 
 fn nt_normpath(path: &str) -> String {
-    let path: String = path.chars().map(|c| if c == '/' { '\\' } else { c }).collect();
+    let path: String = path
+        .chars()
+        .map(|c| if c == '/' { '\\' } else { c })
+        .collect();
     let (drive, root, rest) = nt_splitroot(&path);
     let prefix = alloc::format!("{drive}{root}");
-    let mut comps: Vec<&str> = rest.split('\\').collect();
-    let mut i = 0usize;
-    while let Some(&comp) = comps.get(i) {
+    // A stack, one pass: removing from the middle of a Vec per component was quadratic
+    // on a long run of separators (red team RT-DEC-02). Same rules as ntpath.normpath:
+    // `.` and empty components vanish; `..` pops a real component, is dropped at the
+    // root, and is kept when there is nothing to pop.
+    let mut comps: Vec<&str> = Vec::new();
+    for comp in rest.split('\\') {
         if comp.is_empty() || comp == "." {
-            comps.remove(i);
-        } else if comp == ".." {
-            if i > 0 && comps.get(i - 1) != Some(&"..") {
-                comps.drain(i - 1..=i);
-                i -= 1;
-            } else if i == 0 && !root.is_empty() {
-                comps.remove(i);
+            continue;
+        }
+        if comp == ".." {
+            if comps.last().is_some_and(|c| *c != "..") {
+                comps.pop();
+            } else if comps.is_empty() && !root.is_empty() {
+                // dropped: `..` at the root stays at the root
             } else {
-                i += 1;
+                comps.push(comp);
             }
         } else {
-            i += 1;
+            comps.push(comp);
         }
     }
     if prefix.is_empty() && comps.is_empty() {
@@ -419,7 +467,9 @@ pub fn normalize_path(s: &str, env: &dyn PathEnv) -> String {
 /// `policy._is_pathlike`.
 pub fn is_pathlike(s: &str) -> bool {
     !s.is_empty()
-        && (["~", "/", "./", "../", "\\\\", "file://"].iter().any(|p| s.starts_with(p))
+        && (["~", "/", "./", "../", "\\\\", "file://"]
+            .iter()
+            .any(|p| s.starts_with(p))
             || starts_with_drive(s))
 }
 
@@ -428,7 +478,13 @@ mod tests {
     use super::*;
 
     fn posix() -> FixedEnv {
-        FixedEnv { flavor: Flavor::Posix, vars: alloc::vec![("HOME".into(), "/home/u/".into()), ("X".into(), "xv".into())] }
+        FixedEnv {
+            flavor: Flavor::Posix,
+            vars: alloc::vec![
+                ("HOME".into(), "/home/u/".into()),
+                ("X".into(), "xv".into())
+            ],
+        }
     }
     fn nt() -> FixedEnv {
         FixedEnv {
@@ -470,7 +526,9 @@ mod tests {
 
     #[test]
     fn pathlike() {
-        for s in ["~", "/x", "./x", "../x", "\\\\h", "file://x", "c:\\x", "Z:/x"] {
+        for s in [
+            "~", "/x", "./x", "../x", "\\\\h", "file://x", "c:\\x", "Z:/x",
+        ] {
             assert!(is_pathlike(s), "{s}");
         }
         for s in ["", "x", ".x", "c:x", "1:/x", "me/*"] {

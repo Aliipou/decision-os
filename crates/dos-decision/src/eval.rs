@@ -13,21 +13,137 @@ use crate::policy::{Decision, GatewayPolicy, Mode, Profile, Rule};
 use crate::py::{Value, dumps_default, dumps_sorted_compact};
 
 const READ_VERBS: &[&str] = &[
-    "read", "get", "list", "search", "find", "fetch", "view", "show", "describe", "inspect", "lookup", "look",
-    "count", "stat", "head", "tail", "cat", "ls", "grep", "glob", "status", "info", "preview", "browse", "resolve",
-    "explain", "query", "snapshot", "screenshot", "diff", "log", "logs", "check", "validate", "summarize", "summary",
-    "download", "retrieve", "load", "open", "recall",
+    "read",
+    "get",
+    "list",
+    "search",
+    "find",
+    "fetch",
+    "view",
+    "show",
+    "describe",
+    "inspect",
+    "lookup",
+    "look",
+    "count",
+    "stat",
+    "head",
+    "tail",
+    "cat",
+    "ls",
+    "grep",
+    "glob",
+    "status",
+    "info",
+    "preview",
+    "browse",
+    "resolve",
+    "explain",
+    "query",
+    "snapshot",
+    "screenshot",
+    "diff",
+    "log",
+    "logs",
+    "check",
+    "validate",
+    "summarize",
+    "summary",
+    "download",
+    "retrieve",
+    "load",
+    "open",
+    "recall",
 ];
 
 const WRITE_VERBS: &[&str] = &[
-    "write", "create", "delete", "del", "remove", "rm", "rmdir", "unlink", "update", "edit", "set", "put", "post",
-    "send", "push", "commit", "merge", "move", "mv", "rename", "copy", "cp", "upload", "install", "uninstall", "run",
-    "exec", "execute", "eval", "shell", "bash", "sh", "cmd", "command", "terminal", "powershell", "kill", "start",
-    "stop", "restart", "deploy", "publish", "apply", "drop", "truncate", "insert", "patch", "modify", "replace",
-    "approve", "pay", "transfer", "buy", "purchase", "order", "book", "invite", "share", "grant", "revoke", "reset",
-    "format", "wipe", "click", "type", "fill", "submit", "press", "drag", "navigate", "mkdir", "touch", "chmod",
-    "chown", "save", "append", "archive", "close", "cancel", "reply", "forward", "schedule", "trigger", "invoke",
-    "call", "spawn", "launch",
+    "write",
+    "create",
+    "delete",
+    "del",
+    "remove",
+    "rm",
+    "rmdir",
+    "unlink",
+    "update",
+    "edit",
+    "set",
+    "put",
+    "post",
+    "send",
+    "push",
+    "commit",
+    "merge",
+    "move",
+    "mv",
+    "rename",
+    "copy",
+    "cp",
+    "upload",
+    "install",
+    "uninstall",
+    "run",
+    "exec",
+    "execute",
+    "eval",
+    "shell",
+    "bash",
+    "sh",
+    "cmd",
+    "command",
+    "terminal",
+    "powershell",
+    "kill",
+    "start",
+    "stop",
+    "restart",
+    "deploy",
+    "publish",
+    "apply",
+    "drop",
+    "truncate",
+    "insert",
+    "patch",
+    "modify",
+    "replace",
+    "approve",
+    "pay",
+    "transfer",
+    "buy",
+    "purchase",
+    "order",
+    "book",
+    "invite",
+    "share",
+    "grant",
+    "revoke",
+    "reset",
+    "format",
+    "wipe",
+    "click",
+    "type",
+    "fill",
+    "submit",
+    "press",
+    "drag",
+    "navigate",
+    "mkdir",
+    "touch",
+    "chmod",
+    "chown",
+    "save",
+    "append",
+    "archive",
+    "close",
+    "cancel",
+    "reply",
+    "forward",
+    "schedule",
+    "trigger",
+    "invoke",
+    "call",
+    "spawn",
+    "launch",
 ];
 
 /// `read`, `write` or `unknown`.
@@ -54,7 +170,9 @@ pub fn tool_tokens(name: &str) -> Vec<String> {
     let mut snake = String::new();
     let mut prev: Option<char> = None;
     for c in name.chars() {
-        if c.is_ascii_uppercase() && prev.is_some_and(|p| p.is_ascii_lowercase() || p.is_ascii_digit()) {
+        if c.is_ascii_uppercase()
+            && prev.is_some_and(|p| p.is_ascii_lowercase() || p.is_ascii_digit())
+        {
             snake.push('_');
         }
         snake.push(c);
@@ -73,7 +191,9 @@ pub fn tool_tokens(name: &str) -> Vec<String> {
 pub fn classify_tool(name: &str, hints: &[String]) -> ToolKind {
     let hints: Vec<String> = hints.iter().map(|h| h.to_lowercase()).collect();
     let tokens = tool_tokens(name);
-    if hints.iter().any(|h| h == "hint:destructive") || tokens.iter().any(|t| WRITE_VERBS.contains(&t.as_str())) {
+    if hints.iter().any(|h| h == "hint:destructive")
+        || tokens.iter().any(|t| WRITE_VERBS.contains(&t.as_str()))
+    {
         return ToolKind::Write;
     }
     if tokens.iter().any(|t| READ_VERBS.contains(&t.as_str())) {
@@ -114,7 +234,10 @@ pub struct Call<'a> {
 }
 
 pub fn rule_matches(rule: &Rule, call: &Call<'_>, env: &dyn PathEnv) -> bool {
-    if !(glob_ci(call.client, &rule.client) && glob_ci(call.server, &rule.server) && glob_ci(call.tool, &rule.tool)) {
+    if !(glob_ci(call.client, &rule.client)
+        && glob_ci(call.server, &rule.server)
+        && glob_ci(call.tool, &rule.tool))
+    {
         return false;
     }
     if let Some(m) = rule.model.as_deref() {
@@ -178,14 +301,33 @@ pub fn evaluate(
     let matched = policy.rules.iter().find(|r| rule_matches(r, call, env));
     let kind = classify_tool(call.tool, call.hints);
     let profile_purpose = format!("profile:{}:{}", policy.profile.as_str(), kind.as_str());
-    let purpose = matched.map(Rule::purpose).unwrap_or_else(|| profile_purpose.clone());
+    let purpose = matched
+        .map(Rule::purpose)
+        .unwrap_or_else(|| profile_purpose.clone());
     if let Some(r) = matched.filter(|r| r.decision == Decision::Deny) {
-        let reason = if r.reason.is_empty() { format!("denied by {}", r.describe()) } else { r.reason.clone() };
-        return Match { decision: Decision::Deny, purpose, reason, redact: Vec::new(), source: Source::Policy };
+        let reason = if r.reason.is_empty() {
+            format!("denied by {}", r.describe())
+        } else {
+            r.reason.clone()
+        };
+        return Match {
+            decision: Decision::Deny,
+            purpose,
+            reason,
+            redact: Vec::new(),
+            source: Source::Policy,
+        };
     }
-    for key in [learned_key(call.client, call.server, call.tool), learned_key("*", call.server, call.tool)] {
+    for key in [
+        learned_key(call.client, call.server, call.tool),
+        learned_key("*", call.server, call.tool),
+    ] {
         // Python dict lookup: the last entry for a key wins.
-        let remembered = learned.iter().rev().find(|(k, _)| *k == key).map(|(_, v)| v.as_str());
+        let remembered = learned
+            .iter()
+            .rev()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| v.as_str());
         let d = match remembered {
             Some("allow") => Decision::Allow,
             Some("deny") => Decision::Deny,
@@ -194,15 +336,34 @@ pub fn evaluate(
         return Match {
             decision: d,
             purpose,
-            reason: format!("you chose 'always {}' for {}/{}", d.as_str(), call.server, call.tool),
+            reason: format!(
+                "you chose 'always {}' for {}/{}",
+                d.as_str(),
+                call.server,
+                call.tool
+            ),
             redact: matched.map(|r| r.redact.clone()).unwrap_or_default(),
             source: Source::Learned,
         };
     }
     if let Some(r) = matched {
-        let verb = if r.decision == Decision::Allow { "allowed" } else { "needs approval" };
-        let reason = if r.reason.is_empty() { format!("{verb} by {}", r.describe()) } else { r.reason.clone() };
-        return Match { decision: r.decision, purpose, reason, redact: r.redact.clone(), source: Source::Policy };
+        let verb = if r.decision == Decision::Allow {
+            "allowed"
+        } else {
+            "needs approval"
+        };
+        let reason = if r.reason.is_empty() {
+            format!("{verb} by {}", r.describe())
+        } else {
+            r.reason.clone()
+        };
+        return Match {
+            decision: r.decision,
+            purpose,
+            reason,
+            redact: r.redact.clone(),
+            source: Source::Policy,
+        };
     }
     let decision = match policy.profile {
         Profile::Open => Decision::Allow,
@@ -215,7 +376,11 @@ pub fn evaluate(
         ToolKind::Write => "state-changing",
         ToolKind::Unknown => "unclassified",
     };
-    let verb = if decision == Decision::Allow { "allows" } else { "asks for" };
+    let verb = if decision == Decision::Allow {
+        "allows"
+    } else {
+        "asks for"
+    };
     Match {
         decision,
         purpose: profile_purpose,
@@ -249,7 +414,11 @@ pub fn slug(name: &str) -> String {
             in_run = false;
         }
     }
-    if out.is_empty() { "unnamed".into() } else { out }
+    if out.is_empty() {
+        "unnamed".into()
+    } else {
+        out
+    }
 }
 
 /// The fields of an action the policy PDP reads.
@@ -266,13 +435,26 @@ pub struct Action {
 
 /// `engine.parse_action`: (client, server, tool, model, hints).
 pub fn parse_action(a: &Action) -> (String, String, String, Option<String>, Vec<String>) {
-    let client = a.actor.strip_prefix(AGENT_PREFIX).unwrap_or(&a.actor).to_string();
+    let client = a
+        .actor
+        .strip_prefix(AGENT_PREFIX)
+        .unwrap_or(&a.actor)
+        .to_string();
     let (server, tool) = match a.tool.split_once('/') {
         Some((s, t)) => (s.to_string(), t.to_string()),
         None => (a.tool.clone(), String::new()),
     };
-    let model = a.data_labels.iter().find_map(|x| x.strip_prefix("model:")).map(str::to_string);
-    let hints = a.data_labels.iter().filter(|x| x.starts_with("hint:")).cloned().collect();
+    let model = a
+        .data_labels
+        .iter()
+        .find_map(|x| x.strip_prefix("model:"))
+        .map(str::to_string);
+    let hints = a
+        .data_labels
+        .iter()
+        .filter(|x| x.starts_with("hint:"))
+        .cloned()
+        .collect();
     (client, server, tool, model, hints)
 }
 
@@ -293,15 +475,29 @@ pub fn authority_verdict(
     env: &dyn PathEnv,
     is_approved: impl FnOnce() -> bool,
 ) -> AuthorityResult {
-    let deny = |reason: String| AuthorityResult { verdict: Verdict::Deny, reason };
+    let deny = |reason: String| AuthorityResult {
+        verdict: Verdict::Deny,
+        reason,
+    };
     let policy = match policy {
         Ok(p) => p,
         Err(e) => return deny(format!("policy error (fail-closed): {e}")),
     };
     let (client, server, tool, model, hints) = parse_action(action);
     let empty = Value::Object(Vec::new());
-    let args = action.payload.as_ref().filter(|v| py_truthy(v)).unwrap_or(&empty);
-    let call = Call { client: &client, server: &server, tool: &tool, model: model.as_deref(), args: Some(args), hints: &hints };
+    let args = action
+        .payload
+        .as_ref()
+        .filter(|v| py_truthy(v))
+        .unwrap_or(&empty);
+    let call = Call {
+        client: &client,
+        server: &server,
+        tool: &tool,
+        model: model.as_deref(),
+        args: Some(args),
+        hints: &hints,
+    };
     let m = evaluate(policy, &call, learned, env);
     if action.action_purpose.as_deref() != Some(m.purpose.as_str()) {
         return deny("policy changed while this call was being decided; retry".into());
@@ -312,15 +508,25 @@ pub fn authority_verdict(
         } else {
             format!("observe: would {}: {}", m.decision.as_str(), m.reason)
         };
-        return AuthorityResult { verdict: Verdict::Allow, reason };
+        return AuthorityResult {
+            verdict: Verdict::Allow,
+            reason,
+        };
     }
     match m.decision {
-        Decision::Allow => AuthorityResult { verdict: Verdict::Allow, reason: m.reason },
+        Decision::Allow => AuthorityResult {
+            verdict: Verdict::Allow,
+            reason: m.reason,
+        },
         Decision::Deny => deny(m.reason),
-        Decision::Ask if is_approved() => {
-            AuthorityResult { verdict: Verdict::Allow, reason: format!("approved by you ({})", m.reason) }
-        }
-        Decision::Ask => AuthorityResult { verdict: Verdict::Defer, reason: m.reason },
+        Decision::Ask if is_approved() => AuthorityResult {
+            verdict: Verdict::Allow,
+            reason: format!("approved by you ({})", m.reason),
+        },
+        Decision::Ask => AuthorityResult {
+            verdict: Verdict::Defer,
+            reason: m.reason,
+        },
     }
 }
 
