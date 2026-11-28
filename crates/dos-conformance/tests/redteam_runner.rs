@@ -384,7 +384,6 @@ fn rt_h11_framing_attacks_fail() {
             r#"{"name":"a","output":{"ok":1}}{"name":"b","output":{"ok":1}}"#,
         ),
         ("BOM", "\u{feff}{\"name\":\"a\",\"output\":{\"ok\":1}}"),
-        ("NUL", "{\"name\":\"a\",\"output\":{\"ok\":1}}\u{0}"),
         ("answer for b at a", r#"{"name":"b","output":{"ok":1}}"#),
         (
             "echo of the request",
@@ -407,6 +406,20 @@ fn rt_h11_framing_attacks_fail() {
         let o = runner_sh(&t, &script, &[]);
         assert_eq!(o.code, Some(1), "{what}: {}", o.show());
     }
+}
+
+/// H11. A NUL byte after an otherwise valid answer must fail the case. The table above
+/// cannot carry it: bash `read` drops NUL bytes, so the adapter would never send one.
+/// Here the adapter emits it with `printf`.
+#[test]
+fn rt_h11_nul_after_answer_fails() {
+    let t = Tmp::new();
+    t.echo_vector("t", "a", "1", "1");
+    t.echo_vector("t", "b", "1", "1");
+    let script = "printf '{\"name\":\"a\",\"output\":{\"ok\":1}}\\000\\n'\nprintf '{\"name\":\"b\",\"output\":{\"ok\":1}}\\n'\nwhile IFS= read -r _; do :; done\n";
+    let o = runner_sh(&t, script, &[]);
+    assert_eq!(o.code, Some(1), "NUL: {}", o.show());
+    assert!(o.stdout.contains("MALFORMED   t/a"), "{}", o.show());
 }
 
 // ---------------------------------------------------------------- H12: manifests

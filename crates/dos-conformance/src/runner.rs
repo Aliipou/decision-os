@@ -241,11 +241,12 @@ pub fn run(cfg: &Config) -> i32 {
         println!("result: PASS");
     } else {
         if !session.stderr.is_empty() {
-            println!(
-                "adapter stderr (last {} bytes):\n{}",
-                session.stderr.len(),
-                session.stderr.trim_end()
-            );
+            // Every line is indented and escaped: adapter text must never look like a
+            // verdict, a summary or a result line of the runner (red team H9).
+            println!("adapter stderr (last {} bytes):", session.stderr.len());
+            for line in session.stderr.trim_end().lines() {
+                println!("  | {}", escape_text(line));
+            }
         }
         println!("result: FAIL");
         for r in &reasons {
@@ -271,7 +272,25 @@ fn show(s: &str) -> String {
         out.push_str("...(truncated)");
     }
     // One case, one line: never let adapter text break the line structure.
-    out.replace(['\n', '\r'], " ")
+    escape_text(&out.replace(['\n', '\r'], " "))
+}
+
+/// Adapter text is data, never terminal control: control characters and the invisible
+/// formatting characters that reorder or hide text are shown as `\u{..}` (red team H9).
+fn escape_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        let hidden = matches!(
+            c,
+            '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}'
+        );
+        if c.is_control() || hidden {
+            out.push_str(&format!("\\u{{{:x}}}", u32::from(c)));
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 struct Session {

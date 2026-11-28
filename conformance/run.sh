@@ -34,11 +34,24 @@ vectors=conformance/vectors
 areas=()
 if [ "$mode" = changed ]; then
   git rev-parse --verify --quiet "$base^{commit}" >/dev/null || { echo "conformance: unknown revision $base" >&2; exit 2; }
-  # Committed and uncommitted changes since base, plus untracked files.
-  changed="$( { git diff --name-only "$base" --; git ls-files --others --exclude-standard; } | sort -u)"
-  if printf '%s\n' "$changed" | grep -qE '^(crates/|conformance/(run\.sh|adapters/)|oracle/|spec/|Cargo\.(toml|lock)$|rust-toolchain\.toml$)'; then
+  # Committed and uncommitted changes since base, plus untracked files. quotepath=off so
+  # a non-ASCII name reaches the patterns below as itself, not as a quoted escape.
+  changed="$( { git -c core.quotepath=off diff --name-only "$base" --; git -c core.quotepath=off ls-files --others --exclude-standard; } | sort -u)"
+  # Only `<area>/<name>.json` with portable names is understood incrementally. Anything
+  # else under the vectors directory (a stray file, an odd name) or a change that alters
+  # how vectors are checked out (.gitattributes) makes the whole tree the subject, so
+  # `--all` reports it instead of this mode skipping it (red team H3).
+  safe='^conformance/vectors/[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*\.json$'
+  odd="$(printf '%s\n' "$changed" | grep -E '^conformance/vectors(/|$)' | grep -vE "$safe" || true)"
+  # A deleted area is a change too: its directory is gone, so it cannot be selected.
+  gone=""
+  while IFS= read -r p; do
+    a="$(printf '%s\n' "$p" | sed -n "s#^$vectors/\([^/]*\)/.*#\1#p")"
+    [ -n "$a" ] && [ ! -d "$vectors/$a" ] && gone="$a"
+  done < <(printf '%s\n' "$changed")
+  if [ -n "$odd" ] || [ -n "$gone" ] || printf '%s\n' "$changed" | grep -qE '^(crates/|conformance/(run\.sh|adapters/)|oracle/|spec/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.gitattributes$)'; then
     mode=all
-    echo "conformance: runner, adapters, crates, oracle or spec changed since $base; running all areas"
+    echo "conformance: runner, adapters, crates, oracle, spec, an irregular vector path or a deleted area changed since $base; running all areas"
   else
     while IFS= read -r a; do
       [ -n "$a" ] && [ -d "$vectors/$a" ] && areas+=("$a")
