@@ -3,10 +3,12 @@
 //! The proxy writes a `pending` record for an `Ask` and waits. `decision-os approve <id>` or
 //! `deny <id>` (or the dashboard, `decision-os ui`) flips the state. An approval is used once:
 //! the proxy removes the record when it returns, so the same call needs a new approval next
-//! time. A record that nobody resolves expires and is removed. The id is derived from the
-//! exact call (server, tool, arguments), so an approval cannot be used for another call.
+//! time. A record that nobody resolves expires and is removed. Every pending Ask has its own id
+//! (`ask-<call tag>-<nonce>`), so one approval releases exactly one call.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use dos_exec::{ApprovalOutcome, Approvals, CallRequest, CancelToken};
@@ -15,6 +17,20 @@ use dos_ui::approvals::{state, write_pending};
 pub struct FileApprovals {
     dir: PathBuf,
     timeout: Duration,
+    /// Ids with a wait in progress in this process: a second wait for the same id is refused
+    /// (`Unavailable`) so two calls never share one record and one approval releases one call.
+    in_flight: Mutex<HashSet<String>>,
+}
+
+struct InFlight<'a>(&'a Mutex<HashSet<String>>, String);
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.1);
+    }
 }
 
 impl FileApprovals {
@@ -22,6 +38,7 @@ impl FileApprovals {
         FileApprovals {
             dir: dir.into(),
             timeout,
+            in_flight: Mutex::new(HashSet::new()),
         }
     }
 }
@@ -34,6 +51,15 @@ impl Approvals for FileApprovals {
         reason: &str,
         cancel: &CancelToken,
     ) -> ApprovalOutcome {
+        let fresh = self
+            .in_flight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(approval_id.to_owned());
+        if !fresh {
+            return ApprovalOutcome::Unavailable;
+        }
+        let _slot = InFlight(&self.in_flight, approval_id.to_owned());
         // A stale record from an earlier run is replaced: only this wait's decision counts.
         // An invalid id or an unwritable directory makes approval unavailable (refused).
         let Ok(path) = write_pending(&self.dir, approval_id, &req.server, &req.tool, reason) else {

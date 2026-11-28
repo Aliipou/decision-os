@@ -49,7 +49,15 @@ pub fn can_record(path: &Path) -> bool {
     parse(path).is_some()
 }
 
-/// The recorded choices as `(key, "allow" | "deny")`.
+/// Like [`load`] but an unreadable, oversize, BOM-prefixed or malformed file is `Err`, so a
+/// caller that enforces choices can fail closed (a corrupt file must not lift an "always deny").
+/// A missing file is `Ok` and empty.
+pub fn load_checked(path: &Path) -> Result<Vec<(String, String)>, String> {
+    parse(path).ok_or_else(|| format!("{} is unreadable, oversize or malformed", path.display()))
+}
+
+/// The recorded choices as `(key, "allow" | "deny")`; no choices if the file is unreadable (use
+/// [`load_checked`] where that must not be fail-open).
 pub fn load(path: &Path) -> Vec<(String, String)> {
     parse(path).unwrap_or_default()
 }

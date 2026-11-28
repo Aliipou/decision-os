@@ -21,6 +21,7 @@ use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
@@ -30,6 +31,15 @@ pub const BLOCK_HINT: &str = "The user can review this in the Decision OS dashbo
 or change ~/.decision-os/policy.toml.";
 
 const GATED: [&str; 2] = ["tools/call", "resources/read"];
+
+/// Longest client line read (16 MiB). A longer line (no newline within the cap) is dropped,
+/// audited, and the client side is closed: the proxy never buffers more than this per line.
+pub const MAX_CLIENT_LINE_BYTES: usize = 16 * 1024 * 1024;
+
+/// Default bound on `Ask` calls waiting for a human at once. They wait on their own threads, so
+/// they never occupy the call workers that decide Allow/Deny and relay allowed calls. An Ask
+/// over the bound is denied at once (audited), not queued.
+pub const DEFAULT_MAX_PENDING_ASKS: usize = 64;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -45,6 +55,18 @@ fn method(m: &Value) -> Option<&str> {
 
 fn is_gated(m: &Value) -> bool {
     method(m).is_some_and(|x| GATED.contains(&x))
+}
+
+/// A JSON-RPC request or notification (string `method`) or response (`result` or `error`, no
+/// `method`). Anything else in a batch (nested array, scalar, other object) is not forwarded.
+fn is_plain_message(m: &Value) -> bool {
+    let Some(o) = m.as_object() else {
+        return false;
+    };
+    match o.get("method") {
+        Some(x) => x.is_string(),
+        None => o.contains_key("result") || o.contains_key("error"),
+    }
 }
 
 fn has_id(m: &Value) -> bool {
@@ -77,6 +99,7 @@ pub struct Proxy {
     audit: Arc<dyn AuditSink>,
     server: String,
     max_parallel_calls: usize,
+    max_pending_asks: usize,
 }
 
 impl Proxy {
@@ -88,6 +111,7 @@ impl Proxy {
             audit: Arc::new(NoAudit),
             server: slug(server),
             max_parallel_calls: 8,
+            max_pending_asks: DEFAULT_MAX_PENDING_ASKS,
         }
     }
 
@@ -103,6 +127,12 @@ impl Proxy {
 
     pub fn with_max_parallel_calls(mut self, n: usize) -> Self {
         self.max_parallel_calls = n.max(1);
+        self
+    }
+
+    /// Bound on `Ask` calls waiting for approval at once (default 64); more are denied.
+    pub fn with_max_pending_asks(mut self, n: usize) -> Self {
+        self.max_pending_asks = n.max(1);
         self
     }
 
@@ -159,6 +189,8 @@ impl Proxy {
             st: Mutex::new(State::default()),
             jobs: Mutex::new(Some(job_tx)),
             workers: (Mutex::new(0), Condvar::new()),
+            asks: AtomicUsize::new(0),
+            max_asks: self.max_pending_asks,
             done: (Mutex::new(false), Condvar::new()),
         });
 
@@ -234,6 +266,8 @@ struct Inner {
     st: Mutex<State>,
     jobs: Mutex<Option<Sender<Value>>>,
     workers: (Mutex<usize>, Condvar),
+    asks: AtomicUsize,
+    max_asks: usize,
     done: (Mutex<bool>, Condvar),
 }
 
@@ -248,7 +282,7 @@ impl Drop for WorkerGuard<'_> {
     }
 }
 
-fn worker(inner: &Inner, rx: &Mutex<Receiver<Value>>) {
+fn worker(inner: &Arc<Inner>, rx: &Mutex<Receiver<Value>>) {
     let _guard = WorkerGuard(inner);
     loop {
         let job = lock(rx).recv();
@@ -264,9 +298,16 @@ fn pump_client<R: Read>(inner: &Inner, r: R) {
     let mut line = Vec::new();
     loop {
         line.clear();
-        match r.read_until(b'\n', &mut line) {
+        match (&mut r)
+            .take(MAX_CLIENT_LINE_BYTES as u64 + 1)
+            .read_until(b'\n', &mut line)
+        {
             Ok(0) | Err(_) => break,
             Ok(_) => {
+                if line.len() > MAX_CLIENT_LINE_BYTES && line.last() != Some(&b'\n') {
+                    inner.oversize_line();
+                    break;
+                }
                 if !line.trim_ascii().is_empty() {
                     inner.on_client(&line);
                 }
@@ -311,6 +352,31 @@ fn pump_upstream<R: Read>(inner: &Inner, r: R) {
         w.cancel();
     }
     inner.set_done();
+}
+
+/// What `govern` decided without blocking.
+enum Step {
+    Done(Option<Result<Value, Refusal>>),
+    Ask(Box<AskCall>),
+}
+
+/// A call waiting for a human.
+struct AskCall {
+    params: Map<String, Value>,
+    is_resource: bool,
+    req: CallRequest,
+    cap: String,
+    reason: String,
+    approval_id: String,
+}
+
+/// Frees one pending-Ask slot when the Ask thread ends.
+struct AskSlot<'a>(&'a Inner);
+
+impl Drop for AskSlot<'_> {
+    fn drop(&mut self) {
+        self.0.asks.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 enum Refusal {
@@ -401,8 +467,13 @@ impl Inner {
             Value::Array(items) => {
                 let mut rest = Vec::new();
                 let mut calls = Vec::new();
+                if items.is_empty() {
+                    self.drop_audited("an empty batch");
+                }
                 for m in items {
-                    if is_gated(&m) && has_id(&m) {
+                    if !is_plain_message(&m) {
+                        self.drop_audited("a batch element that is not a request, notification or response object");
+                    } else if is_gated(&m) && has_id(&m) {
                         calls.push(m);
                     } else if !self.ungated_effect(&m) {
                         self.track(&m);
@@ -435,9 +506,30 @@ impl Inner {
         }
     }
 
+    /// Fail closed on a message that cannot be classified: log it, record a DENY, forward nothing.
+    fn drop_audited(&self, what: &str) {
+        eprintln!("decision-os: dropped {what}");
+        self.audit_drop(what);
+    }
+
+    fn audit_drop(&self, what: &str) {
+        let cap = format!("{}/(client message)", self.server);
+        if let Err(e) = self.audit(&cap, "DENY", &format!("dropped {what}"), false) {
+            eprintln!("decision-os: audit write failed for a dropped message: {e}");
+        }
+    }
+
+    /// A client line over `MAX_CLIENT_LINE_BYTES`: audited; the caller stops reading.
+    fn oversize_line(&self) {
+        self.drop_audited(&format!(
+            "a client line over {MAX_CLIENT_LINE_BYTES} bytes (closing the client side)"
+        ));
+    }
+
     /// A gated method without an id would reach the server unchecked; dropped.
     fn ungated_effect(&self, m: &Value) -> bool {
         if m.is_object() && is_gated(m) && !has_id(m) {
+            self.audit_drop("a gated call sent without an id");
             eprintln!(
                 "decision-os: dropped {} sent without an id",
                 method(m).unwrap_or_default()
@@ -496,11 +588,62 @@ impl Inner {
     }
 
     // ---------------------------------------------------------------- one call
-    fn gate_call(&self, msg: &Value) {
+    fn gate_call(self: &Arc<Self>, msg: &Value) {
         let id = msg.get("id").cloned().unwrap_or(Value::Null);
         let k = key(&id);
         let cancel = lock(&self.st).waiting.get(&k).cloned().unwrap_or_default();
-        let res = self.govern(msg, &id, &k, &cancel);
+        match self.govern(msg, &id, &k) {
+            Step::Done(res) => self.respond(msg, &id, &k, res),
+            Step::Ask(ask) => self.defer_ask(msg, id, k, cancel, *ask),
+        }
+    }
+
+    /// Hands an `Ask` to its own thread (bounded by `max_asks`) so the worker is free at once.
+    fn defer_ask(
+        self: &Arc<Self>,
+        msg: &Value,
+        id: Value,
+        k: String,
+        cancel: CancelToken,
+        ask: AskCall,
+    ) {
+        let slots = self.asks.fetch_add(1, Ordering::SeqCst);
+        if slots >= self.max_asks {
+            self.asks.fetch_sub(1, Ordering::SeqCst);
+            let r = self.refuse(
+                &ask.cap,
+                &format!(
+                    "too many approvals are already pending ({}) ({})",
+                    self.max_asks, ask.reason
+                ),
+            );
+            self.respond(msg, &id, &k, Some(Err(r)));
+            return;
+        }
+        *lock(&self.workers.0) += 1;
+        let (me, m) = (Arc::clone(self), msg.clone());
+        let (id2, k2) = (id.clone(), k.clone());
+        let cap = ask.cap.clone();
+        let spawned = thread::Builder::new()
+            .name("dos-ask".into())
+            .spawn(move || {
+                let _worker = WorkerGuard(&me);
+                let _slot = AskSlot(&me);
+                let res = me.await_approval(&m, &k2, &cancel, ask);
+                me.respond(&m, &id2, &k2, Some(res));
+            });
+        if spawned.is_err() {
+            self.asks.fetch_sub(1, Ordering::SeqCst);
+            *lock(&self.workers.0) -= 1;
+            let r = self.refuse(&cap, "cannot start an approval thread");
+            self.respond(msg, &id, &k, Some(Err(r)));
+        }
+    }
+
+    /// Sends the reply for a decided call (`None`: a reply was already sent).
+    fn respond(&self, msg: &Value, id: &Value, k: &str, res: Option<Result<Value, Refusal>>) {
+        let id = id.clone();
+        let k = k.to_owned();
         lock(&self.st).waiting.remove(&k);
         let Some(res) = res else { return };
         let is_resource = method(msg) == Some("resources/read");
@@ -544,14 +687,9 @@ impl Inner {
         }
     }
 
-    /// `None`: a reply was already sent (bad request).
-    fn govern(
-        &self,
-        msg: &Value,
-        id: &Value,
-        k: &str,
-        cancel: &CancelToken,
-    ) -> Option<Result<Value, Refusal>> {
+    /// Allow and Deny are decided here, never waiting on a human. `Done(None)`: a reply was
+    /// already sent (bad request). An `Ask` is returned for [`Self::await_approval`].
+    fn govern(&self, msg: &Value, id: &Value, k: &str) -> Step {
         let params: Map<String, Value> = msg
             .get("params")
             .and_then(Value::as_object)
@@ -576,16 +714,16 @@ impl Inner {
         };
         let Some(name) = name.filter(|n| !n.is_empty()) else {
             self.send_error(id, -32602, "tools/call needs a tool name");
-            return None;
+            return Step::Done(None);
         };
         let cap = format!("{}/{}", self.server, name);
         let arguments = match arguments {
             Value::Null => Map::new(),
             Value::Object(m) => m,
             _ => {
-                return Some(Err(
+                return Step::Done(Some(Err(
                     self.refuse(&cap, "tool arguments must be a JSON object")
-                ));
+                )));
             }
         };
         let hints = lock(&self.st).hints.get(&name).cloned().unwrap_or_default();
@@ -596,48 +734,78 @@ impl Inner {
             hints,
         };
 
-        let reason = match self.engine.decide(&req, None) {
-            Err(e) => {
-                return Some(Err(
-                    self.internal(&cap, &format!("decision engine error: {e}"))
-                ));
-            }
-            Ok(Verdict::Deny { reason }) => return Some(Err(self.refuse(&cap, &reason))),
-            Ok(Verdict::Allow { reason }) => {
-                return Some(self.release(msg, &params, is_resource, &req, &cap, &reason, k));
-            }
+        match self.engine.decide(&req, None) {
+            Err(e) => Step::Done(Some(Err(
+                self.internal(&cap, &format!("decision engine error: {e}"))
+            ))),
+            Ok(Verdict::Deny { reason }) => Step::Done(Some(Err(self.refuse(&cap, &reason)))),
+            Ok(Verdict::Allow { reason }) => Step::Done(Some(self.release(
+                msg,
+                &params,
+                is_resource,
+                &req,
+                &cap,
+                &reason,
+                k,
+            ))),
             Ok(Verdict::Ask {
                 reason,
                 approval_id,
-            }) => match self.approvals.wait(&req, &approval_id, &reason, cancel) {
-                ApprovalOutcome::Approved => {
-                    return Some(match self.engine.decide(&req, Some(&approval_id)) {
-                        Ok(Verdict::Allow { reason }) => {
-                            self.release(msg, &params, is_resource, &req, &cap, &reason, k)
-                        }
-                        Ok(Verdict::Deny { reason }) => Err(self.refuse(&cap, &reason)),
-                        Ok(Verdict::Ask { reason, .. }) => Err(self.refuse(
-                            &cap,
-                            &format!("the approval did not unlock this call ({reason})"),
-                        )),
-                        Err(e) => Err(self.internal(&cap, &format!("decision engine error: {e}"))),
-                    });
-                }
-                ApprovalOutcome::Unavailable => reason,
-                ApprovalOutcome::Denied => format!("denied by you ({reason})"),
-                ApprovalOutcome::Expired => {
-                    format!("no answer before the approval timeout ({reason})")
-                }
-                ApprovalOutcome::Cancelled => {
-                    if lock(&self.st).upstream_closed {
-                        format!("the MCP server exited ({reason})")
-                    } else {
-                        format!("the client cancelled the request ({reason})")
+            }) => Step::Ask(Box::new(AskCall {
+                params,
+                is_resource,
+                req,
+                cap,
+                reason,
+                approval_id,
+            })),
+        }
+    }
+
+    /// The slow half of an `Ask`: wait for the human, then re-decide with the approval.
+    fn await_approval(
+        &self,
+        msg: &Value,
+        k: &str,
+        cancel: &CancelToken,
+        a: AskCall,
+    ) -> Result<Value, Refusal> {
+        let AskCall {
+            params,
+            is_resource,
+            req,
+            cap,
+            reason,
+            approval_id,
+        } = a;
+        let reason = match self.approvals.wait(&req, &approval_id, &reason, cancel) {
+            ApprovalOutcome::Approved => {
+                return match self.engine.decide(&req, Some(&approval_id)) {
+                    Ok(Verdict::Allow { reason }) => {
+                        self.release(msg, &params, is_resource, &req, &cap, &reason, k)
                     }
+                    Ok(Verdict::Deny { reason }) => Err(self.refuse(&cap, &reason)),
+                    Ok(Verdict::Ask { reason, .. }) => Err(self.refuse(
+                        &cap,
+                        &format!("the approval did not unlock this call ({reason})"),
+                    )),
+                    Err(e) => Err(self.internal(&cap, &format!("decision engine error: {e}"))),
+                };
+            }
+            ApprovalOutcome::Unavailable => reason,
+            ApprovalOutcome::Denied => format!("denied by you ({reason})"),
+            ApprovalOutcome::Expired => {
+                format!("no answer before the approval timeout ({reason})")
+            }
+            ApprovalOutcome::Cancelled => {
+                if lock(&self.st).upstream_closed {
+                    format!("the MCP server exited ({reason})")
+                } else {
+                    format!("the client cancelled the request ({reason})")
                 }
-            },
+            }
         };
-        Some(Err(self.refuse(&cap, &reason)))
+        Err(self.refuse(&cap, &reason))
     }
 
     fn audit(

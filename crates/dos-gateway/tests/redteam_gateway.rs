@@ -71,7 +71,8 @@ fn rt_fail_corrupt_learned_file_must_not_lift_an_always_deny() {
     let path = dir.join("learned.json");
     dos_ui::learned::record(&path, "s", "read_file", "deny").unwrap();
     let engine = PolicyEngine::from_policy_text("", "p", "claude-code").with_learned_file(&path);
-    let denied = |e: &PolicyEngine| matches!(e.decide(&req("read_file"), None), Ok(Verdict::Deny { .. }));
+    let denied =
+        |e: &PolicyEngine| matches!(e.decide(&req("read_file"), None), Ok(Verdict::Deny { .. }));
     assert!(denied(&engine), "baseline: the learned deny applies");
 
     // 1) garbage (a BOM before the JSON is enough), 2) valid JSON padded over the size cap.
@@ -114,7 +115,10 @@ fn rt_fail_one_approval_releases_one_call() {
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
-    assert_eq!(double, 0, "one approval released two calls in {double}/15 rounds");
+    assert_eq!(
+        double, 0,
+        "one approval released two calls in {double}/15 rounds"
+    );
 }
 
 struct Flood {
@@ -129,9 +133,16 @@ impl DecisionEngine for Flood {
                 approval_id: "x".into(),
             });
         }
-        Ok(Verdict::Allow { reason: "ok".into() })
+        Ok(Verdict::Allow {
+            reason: "ok".into(),
+        })
     }
-    fn static_decision(&self, _: &str, _: &str, _: &[String]) -> Result<StaticVerdict, EngineError> {
+    fn static_decision(
+        &self,
+        _: &str,
+        _: &str,
+        _: &[String],
+    ) -> Result<StaticVerdict, EngineError> {
         Ok(StaticVerdict::Allow)
     }
     fn hide_denied_tools(&self) -> bool {
@@ -155,8 +166,13 @@ impl Approvals for Hang {
 fn rt_fail_ask_flood_must_not_starve_allowed_calls() {
     let dir = tmpdir("flood");
     let log = dir.join("up.log");
-    let proxy = Proxy::new(Arc::new(Flood { asks: AtomicUsize::new(0) }), "fs")
-        .with_approvals(Arc::new(Hang));
+    let proxy = Proxy::new(
+        Arc::new(Flood {
+            asks: AtomicUsize::new(0),
+        }),
+        "fs",
+    )
+    .with_approvals(Arc::new(Hang));
     let argv = vec![
         fake_server().to_string_lossy().into_owned(),
         log.to_string_lossy().into_owned(),
@@ -190,7 +206,10 @@ fn rt_fail_ask_flood_must_not_starve_allowed_calls() {
     drop(in_w); // cancels the waits so the proxy ends
     let _ = h.join();
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(got, "an allowed call got no reply while 8 Asks were pending");
+    assert!(
+        got,
+        "an allowed call got no reply while 8 Asks were pending"
+    );
 }
 
 struct Endless {
@@ -211,7 +230,12 @@ impl Read for Endless {
 #[test]
 fn rt_fail_oversize_client_line_is_bounded() {
     let read = Arc::new(AtomicUsize::new(0));
-    let proxy = Proxy::new(Arc::new(Flood { asks: AtomicUsize::new(0) }), "fs");
+    let proxy = Proxy::new(
+        Arc::new(Flood {
+            asks: AtomicUsize::new(0),
+        }),
+        "fs",
+    );
     let argv = vec![fake_server().to_string_lossy().into_owned()];
     let (_out_r, out_w) = std::io::pipe().unwrap();
     let r2 = read.clone();
@@ -248,9 +272,16 @@ fn rt_hold_broken_policy_denies_even_with_learned_allow() {
     let dir = tmpdir("broken");
     let path = dir.join("learned.json");
     dos_ui::learned::record(&path, "s", "read_file", "allow").unwrap();
-    for text in ["= nope", "ask_timeout_seconds = nan", "profile = \"open\"\nprofile = \"x\""] {
+    for text in [
+        "= nope",
+        "ask_timeout_seconds = nan",
+        "profile = \"open\"\nprofile = \"x\"",
+    ] {
         let e = PolicyEngine::from_policy_text(text, "p", "c").with_learned_file(&path);
-        assert!(matches!(e.decide(&req("read_file"), None), Ok(Verdict::Deny { .. })), "{text}");
+        assert!(
+            matches!(e.decide(&req("read_file"), None), Ok(Verdict::Deny { .. })),
+            "{text}"
+        );
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -259,7 +290,12 @@ fn rt_hold_broken_policy_denies_even_with_learned_allow() {
 fn rt_fail_nested_batch_and_duplicate_keys_do_not_reach_upstream() {
     let dir = tmpdir("smuggle");
     let log = dir.join("up.log");
-    let proxy = Proxy::new(Arc::new(Flood { asks: AtomicUsize::new(0) }), "fs");
+    let proxy = Proxy::new(
+        Arc::new(Flood {
+            asks: AtomicUsize::new(0),
+        }),
+        "fs",
+    );
     let argv = vec![
         fake_server().to_string_lossy().into_owned(),
         log.to_string_lossy().into_owned(),
@@ -272,7 +308,11 @@ fn rt_fail_nested_batch_and_duplicate_keys_do_not_reach_upstream() {
     // nested batch, duplicate method key, id-less call
     writeln!(in_w, "[[{call}]]").unwrap();
     writeln!(in_w, r#"{{"jsonrpc":"2.0","id":2,"method":"ping","method":"tools/call","params":{{"name":"delete_everything"}}}}"#).unwrap();
-    writeln!(in_w, r#"{{"jsonrpc":"2.0","method":"tools/call","params":{{"name":"delete_everything"}}}}"#).unwrap();
+    writeln!(
+        in_w,
+        r#"{{"jsonrpc":"2.0","method":"tools/call","params":{{"name":"delete_everything"}}}}"#
+    )
+    .unwrap();
     std::thread::sleep(Duration::from_millis(800));
     drop(in_w);
     let _ = h.join();

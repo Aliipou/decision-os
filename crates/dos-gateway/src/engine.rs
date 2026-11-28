@@ -66,11 +66,19 @@ impl PolicyEngine {
         self
     }
 
-    fn learned(&self) -> Vec<(String, String)> {
-        self.learned_file
-            .as_deref()
-            .map(dos_ui::learned::load)
-            .unwrap_or_default()
+    /// The learned choices. `Err` (corrupt, BOM-prefixed, oversize or unreadable file) puts the
+    /// engine in a degraded, fail-closed mode: nothing the policy would Allow runs (a damaged
+    /// file must never lift an "always deny"); a call the policy would Ask about still asks a
+    /// human, a Deny stays a Deny, observe mode does not apply. A missing file is no choices.
+    fn learned(&self) -> Result<Vec<(String, String)>, String> {
+        match self.learned_file.as_deref() {
+            None => Ok(Vec::new()),
+            Some(p) => dos_ui::learned::load_checked(p).inspect_err(|e| {
+                eprintln!(
+                    "decision-os: learned choices unusable, no call is allowed without a human (fail-closed): {e}"
+                );
+            }),
+        }
     }
 
     fn observing(&self) -> bool {
@@ -94,8 +102,8 @@ pub fn to_py(v: &Value) -> PyValue {
     }
 }
 
-/// A stable id for "this exact call", so an approval cannot be reused for another call.
-fn approval_id(req: &CallRequest) -> String {
+/// Hex of the first 8 bytes of a digest of "this exact call".
+fn call_tag(req: &CallRequest) -> String {
     let mut h = Sha256::new();
     for part in [req.server.as_str(), req.tool.as_str()] {
         h.update(part.as_bytes());
@@ -103,8 +111,38 @@ fn approval_id(req: &CallRequest) -> String {
     }
     h.update(Value::Object(req.arguments.clone()).to_string().as_bytes());
     let d = h.finalize();
-    let hex: String = d.iter().take(8).map(|b| format!("{b:02x}")).collect();
-    format!("ask-{hex}")
+    d.iter().take(8).map(|b| format!("{b:02x}")).collect()
+}
+
+/// A fresh id for one pending `Ask`: `ask-<call tag>-<nonce>`. The tag binds it to the exact
+/// call; the nonce (process id, counter, clock, hashed) makes every pending Ask its own
+/// record, so one human approval releases exactly one call (RT-GW-02).
+fn new_approval_id(req: &CallRequest) -> String {
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let mut h = Sha256::new();
+    h.update(std::process::id().to_le_bytes());
+    h.update(n.to_le_bytes());
+    h.update(nanos.to_le_bytes());
+    h.update(call_tag(req).as_bytes());
+    let nonce: String = h
+        .finalize()
+        .iter()
+        .take(8)
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("ask-{}-{nonce}", call_tag(req))
+}
+
+/// Whether `id` is an approval id issued for this exact call.
+fn approval_matches(req: &CallRequest, id: &str) -> bool {
+    let Some(rest) = id.strip_prefix(&format!("ask-{}-", call_tag(req))) else {
+        return false;
+    };
+    rest.len() == 16 && rest.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 impl DecisionEngine for PolicyEngine {
@@ -114,6 +152,10 @@ impl DecisionEngine for PolicyEngine {
                 reason: reason.clone(),
             });
         }
+        let (learned, degraded) = match self.learned() {
+            Ok(l) => (l, None),
+            Err(e) => (Vec::new(), Some(e)),
+        };
         let args = to_py(&Value::Object(req.arguments.clone()));
         let call = Call {
             client: &self.client,
@@ -123,8 +165,14 @@ impl DecisionEngine for PolicyEngine {
             args: Some(&args),
             hints: &req.hints,
         };
-        let m = evaluate(&self.policy, &call, &self.learned(), &self.env);
-        if self.observing() && m.decision != Decision::Allow {
+        let m = evaluate(&self.policy, &call, &learned, &self.env);
+        if let Some(e) = &degraded {
+            if m.decision == Decision::Allow {
+                return Ok(Verdict::Deny {
+                    reason: format!("learned choices unusable (fail-closed): {e}"),
+                });
+            }
+        } else if self.observing() && m.decision != Decision::Allow {
             return Ok(Verdict::Allow {
                 reason: format!(
                     "observe mode, would have {}: {}",
@@ -137,16 +185,15 @@ impl DecisionEngine for PolicyEngine {
             Decision::Allow => Verdict::Allow { reason: m.reason },
             Decision::Deny => Verdict::Deny { reason: m.reason },
             Decision::Ask => {
-                let id = approval_id(req);
                 // An approval only counts for the exact call it was issued for.
-                if approval == Some(id.as_str()) {
+                if approval.is_some_and(|a| approval_matches(req, a)) {
                     Verdict::Allow {
                         reason: format!("approved by you ({})", m.reason),
                     }
                 } else {
                     Verdict::Ask {
                         reason: m.reason,
-                        approval_id: id,
+                        approval_id: new_approval_id(req),
                     }
                 }
             }
@@ -162,6 +209,10 @@ impl DecisionEngine for PolicyEngine {
         if self.broken.is_some() {
             return Ok(StaticVerdict::Deny);
         }
+        let (learned, degraded) = match self.learned() {
+            Ok(l) => (l, false),
+            Err(_) => (Vec::new(), true),
+        };
         let call = Call {
             client: &self.client,
             server,
@@ -170,11 +221,12 @@ impl DecisionEngine for PolicyEngine {
             args: None,
             hints,
         };
-        let m = evaluate(&self.policy, &call, &self.learned(), &self.env);
-        if self.observing() {
+        let m = evaluate(&self.policy, &call, &learned, &self.env);
+        if self.observing() && !degraded {
             return Ok(StaticVerdict::Allow);
         }
         Ok(match m.decision {
+            Decision::Allow if degraded => StaticVerdict::Deny,
             Decision::Allow => StaticVerdict::Allow,
             Decision::Ask => StaticVerdict::Ask,
             Decision::Deny => StaticVerdict::Deny,
