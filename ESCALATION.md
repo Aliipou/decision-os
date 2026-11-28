@@ -215,3 +215,19 @@ Not done in this round: conformance vectors and adapter for the `executor` area,
 fuzz targets for dos-pep, and a red-team and verifier round. The sqlite and file spent
 stores are not exercised by dos-pep's own tests (an in-memory fake is used); the
 store crates have their own tests.
+
+## E14 (red team of dos-pep, RT-PEP-01, S2): a signed LIMIT is lost when met with a live CONTAIN
+
+Found on `review/rt-pep` (730b08f, findings/pep-redteam.md). A decision signed with a LIMIT
+verdict (the call may run only in redacted/limited form) met with a live CONTAIN from an
+evaluator becomes CONTAIN, and the raw, unlimited payload then runs. `spec/verdict.md`
+documents this as a non-claim (the lattice meet keeps only the strictest verdict, not each
+input's obligation), so this is a design question, not a coding error.
+
+Options: (1) the PEP enforces the obligation of every input verdict, not just the final one
+(recommended: a LIMIT that was granted and signed must never be silently dropped); (2) keep
+the non-claim and make CONTAIN's own handler apply the stricter of all limits; (3) leave as is
+and document it in the threat model. Its repro test
+`rt_fail_signed_limit_obligation_survives_live_contain` stays failing on the review branch
+until you choose. Fixes for the other six findings (RT-GW-01..05, RT-PEP-03) are on
+`fix/pep-gateway`.
