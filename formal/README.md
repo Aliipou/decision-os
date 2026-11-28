@@ -68,3 +68,30 @@ case) shows up as an unsatisfied cover.
   equality in the PDP, audit entry contents, crash consistency between audit and spend, the
   other rows of the PEP refusal table.
 - Anything about the Kani harnesses beyond their stated bounds.
+
+## Route from the models to the Rust code (decided 2026-11-29)
+
+Prior art, from the owner's lab repos (`sg-rust-verif-lab`, `sg-iris-lab`; all about the OLD
+`dag.rs`, not these crates): Rocq/Iris HeapLang models (machine-checked, model only); a Verus
+proof of the walk (9 verified, 4 of 4 mutants fail, on a hand copy); Kani on a model (bounded,
+4 nodes); a differential test of the real function against the model (about 180k cases);
+Aeneas extraction whose Lean output elaborates in CI but has no theorem; RefinedRust whose
+toolchain builds but produced no proof; Flux, Creusot and Prusti specs never run (Flux is
+weak on 64-bit bit-set reasoning, which is the core of attenuation).
+
+What we do, in order, smallest first. Each step must not weaken a theorem statement.
+
+1. **Keep Kani on the pure helpers** (`covers`, `scope_within`, `expiry_narrows`,
+   `epoch_narrows`, rights subset). Already in CI, with non-vacuity covers.
+2. **Differential test, Lean model against the real crate** (RUST_REWRITE Phase 6): the
+   lab's `model_conformance` approach, which found real bugs. Cheapest link between a model
+   and code.
+3. **Aeneas on the same pure helpers**, then prove they refine `Authority.lean`
+   (`Narrower`, `covers`). Lean is already in CI and the Aeneas Lean output already elaborates
+   there. This is the first real proof about the Rust source.
+4. **Verus** only if step 3 stalls on bit-set lemmas (it handled u64 well in the lab).
+
+Not doing now: extending the Iris/Rocq models (old design, about one hour cold build, no
+Rust-level proof), RefinedRust and Flux (no working proof, or weak for this property). The
+imported `formal/iris` stays as prior art. New facets (E16: `not_before`, depth counter) get
+their Lean lemma and Kani harness first, then enter steps 2 and 3.
