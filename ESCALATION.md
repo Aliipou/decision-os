@@ -231,3 +231,36 @@ and document it in the threat model. Its repro test
 `rt_fail_signed_limit_obligation_survives_live_contain` stays failing on the review branch
 until you choose. Fixes for the other six findings (RT-GW-01..05, RT-PEP-03) are on
 `fix/pep-gateway`.
+
+## E15 (task/owner-domain): OWNER-DOMAIN is implemented but not merged; when does `verify_chain` become owned-only?
+
+`task/owner-domain` (a56b067, local) adds `verify_chain_owned`: a trust anchor carries a
+human or machine owner kind and a resource domain, and a chain is valid only if the anchor
+is human and its domain covers every root resource. It maps SPEC-v2 I6 (no ownerless
+machine) and I7 (no machine dominion over a human). `verify_chain` is unchanged, so a caller
+who does not switch keeps the unscoped behaviour.
+
+Open: (1) when `verify_chain` becomes owned-only (recommended: now, while there are no
+external users); (2) the Lean theorem `owned_chain_within_domain` is not written (no Lean on
+the development machine, CI is the first check); (3) no red-team or verifier round yet.
+
+## E16 (APS interop): adopt two facets from APS section 4.2, `not_before` and a depth counter
+
+Source: the APS draft-04 ordering sent by its author (seven facets). Of the seven, five
+already have a home here or belong in policy. Two differ from the core and are cheap:
+
+1. **Time as an interval.** Add `not_before_ms`. Child interval inside parent interval
+   (`c.not_before >= p.not_before`, `c.expires <= p.expires`); every link must satisfy
+   `not_before <= now < expires`. Today only expiry exists (U-EXPIRY).
+2. **Depth as a counter.** Add `remaining` (0..255). Each delegation step needs
+   `parent.remaining >= 1` and `child.remaining <= parent.remaining - 1`; keep
+   `MAX_CHAIN_LEN` as a hard backstop. Today depth is only the fixed cap of 16 (U-CHAIN).
+
+Not adopted: spend, reputation and reversibility are runtime or policy state, not part of
+the trusted core; scope and rights are already proved; values (reverse inclusion) is the
+same shape as a veto and needs nothing new.
+
+Cost: a signed-capability format change (`v` bump, two members), new vectors, two Lean
+lemmas next to `expiry_narrows`/`epoch_narrows`, two Kani harnesses, a red-team round.
+This changes U-EXPIRY and U-CHAIN, so it needs the owner's approval before any code
+(CLAUDE.md). Recommendation: approve both, implement as one task after E14 and E9.
