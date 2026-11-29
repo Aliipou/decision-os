@@ -45,6 +45,12 @@ proptest! {
             Verdict::Contain => signed == Verdict::Contain,
             _ => true,
         };
+        // E14: a LIMIT from any input owes a minimized payload, which only a signed LIMIT
+        // decision carries here, even when a stricter permitting verdict won the meet.
+        let limit_owed = signed == Verdict::Limit
+            || auth == Verdict::Limit
+            || evs.contains(&Verdict::Limit);
+        let dischargeable = dischargeable && (!limit_owed || signed == Verdict::Limit);
         prop_assert_eq!(r.is_ok(), all_permit && dischargeable);
         prop_assert_eq!(env.effect_count(), usize::from(all_permit && dischargeable));
         if !auth.is_permitting() {

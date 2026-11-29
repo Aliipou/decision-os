@@ -184,7 +184,12 @@ pub(crate) fn run<K: KeyStore, R: RevocationSource>(
             return Err(Code::ContainNotAllowed);
         }
     }
-    if effective == Verdict::Limit && transformed.is_none() {
+    // A LIMIT from any input obliges a minimized payload even when a stricter permitting
+    // verdict won the meet (E14): the meet keeps one verdict, not every obligation.
+    let limit_owed = signed_verdict == Verdict::Limit
+        || req.authority == Verdict::Limit
+        || req.evaluators.contains(&Verdict::Limit);
+    if (effective == Verdict::Limit || limit_owed) && transformed.is_none() {
         return Err(Code::LimitWithoutPayload);
     }
     let payload = match (transformed, view.payload) {

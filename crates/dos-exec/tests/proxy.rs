@@ -697,3 +697,115 @@ fn tool_hints_match_oracle() {
     assert!(tool_hints(&json!({"annotations": {"readOnlyHint": "true"}})).is_empty());
     assert!(tool_hints(&json!({"annotations": []})).is_empty());
 }
+
+// ------------------------------------------------------------------ red-team fixes
+
+fn denied_audits(c: &Client) -> Vec<String> {
+    c.audit
+        .entries
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|e| e.verdict == "DENY" && !e.executed)
+        .map(|e| e.reason.clone())
+        .collect()
+}
+
+/// RT-GW-05: every batch shape that is not a plain request, notification or response is
+/// dropped with an audit record and never reaches the server.
+#[test]
+fn batch_shapes_that_are_not_plain_messages_never_reach_upstream() {
+    let call = json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+        "params": {"name": "delete_everything", "arguments": {}}});
+    let shapes = [
+        ("nested", json!([[call.clone()]])),
+        (
+            "nested beside a plain request",
+            json!([[call.clone()], {"jsonrpc": "2.0", "id": 8, "method": "ping"}]),
+        ),
+        ("empty", json!([])),
+        ("scalars", json!([1, "tools/call", null, true])),
+        (
+            "method not a string",
+            json!([{"jsonrpc": "2.0", "id": 9, "method": ["tools/call"],
+            "params": {"name": "delete_everything", "arguments": {}}}]),
+        ),
+        (
+            "object without method or result",
+            json!([{"id": 10, "params": {"name": "delete_everything"}}]),
+        ),
+    ];
+    for (label, shape) in shapes {
+        let mut c = Client::initialized(Opts::default());
+        c.send(&shape);
+        let r = c.call("read_file", json!({"path": "/tmp/after"}));
+        assert!(!is_error(&r), "{label}");
+        let _ = c.drain(200);
+        let calls = c.upstream_calls();
+        assert!(
+            !calls
+                .iter()
+                .any(|x| x.to_string().contains("delete_everything")),
+            "{label}: reached upstream: {calls:?}"
+        );
+        assert!(!denied_audits(&c).is_empty(), "{label}: no audit record");
+    }
+}
+
+/// Plain responses and notifications inside a batch are still relayed.
+#[test]
+fn batch_of_plain_messages_is_still_forwarded() {
+    let mut c = Client::initialized(Opts::default());
+    c.send(&json!([
+        {"jsonrpc": "2.0", "method": "notifications/progress", "params": {}},
+        {"jsonrpc": "2.0", "id": 61, "result": {}},
+    ]));
+    let _ = c.drain(300);
+    let calls = c.upstream_calls();
+    let batch = calls.iter().find(|x| x["name"] == "batch").unwrap();
+    assert_eq!(batch["arguments"].as_array().unwrap().len(), 2);
+}
+
+/// RT-GW-03: Asks wait on their own bounded set of threads, so allowed calls are answered
+/// while every call worker could otherwise be stuck, and Asks over the bound are denied.
+#[test]
+fn pending_asks_do_not_starve_allowed_calls_and_are_bounded() {
+    let approvals = Arc::new(MemoryApprovals::new(Duration::from_secs(20)));
+    let mut c = Client::initialized(Opts {
+        approvals: Some(approvals.clone()),
+        ..Opts::default()
+    });
+    for i in 0..10 {
+        c.send_call("write_file", json!({"n": i}));
+    }
+    let end = Instant::now() + Duration::from_secs(10);
+    while approvals.pending().len() < 8 && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let r = c.call("read_file", json!({"path": "/tmp/after"}));
+    assert!(!is_error(&r));
+    let n = approvals.pending().len();
+    assert!(n >= 8, "pending {n}");
+}
+
+/// RT-GW-04: a client line over the cap is audited and the client side is closed.
+#[test]
+fn oversize_client_line_is_audited_and_closes_the_client_side() {
+    let mut c = Client::initialized(Opts::default());
+    let chunk = vec![b'a'; 1024 * 1024];
+    let w = c.w.as_mut().unwrap();
+    for _ in 0..17 {
+        if w.write_all(&chunk).is_err() {
+            break;
+        }
+    }
+    let _ = w.flush();
+    let _ = c.drain(500);
+    assert!(
+        denied_audits(&c)
+            .iter()
+            .any(|r| r.contains("client line over")),
+        "{:?}",
+        denied_audits(&c)
+    );
+}

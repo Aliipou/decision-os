@@ -99,6 +99,7 @@ pub(crate) fn outcome<A: AuditSink>(
     write(sink, f)
 }
 
+/// Linear in the number of entries (hash set of completed intents).
 /// Intents (by `entry_hash`) that have no outcome entry: effects whose result is
 /// unknown after a crash. Pure; the caller parses the stored entries.
 pub fn unknown_outcomes(entries: &[Value]) -> Vec<String> {
@@ -109,7 +110,7 @@ pub fn unknown_outcomes(entries: &[Value]) -> Vec<String> {
             .and_then(as_str)
             .map(str::to_owned)
     };
-    let done: Vec<String> = entries
+    let done: std::collections::HashSet<String> = entries
         .iter()
         .filter(|e| field(e, "kind").as_deref() == Some("outcome"))
         .filter_map(|e| field(e, "intent_hash"))
