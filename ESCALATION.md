@@ -264,3 +264,22 @@ Cost: a signed-capability format change (`v` bump, two members), new vectors, tw
 lemmas next to `expiry_narrows`/`epoch_narrows`, two Kani harnesses, a red-team round.
 This changes U-EXPIRY and U-CHAIN, so it needs the owner's approval before any code
 (CLAUDE.md). Recommendation: approve both, implement as one task after E14 and E9.
+
+## Update 2026-11-29 (closing round)
+
+- **E14: fixed, option 1** (9b92e58, merged). The PEP refuses with `limit_without_payload` when
+  any input (signed verdict, authority or an evaluator) is LIMIT and no minimized payload is
+  signed. `rt_fail_signed_limit_obligation_survives_live_contain` passes. The property
+  test `effect_runs_only_if_every_input_permits` got the same condition in its model (it
+  refuses more, no assertion removed). Open: the Lean composition model does not state the
+  per-input obligation.
+- **E15: partly closed.** `task/owner-domain` is merged. `owned_chain_within_domain`,
+  `machine_anchor_refused`, `empty_domain_refused` and `unknown_anchor_refused` are in
+  `formal/authority/Authority.lean` (Lean 4.36.0, no `sorry`, axioms propext and Quot.sound
+  only; dropping any of the three guards makes the file fail). Still open: the owner's choice
+  to make `verify_chain` owned-only, and a red-team and verifier round.
+- **E9: not changed.** A time-boxed ignore needs the owner (it weakens a security gate). Prepared, untracked
+  and unwired: `conformance/oracle-locks/sluicegate-deny.toml` (the oracle's policy plus the
+  ignore, expiry 2026-12-29) and `scripts/check-oracle-lock-expiry.sh`. To adopt it, point the
+  `supply-chain` job in `oracle-sluicegate-ci.yml` at that file and add `--ignore RUSTSEC-2026-0573`
+  to its `cargo audit` step.

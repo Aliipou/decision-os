@@ -1,6 +1,6 @@
 # Decision OS: project guide
 
-Measured on 2026-11-29 at commit `f7b0dc4` on branch `rust/integrate` (PR #2, draft).
+Measured on 2026-11-29 on branch `rust/integrate` after merging the gateway and pep fixes, owner-domain and the standards task (PR #2, draft).
 Every number below was measured, not estimated. "Measured" means a command in the last
 section was run. Where something was not measured, the text says so.
 
@@ -62,25 +62,25 @@ cross-checks run in CI only.
 
 Code lines are non-blank, non-comment lines outside `#[cfg(test)]` and Kani blocks. Test
 lines are everything under `tests/`. Tests are the results of one full workspace run
-(7 min 29 s).
+(9 min 27 s).
 
 | Crate | Role | Code | Test lines | Tests passed | Failed | Ignored |
 |---|---|---:|---:|---:|---:|---:|
 | `dos-core` | canonical form (JCS), fingerprint, verdict lattice, Ed25519 | 994 | 2,517 | 125 | 0 | 4 |
-| `dos-pep` | policy enforcement point: verify, bind, expire, spend once, audit, run | 517 | 1,190 | 37 | 0 | 0 |
-| `dos-authority` | signed capabilities, attenuation, delegation, builtin PDP | 956 | 2,362 | 119 | 0 | 0 |
+| `dos-pep` | policy enforcement point: verify, bind, expire, spend once, audit, run | 520 | 1,428 | 49 | 0 | 0 |
+| `dos-authority` | signed capabilities, attenuation, delegation, builtin PDP | 1,030 | 2,645 | 137 | 0 | 0 |
 | `dos-audit` | hash-chained, signed audit log, verifier, anchors | 839 | 2,822 | 74 | 0 | 4 |
 | `dos-store` | one-time spend of token ids (memory, file, sqlite) | 624 | 1,232 | 32 | 0 | 0 |
 | `dos-decision` | gateway policy: TOML rules, profiles, learned choices | 2,116 | 494 | 32 | 0 | 0 |
-| `dos-exec` | stdio MCP proxy that gates every `tools/call` | 1,300 | 804 | 30 | 0 | 0 |
-| `dos-gateway` | wiring: policy engine, approvals, signed audit | 286 | 397 | 10 | 0 | 0 |
+| `dos-exec` | stdio MCP proxy that gates every `tools/call` | 1,437 | 1,014 | 35 | 0 | 0 |
+| `dos-gateway` | wiring: policy engine, approvals, signed audit | 350 | 848 | 21 | 0 | 0 |
 | `dos-llm` | model gateway: OpenAI chat, Responses, Anthropic Messages | 1,908 | 292 | 9 | 0 | 0 |
 | `dos-install` | MCP client config wrap, unwrap, byte-exact restore | 2,573 | 914 | 30 | 0 | 0 |
-| `dos-ui` | loopback dashboard, approvals, shared home formats | 880 | 881 | 25 | 0 | 0 |
+| `dos-ui` | loopback dashboard, approvals, shared home formats | 883 | 881 | 25 | 0 | 0 |
 | `dos-cli` | the `decision-os` binary | 396 | 959 | 16 | 0 | 0 |
 | `dos-conformance` | runs vectors against any adapter and diffs | 2,076 | 1,861 | 36 | 5 | 0 |
 | `dos-core-adapter` | Rust adapter for the conformance runner | 902 | 0 | 8 | 0 | 0 |
-| **Total** | | **15,367** | **16,723** | **583** | **5** | **8** |
+| **Total** | | **16,648** | **17,907** | **629** | **5** | **8** |
 
 The 5 failures are Windows-only environment failures in `dos-conformance`
 (`orphan_holding_stderr_does_not_hang`, `rt_h3`, `rt_h10`, `rt_h11` twice, `rt_h14`). They need
@@ -88,8 +88,8 @@ a working `python` or `yes` on the host, which this machine does not have. They 
 skipped. They run in Linux CI.
 
 ### Reading the table
-- **Trusted core** is `dos-core` plus `dos-pep`: 994 + 517 = **1,511** code lines. The
-  budget in `RUST_REWRITE.md` is 1,500. It is **11 lines over**, and no CI job enforces the
+- **Trusted core** is `dos-core` plus `dos-pep`: 994 + 520 = **1,514** code lines. The
+  budget in `RUST_REWRITE.md` is 1,500. It is **14 lines over**, and no CI job enforces the
   budget yet (KNOWN_GAPS SG-15). Moving the fingerprint into `dos-core` (commit 884fc3f)
   added 26 lines net. Open item: trim it or measure it by a script in CI.
 - **Largest crates** are `dos-install` (2,573) and `dos-decision` (2,116). Both reproduce
@@ -127,11 +127,11 @@ The benchmark program is a throwaway outside the repo. It is not committed.
 
 | Gate | Target | Measured | State |
 |---|---|---|---|
-| Trusted core code lines | 1,500 | 1,511 | over by 11 |
-| Tests passing, Windows run | all | 583 of 588 | 5 environment failures |
+| Trusted core code lines | 1,500 | 1,514 | over by 14 |
+| Tests passing, Windows run | all | 629 of 634 | 5 environment failures (pass in Linux CI) |
 | Conformance vector files | n/a | 795 files, 941 named cases | see section 5 |
 | Kani harnesses | all prove | 20 (11 `dos-core`, 9 `dos-authority`) | all verify in CI |
-| Lean theorems | 0 `sorry`, standard axioms | 64 in 4 files | green in CI |
+| Lean theorems | 0 `sorry`, standard axioms | 68 in 4 files | checked locally with Lean 4.36.0, CI pending |
 | Fuzz targets | build in CI | 5 written in `fuzz/` | build and CI run not verified (the audit target was never built, status/audit.md) |
 | Locked dependencies | no open advisory | 104 packages | 1 open: RUSTSEC-2026-0573 in the frozen oracle (E9) |
 | Workflows | n/a | 11 | all green on `ecb093b` except supply chain |
@@ -177,19 +177,21 @@ What is proved is a model of the design. What links the model to the Rust code i
 vectors and Kani on the pure functions. There is no refinement proof yet. The route to one
 is in `formal/README.md`: differential tests, then Aeneas to Lean, then Verus if needed.
 
-Known mismatch between theory and code: a signed LIMIT is lost when it meets a live
-CONTAIN (E14). The Lean lattice proves only the final verdict, not each input's
-obligation, so it cannot see this.
+Known limit of the lattice proofs: they cover the final verdict, not each input's obligation.
+That gap let a signed LIMIT be lost against a live CONTAIN (E14). It is fixed in the PEP
+(a LIMIT from any input owes a minimized payload) and pinned by `rt_fail_signed_limit_obligation_survives_live_contain`,
+but the Lean model of composition still does not state it.
 
 ## 7. State and open work
 
 - **PR #2** (`rust/integrate`) is a draft. Every check is green except the supply chain job.
-- **Open escalations** (16 entries, E1 to E16): E1 to E7, E9, E10, E13, E14, E15, E16 need
-  an owner decision. The two that block the merge are E9 (advisory in the frozen oracle)
-  and E14 (LIMIT obligation).
-- **Not merged:** `fix/pep-gateway` (gateway and pep fixes), `task/owner-domain` (human
-  owner of a trust anchor), `task/strict` (standards enforcement), `review/rt-pep`. All are
-  local or on their own branches.
+- **Open escalations** (16 entries, E1 to E16): E1 to E7, E9, E10, E13, E15 (when `verify_chain`
+  becomes owned-only) and E16 need an owner decision. E14 is fixed (option 1, 9b92e58). The one
+  that blocks the merge is E9: the supply-chain job in the frozen oracle's CI fails on
+  RUSTSEC-2026-0573. A time-boxed ignore under `conformance/oracle-locks/` is prepared but not
+  wired in, because it weakens a security gate and the owner decides that.
+- **Merged into `rust/integrate` (local, not pushed):** `fix/pep-gateway`, `task/owner-domain`
+  (with its Lean theorem), `task/strict`. `review/rt-pep` is inside `fix/pep-gateway`.
 - **Not done:** the `executor` and `mcp` vectors; `dos-py` (Phase 4); the signed release
   binaries (Phase 5); an end-to-end latency benchmark; fuzz targets in CI; any verifier
   round; the `dos-pep` Kani and fuzz targets.
