@@ -48,6 +48,15 @@ pub enum AuthorityError {
     Expired,
     StaleEpoch,
     Revoked,
+    // ---- owner domain ----
+    /// The anchor is a machine: a machine is never a root.
+    MachineRoot,
+    /// The anchor has no domain (fail closed).
+    EmptyDomain,
+    /// A domain item is not a valid resource pattern, or there are too many.
+    BadDomain,
+    /// A root resource is not covered by the anchor domain.
+    RootOutsideDomain,
     // ---- minting ----
     EmptyAfterAttenuation,
     WouldMintExpired,
@@ -89,6 +98,10 @@ impl AuthorityError {
             AuthorityError::Expired => "expired",
             AuthorityError::StaleEpoch => "stale_epoch",
             AuthorityError::Revoked => "revoked",
+            AuthorityError::MachineRoot => "machine_root",
+            AuthorityError::EmptyDomain => "empty_domain",
+            AuthorityError::BadDomain => "bad_domain",
+            AuthorityError::RootOutsideDomain => "root_outside_domain",
             AuthorityError::EmptyAfterAttenuation => "empty_after_attenuation",
             AuthorityError::WouldMintExpired => "would_mint_expired",
             AuthorityError::BadRequest => "bad_request",
