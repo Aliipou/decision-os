@@ -1,0 +1,78 @@
+name: formal
+
+# Machine-checked models and proofs, so they cannot rot unnoticed:
+#   lean  - every formal/**/*.lean file elaborates with the pinned Lean, contains no
+#           `sorry`/`admit`, and every theorem depends only on the standard axioms
+#           propext, Quot.sound and Classical.choice (printed and checked below).
+#   kani  - the Kani harnesses in the Rust crates (bounded model checking of the real code).
+# These are models of the design and bounded checks of the code, not a proof of the whole
+# program; see formal/audit/README.md for what is and is not covered.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  LEAN_VERSION: "4.36.0"
+  KANI_VERSION: "0.68.0"
+
+jobs:
+  lean:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Lean
+        run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+            | sh -s -- -y --default-toolchain "leanprover/lean4:v${LEAN_VERSION}"
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Lean version is the pinned one
+        run: lean --version | tee /dev/stderr | grep -q "version ${LEAN_VERSION}"
+      - name: No sorry or admit
+        run: |
+          if grep -rnE '\b(sorry|admit)\b' --include='*.lean' formal; then
+            echo "formal/ contains sorry or admit" >&2
+            exit 1
+          fi
+      - name: Every file checks and every theorem uses only standard axioms
+        run: |
+          set -euo pipefail
+          fail=0
+          for f in $(find formal -name '*.lean' | sort); do
+            echo "== $f"
+            lean "$f"
+            ns=$(grep -m1 -E '^namespace ' "$f" | awk '{print $2}')
+            names=$(grep -E '^\s*(theorem|lemma) ' "$f" | sed -E 's/^\s*(theorem|lemma) +([A-Za-z0-9_.]+).*/\2/')
+            tmp="$RUNNER_TEMP/$(basename "$f" .lean).ax.lean"
+            { cat "$f"; for n in $names; do echo "#print axioms ${ns:+$ns.}$n"; done; } > "$tmp"
+            out=$(lean "$tmp" 2>&1 || true)
+            echo "$out" | grep -E "depends on axioms|does not depend" || true
+            if echo "$out" | grep -E "depends on axioms" | grep -vE "^[^[]*\[(propext|Quot\.sound|Classical\.choice)(, (propext|Quot\.sound|Classical\.choice))*\]$"; then
+              echo "non-standard axiom in $f" >&2
+              fail=1
+            fi
+            if echo "$out" | grep -q "sorryAx"; then
+              echo "sorryAx in $f" >&2
+              fail=1
+            fi
+          done
+          exit $fail
+
+  kani:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Kani
+        run: |
+          cargo install --locked kani-verifier --version "${KANI_VERSION}"
+          cargo kani setup
+      - name: Kani harnesses in dos-core
+        run: cargo kani -p dos-core --output-format terse
+      - name: Kani harnesses in dos-authority
+        run: cargo kani -p dos-authority --output-format terse

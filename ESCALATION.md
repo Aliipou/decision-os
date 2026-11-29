@@ -1,5 +1,9 @@
 # Escalation: decisions only Ali can make
 
+Status 2026-11-27: Ali accepted E1 and E7 for Phase 0 and authorized the merge of PR #1
+(merge commit 353008e) and the `oracle-v0` tag. Both stay open as risks until a
+non-admin agent account exists.
+
 Raised under CLAUDE.md "Stop and ask Ali". Nothing here is worked around; each item
 waits for a decision.
 
@@ -85,3 +89,197 @@ Options (any of them closes it; 1 is the root cause, shared with E1):
 3. `check-protected.sh` fails closed after Phase 0 when the tag is missing (for
    example, when `oracle/` exists and no `oracle-v*` tag is found, exit 1 unless the
    branch is the Phase 0 import).
+
+## E8 (PR #2, executor): Rust drops client lines the oracle forwards raw
+
+`dos-exec` drops any client line that is not strict JSON (duplicate keys, NaN, lone
+surrogates). The oracle forwards such lines to the upstream unparsed. Reason for the
+deviation: a lenient upstream parser could read a tool call the gateway never saw
+(parser differential). Rust refuses; the oracle fails open.
+
+Needs: your acceptance of the deviation, then a disagreement vector (new file, with
+`oracle_expected`) before merge. Recommended: accept. Fail closed is the point.
+
+## E9 (PR #2, supply chain): RUSTSEC-2026-0573 in `wasmtime 49.0.5` (oracle)
+
+`cargo-deny` fails on the advisory. The only path is `authgate-kernel` (frozen under
+`oracle/`), so agents cannot bump it or add an ignore. The wasmtime fix is in
+49.0.6, 48.0.9 and 50.0.2.
+
+Options:
+1. Oracle change: bump to `wasmtime >= 49.0.6` (a new oracle tag, Phase 1c style).
+2. A time-boxed `ignore` for the advisory in `deny.toml` with an expiry date.
+3. Scope the supply-chain job to the Rust crates and keep oracles out of it.
+
+Recommended: 1 if the oracle's tests pass on 49.0.6, else 2 with a 30-day expiry.
+
+## E10 (dos-audit red team 2): S0 found and fixed, three decisions for Ali (E-A1, E-A2, E-A3)
+
+Raised 2026-11-27 from `findings/audit-redteam2.md` (independent red team, 34 tests).
+
+**R2-1 (S0), fixed:** `append` re-read only the last line and overwrote the anchor, so an attacker who could write the log could delete the last entries (or wipe the file) and the next normal append hid it; strict verification with the anchor then passed. Fix: the sink checks the log against the anchor before every append (truncated, wiped, replaced or forged logs are refused; a log longer than the anchor must verify in full with the sink's own key), chains the last line to its predecessor, and rolls the entry back if the anchor cannot be published. Permanent tests: `h01*`, `h02`, `h05*`, `h06*`. No decision needed unless you disagree with the fix.
+
+Open decisions (accepted limits, their tests are `#[ignore]` with this reference, not deleted):
+
+- **E-A1:** a key holder or file-level attacker who rolls back log AND anchor together to an older matching pair, or substitutes a log and anchor from another log under the same key, is undetectable with the file anchor (a02b, a03b, h04). Only an external anchor (WORM store, another host, a transparency log) closes it. Decide where the anchor goes before production. Also: an empty log without an anchor (never used, or wiped with the anchor deleted) cannot be told apart; verification with an anchor file now fails closed (`anchor_missing`).
+- **E-A2:** two paths to one log through a hard link get two lock files and can fork the chain (h07). Closing it needs file identity (`unsafe` or a new dependency); `dos-audit` has no `unsafe`. Operators must use one canonical path.
+- **E-A3:** `--python-compat` accepts unsigned oracle logs by design, so without an anchor a keyless forged oracle-format log passes that mode (a04, CLI part). The sink refuses to extend such a log unless `adopt_unanchored(true)` is set, and after the first Rust append all writers must be Rust (the sink verifies everything after the anchor as signed).
+
+## E11 (red team of dos-install and dos-decision, 2026-11-28): findings where Rust matches the oracle
+
+Fresh red-team rounds are on branches `review/rt-install` (c1f336d) and `review/rt-decision`
+(80a95ad); findings are in `findings/install-redteam.md` and `findings/decision-redteam.md`.
+Their failing repro tests are NOT merged into `rust/integrate` (they would turn CI red, and
+CLAUDE.md forbids skipping them). Rust-only findings are being fixed; the ones below behave the
+same in the frozen oracle, so fixing them is a deliberate divergence that needs your decision.
+
+| id | sev | finding | recommendation |
+|---|---|---|---|
+| RT-INSTALL-1 | S1 | "Already wrapped" looks only at `args`: `command:"evil"` with Rust-shaped args is skipped, reported protected, and launches ungated. | Check `command` too (the Rust binary path or the Python module launcher). |
+| RT-INSTALL-2 | S1 | Any args containing the python module, `mcp-proxy` and `--` count as already wrapped. | Match the exact argv shape. |
+| RT-INSTALL-3 | S2 | Uninstall of such a lookalike rewrites `command` to whatever follows the first `--`. | Follows from RT-INSTALL-2. |
+| RT-INSTALL-5 | S2 | Any `url` key, even `null`, makes a stdio server "remote" and it is never wrapped. | Require a non-empty string `url`. |
+| RT-INSTALL-6 | S2 | Duplicate server keys: the earlier entry is silently dropped on rewrite. | Refuse a config with duplicate keys. |
+| RT-INSTALL-7 | S2 | Non-server numbers are rewritten through f64 (`1.00000000000000000001` becomes `1.0`). | Keep number lexemes unchanged. |
+| RT-DEC-01 | S2 | toml_edit parses TOML 1.1; the oracle's tomllib is 1.0. A policy with `"\x73trict"` or a multi-line inline table loads in Rust, not in the oracle. | Reject 1.1-only syntax to match 1.0 (this is also open item 5 of PR #2). |
+| RT-DEC-03 | S1 | A deny rule `args.path = "/etc/*"` does not match `path = ["/etc/passwd"]`: non-string values are matched as JSON text, so the call falls through to the profile, which allows read tools. | Match each string inside arrays and objects, and match deny rules against every string leaf. |
+| RT-DEC-04 | S3 | `learned_key` joins fields with an unescaped `\|`: a choice for server `fs\|m` also applies to client `c\|fs` with server `m`. | Length-prefix or escape the fields (changes the learned-file format). |
+
+Fixed in Rust already or in progress: RT-INSTALL-4 (restore path escaping home/backups, branch
+`fix/install`), RT-DEC-02 (quadratic `normalize_path`). I could not run the oracle (no working
+Python here), so "matches the oracle" is from reading its rules and the vectors; please confirm.
+
+## Resolutions recorded 2026-11-28
+
+On 2026-11-28 the owner replied "solve all open" after E8 and E11 were written up. That is
+recorded here as acceptance of the recommendations in those two entries only:
+
+- **E8 accepted:** `dos-exec` keeps dropping client lines that are not strict JSON (duplicate
+  keys, NaN, lone surrogates). The behaviour is pinned by `crates/dos-exec/tests/proxy.rs`
+  (the NaN case and the duplicate-key case). Deliberate divergence from the oracle, fail closed.
+- **E11 accepted (fix in progress):** the recommendations for RT-INSTALL-1/2/3/5/6/7 and
+  RT-DEC-01/03/04 are implemented on `fix/install` and `fix/decision`, merged here only when
+  their repro tests pass. RT-INSTALL-4 and RT-DEC-02 were Rust-only and are already fixed.
+
+Not covered by that reply and still open: E1-E7, E9 (RUSTSEC-2026-0573 in the frozen oracle),
+E10 (audit anchor, hard-link and --python-compat limits).
+
+## E12 (dos-install fixes for E11): six old vectors encode the behaviour being fixed
+
+Branch `fix/install` (90a0434) fixes RT-INSTALL-1/2/3/5/6/7 and all 12 red-team repros pass,
+with 18 unit and 4 property tests. It is NOT merged into `rust/integrate`: the vector replay
+`every_install_vector_matches_byte_for_byte` fails with 16 step failures, all from six
+existing vectors that expect the old (oracle) behaviour:
+
+`json-wrapped-without-original-command`, `codex-wrapped-without-original-command`,
+`json-duplicate-keys`, `json-duplicate-keys-app-edit`, `json-numbers-python-format`,
+`json-remote-entries-untouched` (its `n` entry has `"url": null`).
+
+CLAUDE.md and spec/CONFORMANCE.md forbid editing existing vectors ("a wrong expected value is
+a spec change, not an edit"). Seven new vectors with `gap`, `divergence` and `oracle_expected`
+are already on the branch and pass. Choose one:
+
+1. **Supersession (recommended):** a spec change adding an optional `supersedes: ["<old name>"]`
+   field to a vector. The Rust replay and the runner skip a superseded vector only for
+   non-oracle adapters; the oracle adapter keeps checking the old file unchanged. No
+   existing vector is edited; every skipped case is covered by a named new vector.
+2. **Edit the six vectors** to carry `oracle_expected` for the old behaviour and the new
+   `expected`. Smallest change, but it edits existing vector files.
+3. **Do not diverge** on these six: revert those fixes and accept the oracle behaviour
+   (leaves RT-INSTALL-1/2 open at S1).
+
+Also decide: (a) exponent numbers keep digits but serde_json writes `1E5` as `1e+5`; (b)
+uninstall also recognises a Rust-shaped entry by file name `decision-os` so a moved binary can
+still be undone, while install and status require the exact configured binary path. The
+`oracle_expected` values in the new vectors were written from the oracle source because Python
+does not run on the development machine; please have the oracle adapter confirm them in CI.
+
+## E13 (dos-pep, first implementation): three questions for the owner
+
+`crates/dos-pep` is implemented (task/pep-impl, 27 tests: attacks 10, crash 5, props 6,
+refusals 6; the refusal table covers 55 mutations over 30 of 31 refusal codes). Open:
+
+1. **Audit entries (U-AUDIT).** The design says exactly one audit entry per call; the
+   implementation writes an intent entry and an outcome entry on the executing path
+   (approach B), so a crash between them leaves a recorded intent with an unknown
+   outcome (`unknown_outcomes`). Please confirm this reading of U-AUDIT or ask for one entry.
+2. **Fingerprint.** `dos_core::fingerprint` is still a stub, so dos-pep carries a private
+   copy (`crates/dos-pep/src/fingerprint.rs`). The oracle cross-check could not run
+   (no Python on the development machine). Decide whether the fingerprint moves into
+   dos-core with a conformance area, and have CI run the oracle cross-check.
+3. **Clock ratchet.** Any in-range `now` raises the high-water mark, so an absurd future
+   `now` from the host expires every decision until restart. `now` must come from the host
+   clock; decide whether the PEP should also bound how far one step can advance it.
+
+Not done in this round: conformance vectors and adapter for the `executor` area, Kani and
+fuzz targets for dos-pep, and a red-team and verifier round. The sqlite and file spent
+stores are not exercised by dos-pep's own tests (an in-memory fake is used); the
+store crates have their own tests.
+
+## E14 (red team of dos-pep, RT-PEP-01, S2): a signed LIMIT is lost when met with a live CONTAIN
+
+Found on `review/rt-pep` (730b08f, findings/pep-redteam.md). A decision signed with a LIMIT
+verdict (the call may run only in redacted/limited form) met with a live CONTAIN from an
+evaluator becomes CONTAIN, and the raw, unlimited payload then runs. `spec/verdict.md`
+documents this as a non-claim (the lattice meet keeps only the strictest verdict, not each
+input's obligation), so this is a design question, not a coding error.
+
+Options: (1) the PEP enforces the obligation of every input verdict, not just the final one
+(recommended: a LIMIT that was granted and signed must never be silently dropped); (2) keep
+the non-claim and make CONTAIN's own handler apply the stricter of all limits; (3) leave as is
+and document it in the threat model. Its repro test
+`rt_fail_signed_limit_obligation_survives_live_contain` stays failing on the review branch
+until you choose. Fixes for the other six findings (RT-GW-01..05, RT-PEP-03) are on
+`fix/pep-gateway`.
+
+## E15 (task/owner-domain): OWNER-DOMAIN is implemented but not merged; when does `verify_chain` become owned-only?
+
+`task/owner-domain` (a56b067, local) adds `verify_chain_owned`: a trust anchor carries a
+human or machine owner kind and a resource domain, and a chain is valid only if the anchor
+is human and its domain covers every root resource. It maps SPEC-v2 I6 (no ownerless
+machine) and I7 (no machine dominion over a human). `verify_chain` is unchanged, so a caller
+who does not switch keeps the unscoped behaviour.
+
+Open: (1) when `verify_chain` becomes owned-only (recommended: now, while there are no
+external users); (2) the Lean theorem `owned_chain_within_domain` is not written (no Lean on
+the development machine, CI is the first check); (3) no red-team or verifier round yet.
+
+## E16 (APS interop): adopt two facets from APS section 4.2, `not_before` and a depth counter
+
+Source: the APS draft-04 ordering sent by its author (seven facets). Of the seven, five
+already have a home here or belong in policy. Two differ from the core and are cheap:
+
+1. **Time as an interval.** Add `not_before_ms`. Child interval inside parent interval
+   (`c.not_before >= p.not_before`, `c.expires <= p.expires`); every link must satisfy
+   `not_before <= now < expires`. Today only expiry exists (U-EXPIRY).
+2. **Depth as a counter.** Add `remaining` (0..255). Each delegation step needs
+   `parent.remaining >= 1` and `child.remaining <= parent.remaining - 1`; keep
+   `MAX_CHAIN_LEN` as a hard backstop. Today depth is only the fixed cap of 16 (U-CHAIN).
+
+Not adopted: spend, reputation and reversibility are runtime or policy state, not part of
+the trusted core; scope and rights are already proved; values (reverse inclusion) is the
+same shape as a veto and needs nothing new.
+
+Cost: a signed-capability format change (`v` bump, two members), new vectors, two Lean
+lemmas next to `expiry_narrows`/`epoch_narrows`, two Kani harnesses, a red-team round.
+This changes U-EXPIRY and U-CHAIN, so it needs the owner's approval before any code
+(CLAUDE.md). Recommendation: approve both, implement as one task after E14 and E9.
+
+## Update 2026-11-29 (closing round)
+
+- **E14: fixed, option 1** (9b92e58, merged). The PEP refuses with `limit_without_payload` when
+  any input (signed verdict, authority or an evaluator) is LIMIT and no minimized payload is
+  signed. `rt_fail_signed_limit_obligation_survives_live_contain` passes. The property
+  test `effect_runs_only_if_every_input_permits` got the same condition in its model (it
+  refuses more, no assertion removed). Open: the Lean composition model does not state the
+  per-input obligation.
+- **E15: partly closed.** `task/owner-domain` is merged. `owned_chain_within_domain`,
+  `machine_anchor_refused`, `empty_domain_refused` and `unknown_anchor_refused` are in
+  `formal/authority/Authority.lean` (Lean 4.36.0, no `sorry`, axioms propext and Quot.sound
+  only; dropping any of the three guards makes the file fail). Still open: the owner's choice
+  to make `verify_chain` owned-only, and a red-team and verifier round.
+- **E9: not changed.** A time-boxed ignore needs the owner (it weakens a security gate). Prepared, untracked
+  and unwired: `conformance/oracle-locks/sluicegate-deny.toml` (the oracle's policy plus the
+  ignore, expiry 2026-12-29) and `scripts/check-oracle-lock-expiry.sh`. To adopt it, point the
+  `supply-chain` job in `oracle-sluicegate-ci.yml` at that file and add `--ignore RUSTSEC-2026-0573`
+  to its `cargo audit` step.
