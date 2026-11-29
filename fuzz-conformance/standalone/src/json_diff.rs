@@ -277,6 +277,20 @@ fn same_as_serde(a: &Json, b: &serde_json::Value) -> Result<(), String> {
     if ok { Ok(()) } else { Err(format!("ours {} vs serde {b}", json::write(a))) }
 }
 
+/// True if `s` contains a `\uD800` to `\uDFFF` escape. serde_json words the error for a lone
+/// surrogate differently depending on what follows it ("lone leading surrogate", "unexpected
+/// end of hex escape"), so this documented difference is decided from the input, not the text.
+fn has_surrogate_escape(s: &str) -> bool {
+    s.as_bytes().windows(6).any(|w| {
+        w[0] == b'\\'
+            && w[1] == b'u'
+            && (w[2] == b'd' || w[2] == b'D')
+            && matches!(w[3], b'8'..=b'9' | b'a'..=b'f' | b'A'..=b'F')
+            && w[4].is_ascii_hexdigit()
+            && w[5].is_ascii_hexdigit()
+    })
+}
+
 enum Verdict {
     Fine,
     Interesting,
@@ -298,7 +312,11 @@ fn check(s: &str) -> Verdict {
         }
         (Ok(_), Err(e)) => {
             let m = e.to_string();
-            if !(m.contains("surrogate") || m.contains("out of range") || m.contains("recursion")) {
+            if !(m.contains("surrogate")
+                || has_surrogate_escape(s)
+                || m.contains("out of range")
+                || m.contains("recursion"))
+            {
                 return Verdict::Bug(format!("we accept, serde refuses: {m}"));
             }
             interesting = true;

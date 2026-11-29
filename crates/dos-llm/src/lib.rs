@@ -7,8 +7,8 @@
 //! rewritten the upstream bytes pass through unchanged. Unknown content encodings,
 //! unparseable or ambiguous bodies and malformed streams are refused ([`Refusal`]).
 //!
-//! [`server`] is a minimal std-only HTTP forwarder on top (plain HTTP upstreams only).
-//! Design: `design/llm.md`.
+//! This crate has no HTTP server: callers hand it response bodies and streams. Design:
+//! `design/llm.md`.
 #![forbid(unsafe_code)]
 
 mod body;
