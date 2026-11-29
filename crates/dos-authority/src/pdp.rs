@@ -12,8 +12,8 @@ use dos_core::canon::Value;
 use dos_core::store::{KeyStore, RevocationSource};
 use dos_core::verdict::{self, Verdict};
 
-use crate::cap::{CapId, MAX_STR_BYTES, RightSet, SignedCapability};
 use crate::anchor::TrustAnchors;
+use crate::cap::{CapId, MAX_STR_BYTES, RightSet, SignedCapability};
 use crate::chain::{ValidChain, verify_chain, verify_chain_owned};
 use crate::error::AuthorityError;
 
@@ -121,7 +121,9 @@ impl BuiltinPdp {
         revocations: &R,
         now_unix_ms: i64,
     ) -> AuthorityDecision {
-        self.decide_with(request, || verify_chain(chain, keys, revocations, now_unix_ms))
+        self.decide_with(request, || {
+            verify_chain(chain, keys, revocations, now_unix_ms)
+        })
     }
 
     /// As [`BuiltinPdp::decide`], but the chain must also satisfy the owner domain of its
