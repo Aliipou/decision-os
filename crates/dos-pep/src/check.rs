@@ -4,9 +4,9 @@
 
 use crate::Request;
 use crate::code::Code;
-use dos_core::fingerprint::{self, FingerprintError};
 use crate::value::{MAX_SAFE, as_int, as_obj, as_str, get, sha256_hex};
 use dos_core::canon::{Value, parse_strict, to_jcs};
+use dos_core::fingerprint::{self, FingerprintError};
 use dos_core::sign::{Domain, Kid, SignError, Signature, VerifyingKey};
 use dos_core::store::{KeyStore, RevocationSource};
 use dos_core::verdict::{self, Verdict, compose_with, meet};
