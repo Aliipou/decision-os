@@ -168,7 +168,7 @@ selftest, audit, jcs, meet, sign, policy, llm and install (merged from `task/ada
 | `formal/audit/Verdict.lean` | verdict lattice of `dos-core` | 12 |
 | `formal/authority/Authority.lean` | attenuation, delegation, expiry, epoch, revocation | 23 |
 | `formal/pep/Pep.lean` | verdict composition and one-time spend | 21 |
-| **Total (Lean 4.36.0)** | | **64** |
+| **Total (Lean 4.36.0)** | | **68** |
 
 Plus 20 Kani harnesses on the real code (bounded), and Rocq/Iris models of the old
 delegation walk in `formal/iris/` (prior art, not built in CI).

@@ -16,6 +16,9 @@ Proved (names are the theorem names):
   * `expired_chain_invalid`, `revoked_chain_invalid`, `revoked_prefix_invalid`,
     `stale_epoch_invalid`      the ways a single link kills the whole chain;
   * `empty_chain_invalid`, `empty_chain_grants_nothing`;
+  * `owned_chain_within_domain`, `machine_anchor_refused`, `empty_domain_refused`,
+    `unknown_anchor_refused`  OWNER-DOMAIN: with a human anchor and a non-empty domain, every
+                               capability of a valid chain is inside the anchor's domain;
   * `witness_valid`, `witness_amplifying_rejected`, `witness_expired_rejected`: the model is
     not vacuous (a concrete chain verifies; concrete bad chains are refused).
 
@@ -349,5 +352,70 @@ theorem witness_amplifying_rejected :
 
 /-- The same chain after the child expired is refused. -/
 theorem witness_expired_rejected : verify wEnv 900 [wRoot, wChild] = false := by decide
+
+
+/-! ### OWNER-DOMAIN (design/owner-domain.md; Rust `verify_chain_owned`) -/
+
+/-- A trust anchor: whether its owner is a human, and the resource domain it owns. -/
+structure Anchor where
+  human : Bool
+  domain : List Res
+
+/-- Rust root checks of `verify_chain_owned`: the anchor is human, its domain is non-empty,
+    and every root resource is covered by the domain. -/
+def domainOk (a : Anchor) (root : Cap) : Bool :=
+  a.human && decide (a.domain ≠ []) && root.scope.all (fun s => scopeCovers a.domain s)
+
+/-- `verify` plus the owner check on the root's anchor (an unknown anchor refuses). -/
+def verifyOwned (env : Env) (anchor : Nat → Option Anchor) (now : Int) : List Cap → Bool
+  | [] => false
+  | root :: rest =>
+    verify env now (root :: rest) &&
+    match anchor root.kid with
+    | none => false
+    | some a => domainOk a root
+
+/-- Every capability of an owned chain is inside the anchor's domain, and the anchor is a
+    human with a non-empty domain. -/
+theorem owned_chain_within_domain (env : Env) (anchor : Nat → Option Anchor) (now : Int)
+    (root : Cap) (rest : List Cap) (h : verifyOwned env anchor now (root :: rest) = true) :
+    ∃ a, anchor root.kid = some a ∧ a.human = true ∧ a.domain ≠ [] ∧
+      ∀ c ∈ root :: rest, ∀ s ∈ c.scope, scopeCovers a.domain s = true := by
+  simp only [verifyOwned, Bool.and_eq_true] at h
+  obtain ⟨hv, hd⟩ := h
+  cases ha : anchor root.kid with
+  | none => rw [ha] at hd; simp at hd
+  | some a =>
+    rw [ha] at hd
+    simp only [domainOk, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at hd
+    obtain ⟨⟨hh, hne⟩, hroot⟩ := hd
+    refine ⟨a, rfl, hh, hne, ?_⟩
+    intro c hc s hs
+    cases List.mem_cons.mp hc with
+    | inl hcr => subst hcr; exact hroot s hs
+    | inr hcs =>
+      obtain ⟨_, hsc, _, _⟩ := chain_narrower_root env now root rest hv c hcs
+      obtain ⟨q, hq, hqs⟩ := hsc s hs
+      have hdq : ∃ d ∈ a.domain, covers d q = true := of_decide_eq_true (hroot q hq)
+      obtain ⟨d, hd, hdq⟩ := hdq
+      exact decide_eq_true ⟨d, hd, covers_trans d q s hdq hqs⟩
+
+/-- A machine anchor never owns a chain. -/
+theorem machine_anchor_refused (env : Env) (anchor : Nat → Option Anchor) (now : Int)
+    (root : Cap) (rest : List Cap) (a : Anchor) (ha : anchor root.kid = some a)
+    (hm : a.human = false) : verifyOwned env anchor now (root :: rest) = false := by
+  simp [verifyOwned, ha, domainOk, hm]
+
+/-- An anchor with an empty domain owns nothing. -/
+theorem empty_domain_refused (env : Env) (anchor : Nat → Option Anchor) (now : Int)
+    (root : Cap) (rest : List Cap) (a : Anchor) (ha : anchor root.kid = some a)
+    (he : a.domain = []) : verifyOwned env anchor now (root :: rest) = false := by
+  simp [verifyOwned, ha, domainOk, he]
+
+/-- An unknown anchor owns nothing. -/
+theorem unknown_anchor_refused (env : Env) (anchor : Nat → Option Anchor) (now : Int)
+    (root : Cap) (rest : List Cap) (ha : anchor root.kid = none) :
+    verifyOwned env anchor now (root :: rest) = false := by
+  simp [verifyOwned, ha]
 
 end Authority
