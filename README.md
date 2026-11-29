@@ -5,7 +5,8 @@ action, an executor runs the effect only with that decision and a one-time token
 every outcome goes into one tamper-evident audit log. A gateway puts this in front of
 every MCP server and model API an agent uses.
 
-This repository is the Rust rewrite. The plan is `RUST_REWRITE.md`; the way work is
+Start with [`docs/PROJECT.md`](docs/PROJECT.md): the rules, every part with its numbers, and
+the open work. This repository is the Rust rewrite. The plan is `RUST_REWRITE.md`; the way work is
 done is `CLAUDE.md`.
 
 ## Layout

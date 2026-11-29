@@ -11,6 +11,7 @@ and `spec/KNOWN_GAPS.md` records the disagreement.
 ## Normative (this repository)
 
 - [Rewrite plan](../RUST_REWRITE.md) and [how work is run](../CLAUDE.md)
+- [Project guide: rules, parts, benchmarks, state](PROJECT.md)
 - [Known gaps](../spec/KNOWN_GAPS.md)
 
 ## Rust implementation: audit log (`dos-audit`)
