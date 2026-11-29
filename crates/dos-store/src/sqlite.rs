@@ -58,6 +58,16 @@ impl SqliteSpentStore {
         fsutil::prepare_dir(&parent)?;
         let _lock = fsutil::lock_exclusive(&Self::lock_path(path), options.lock_timeout)?;
         fsutil::check_dir(&parent)?;
+        // SQLite's NOFOLLOW refuses a symlink anywhere in the path, but only the db file and
+        // its own directory must not be links (design/store.md, checked here). Open through
+        // the checked directory's resolved path, so a symlinked ancestor (macOS /var and
+        // /tmp) is not a refusal while a symlinked db or directory still is.
+        #[cfg(unix)]
+        let resolved = fs::canonicalize(&parent)
+            .map_err(u)?
+            .join(path.file_name().ok_or(U)?);
+        #[cfg(unix)]
+        let path = resolved.as_path();
 
         // Refuse a symlink or a non-file; pre-create a new db with mode 0600.
         match fs::symlink_metadata(path) {

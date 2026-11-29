@@ -308,14 +308,37 @@ fn runner(vectors: &Path, mode: &str, extra: &[&str], env: &[(&str, &str)]) -> R
     run_cmd(cmd)
 }
 
+/// Runs the runner with its output in files, not pipes. On Windows an orphaned grandchild
+/// inherits a pipe, and `output()` then waits for the orphan to exit, so the time measured
+/// would be the orphan's and not the runner's. With files, `status()` returns when the
+/// runner exits.
 fn run_cmd(mut cmd: Command) -> Result<Out, String> {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let base = std::env::temp_dir().join(format!(
+        "dos-conf-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::SeqCst)
+    ));
+    let (out_path, err_path) = (base.with_extension("out"), base.with_extension("err"));
+    let out_file = fs::File::create(&out_path).map_err(|e| e.to_string())?;
+    let err_file = fs::File::create(&err_path).map_err(|e| e.to_string())?;
     let start = Instant::now();
-    let o = cmd.output().map_err(|e| e.to_string())?;
+    let status = cmd
+        .stdin(std::process::Stdio::null())
+        .stdout(out_file)
+        .stderr(err_file)
+        .status()
+        .map_err(|e| e.to_string())?;
+    let elapsed = start.elapsed();
+    let stdout = fs::read(&out_path).unwrap_or_default();
+    let stderr = fs::read(&err_path).unwrap_or_default();
+    let _ = fs::remove_file(&out_path);
+    let _ = fs::remove_file(&err_path);
     Ok(Out {
-        code: o.status.code(),
-        stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&o.stderr).into_owned(),
-        elapsed: start.elapsed(),
+        code: status.code(),
+        stdout: String::from_utf8_lossy(&stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&stderr).into_owned(),
+        elapsed,
     })
 }
 

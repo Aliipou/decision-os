@@ -559,6 +559,18 @@ fn kill(child: &mut Child) {
             .stderr(Stdio::null())
             .status();
     }
+    // Windows has no process groups in safe std; `taskkill /T` kills the adapter's whole
+    // tree (red team H8) without a job object.
+    #[cfg(windows)]
+    {
+        let _ = Command::new("taskkill")
+            .args(["/F", "/T", "/PID"])
+            .arg(child.id().to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
     let _ = child.kill();
 }
 

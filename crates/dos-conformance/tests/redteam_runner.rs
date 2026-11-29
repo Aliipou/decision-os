@@ -125,6 +125,29 @@ fn run(mut cmd: Command) -> Out {
     }
 }
 
+/// The `bash` to start. On Windows, Rust looks in the system directory before `PATH`, which
+/// finds the WSL launcher `C:\Windows\System32\bash.exe` (it fails when no distro is
+/// installed). Use the first `bash.exe` on `PATH` outside the Windows directories instead.
+fn bash() -> String {
+    #[cfg(windows)]
+    if let Some(path) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path) {
+            let low = dir.to_string_lossy().to_lowercase();
+            if low.contains("\\windows\\")
+                || low.ends_with("\\windows")
+                || low.contains("windowsapps")
+            {
+                continue;
+            }
+            let candidate = dir.join("bash.exe");
+            if candidate.is_file() {
+                return candidate.to_string_lossy().into_owned();
+            }
+        }
+    }
+    "bash".to_string()
+}
+
 /// Run the runner with `bash <script>` as the adapter.
 fn runner_sh(t: &Tmp, script: &str, extra: &[&str]) -> Out {
     let s = t.file("adapter.sh", script);
@@ -132,7 +155,7 @@ fn runner_sh(t: &Tmp, script: &str, extra: &[&str]) -> Out {
     cmd.arg("--vectors")
         .arg(t.vectors())
         .arg("--adapter")
-        .arg("bash")
+        .arg(bash())
         .arg("--arg")
         .arg(posix(&s))
         .args(extra);
@@ -145,7 +168,8 @@ fn runner_manifest(t: &Tmp, script: &str, required: &str, oracle: bool, extra: &
     let m = t.file(
         "m/manifest.json",
         &format!(
-            "{{\"v\": 1, \"command\": [\"bash\", \"{}\"], \"required\": {required}, \"oracle\": {oracle}}}\n",
+            "{{\"v\": 1, \"command\": [\"{}\", \"{}\"], \"required\": {required}, \"oracle\": {oracle}}}\n",
+            posix(Path::new(&bash())),
             posix(&s)
         ),
     );
@@ -584,7 +608,7 @@ fn git(t: &Tmp, args: &[&str]) {
 }
 
 fn changed_since(t: &Tmp, base: &str) -> Out {
-    let mut cmd = Command::new("bash");
+    let mut cmd = Command::new(bash());
     cmd.arg("-c")
         .arg("PATH=\"$PWD/fakebin:$PATH\"; chmod +x fakebin/cargo; exec bash conformance/run.sh --changed-since \"$1\"")
         .arg("_")
