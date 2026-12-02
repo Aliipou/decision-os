@@ -101,6 +101,10 @@ jobs:
   fuzz:
     name: fuzz smoke (${{ matrix.dir }})
     runs-on: ubuntu-latest
+    env:
+      # cargo-fuzz sets RUSTFLAGS, which overrides .cargo/config.toml: force the fiat
+      # dalek backend here too, so nightly never selects AVX-512 (RUSTSEC-2026-0620).
+      RUSTFLAGS: --cfg curve25519_dalek_backend="fiat"
     strategy:
       fail-fast: false
       matrix:

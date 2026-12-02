@@ -335,4 +335,140 @@ theorem reuse_after_expiry_with_new_expiry :
       = true := by
   decide
 
+
+/-! ### Per-input LIMIT obligation (E14)
+
+The lattice theorems above are about the final verdict. The meet keeps one verdict, not
+every input's obligation: a signed LIMIT met with a live CONTAIN gives CONTAIN, and the
+LIMIT's duty to run a minimized payload would be lost (E14). The PEP fixes it in
+`check.rs::limit_obligation`: a LIMIT from ANY input (signed verdict, authority or an
+evaluator) owes the signed transformed payload, otherwise `limit_without_payload`.
+
+`gate` follows `check.rs` rows 15, 16, 22 and 23 in order. `hasT` says whether the decision
+carries a signed `transformed_payload`; `containOk` is the outcome of the CONTAIN allowlist
+check (row 22, string matching, not modelled). The other rows only refuse more and are not
+modelled here.
+  * `raw_needs_no_limit`: the effect runs with the raw payload only if no input is LIMIT;
+  * `limit_input_runs_transformed`: with a LIMIT input, whatever runs is the transformed
+    payload;
+  * `limit_without_payload_refused`: with a LIMIT input and no transformed payload, nothing
+    runs;
+  * `gate_runs_permitting`: anything that runs had every input permitting;
+  * `witness_gate_*`: each outcome is reachable (non-vacuity), including the E14 case;
+  * `mutant_meet_only_runs_raw`: the obligation stated on the final verdict only (the code
+    before the E14 fix) runs the raw payload under a signed LIMIT. -/
+
+inductive Payload
+  | raw | transformed
+  deriving DecidableEq, Repr
+
+inductive Refused
+  | verdictDefer | verdictDeny | containNotAllowed | limitWithoutPayload
+  deriving DecidableEq, Repr
+
+inductive Outcome
+  | refused (c : Refused)
+  | runs (p : Payload)
+  deriving DecidableEq, Repr
+
+/-- Some input (signed, authority or an evaluator) is LIMIT. -/
+def LimitOwed (s a : Verdict) (evs : List Verdict) : Prop :=
+  s = limit ∨ a = limit ∨ limit ∈ evs
+
+instance (s a : Verdict) (evs : List Verdict) : Decidable (LimitOwed s a evs) :=
+  inferInstanceAs (Decidable (_ ∨ _ ∨ _))
+
+/-- Rows 16, 22, 23 on the final verdict `v`, given whether a LIMIT is owed. -/
+def gateCore (v : Verdict) (owed hasT containOk : Bool) : Outcome :=
+  if v = defer then .refused .verdictDefer
+  else if permitting v = false then .refused .verdictDeny
+  else if v = contain ∧ containOk = false then .refused .containNotAllowed
+  else if (v = limit ∨ owed = true) ∧ hasT = false then .refused .limitWithoutPayload
+  else if hasT = true then .runs .transformed
+  else .runs .raw
+
+/-- Rust `check.rs`: `effective_verdict`, the CONTAIN row, then `limit_obligation`. -/
+def gate (s a : Verdict) (evs : List Verdict) (hasT containOk : Bool) : Outcome :=
+  gateCore (final s a evs) (decide (LimitOwed s a evs)) hasT containOk
+
+theorem gateCore_raw (v : Verdict) (owed hasT c : Bool) :
+    gateCore v owed hasT c = .runs .raw → owed = false ∧ hasT = false := by
+  cases v <;> cases owed <;> cases hasT <;> cases c <;> decide
+
+theorem gateCore_no_payload (v : Verdict) (c : Bool) (p : Payload) :
+    gateCore v true false c ≠ .runs p := by
+  cases v <;> cases c <;> cases p <;> decide
+
+theorem gateCore_runs_permitting (v : Verdict) (owed hasT c : Bool) (p : Payload) :
+    gateCore v owed hasT c = .runs p → permitting v = true := by
+  cases v <;> cases owed <;> cases hasT <;> cases c <;> cases p <;> decide
+
+/-- E14, the per-input obligation: the effect runs with the raw payload only if no input
+    (signed verdict, authority, any evaluator) is LIMIT. -/
+theorem raw_needs_no_limit (s a : Verdict) (evs : List Verdict) (hasT c : Bool)
+    (h : gate s a evs hasT c = .runs .raw) :
+    s ≠ limit ∧ a ≠ limit ∧ limit ∉ evs := by
+  have h' : gateCore (final s a evs) (decide (LimitOwed s a evs)) hasT c = .runs .raw := h
+  have hn : ¬ LimitOwed s a evs := of_decide_eq_false (gateCore_raw _ _ _ _ h').1
+  exact ⟨fun e => hn (Or.inl e), fun e => hn (Or.inr (Or.inl e)),
+    fun e => hn (Or.inr (Or.inr e))⟩
+
+/-- With a LIMIT input, whatever runs is the signed transformed payload. -/
+theorem limit_input_runs_transformed (s a : Verdict) (evs : List Verdict) (hasT c : Bool)
+    (p : Payload) (hl : LimitOwed s a evs) (h : gate s a evs hasT c = .runs p) :
+    p = .transformed := by
+  cases p with
+  | transformed => rfl
+  | raw =>
+    have := raw_needs_no_limit s a evs hasT c h
+    rcases hl with hs | ha | he
+    · exact absurd hs this.1
+    · exact absurd ha this.2.1
+    · exact absurd he this.2.2
+
+/-- With a LIMIT input and no transformed payload, nothing runs (`limit_without_payload`
+    or an earlier refusal). -/
+theorem limit_without_payload_refused (s a : Verdict) (evs : List Verdict) (c : Bool)
+    (p : Payload) (hl : LimitOwed s a evs) : gate s a evs false c ≠ .runs p := by
+  have hd : decide (LimitOwed s a evs) = true := decide_eq_true hl
+  show gateCore (final s a evs) (decide (LimitOwed s a evs)) false c ≠ .runs p
+  rw [hd]
+  exact gateCore_no_payload _ c p
+
+/-- Whatever runs had the signed, authority and every evaluator verdict permitting. -/
+theorem gate_runs_permitting (s a : Verdict) (evs : List Verdict) (hasT c : Bool)
+    (p : Payload) (h : gate s a evs hasT c = .runs p) :
+    permitting s = true ∧ permitting a = true ∧ ∀ e ∈ evs, permitting e = true :=
+  final_permitting s a evs (gateCore_runs_permitting _ _ _ _ _ h)
+
+/-! Non-vacuity: every hypothesis above is satisfiable and each outcome is reachable. -/
+
+theorem witness_gate_raw : gate allow allow [allow, contain] false true = .runs .raw := by
+  decide
+
+theorem witness_gate_transformed :
+    gate limit allow [contain] true true = .runs .transformed := by
+  decide
+
+/-- E14: a signed LIMIT against a live CONTAIN, without a transformed payload, is refused. -/
+theorem witness_gate_e14 :
+    gate limit contain [] false true = .refused .limitWithoutPayload := by
+  decide
+
+theorem witness_gate_evaluator_limit :
+    gate allow allow [contain, limit] false true = .refused .limitWithoutPayload := by
+  decide
+
+/-! The obligation must be per input: the mutant below states it on the final verdict only
+    (the PEP before the E14 fix) and runs the raw payload under a signed LIMIT, so
+    `raw_needs_no_limit` is false for it. -/
+
+def gateMeetOnly (s a : Verdict) (evs : List Verdict) (hasT containOk : Bool) : Outcome :=
+  gateCore (final s a evs) false hasT containOk
+
+theorem mutant_meet_only_runs_raw :
+    gateMeetOnly limit contain [] false true = .runs .raw ∧
+      ¬ (limit ≠ limit ∧ contain ≠ limit ∧ limit ∉ ([] : List Verdict)) := by
+  decide
+
 end Pep
