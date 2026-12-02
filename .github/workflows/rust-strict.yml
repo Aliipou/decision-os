@@ -21,6 +21,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+      - name: "Advisory exceptions: expiry and reachability guard"
+        run: bash scripts/check-advisory-expiry.sh
       - name: Self-test of the policy script (every rule must fail on a violation)
         run: bash scripts/test-check-rust-policy.sh
       - name: Policy on the real tree
@@ -46,7 +48,7 @@ jobs:
       - name: Install cargo-audit
         run: cargo install cargo-audit --version 0.23.0 --locked
       - name: Audit the root lockfile
-        run: cargo audit --file Cargo.lock --deny warnings
+        run: cargo audit --file Cargo.lock --deny warnings --ignore RUSTSEC-2026-0620  # see deny.toml
 
   test:
     name: test (${{ matrix.os }})
@@ -101,6 +103,10 @@ jobs:
   fuzz:
     name: fuzz smoke (${{ matrix.dir }})
     runs-on: ubuntu-latest
+    env:
+      # cargo-fuzz sets RUSTFLAGS, which overrides .cargo/config.toml: force the fiat
+      # dalek backend here too, so nightly never selects AVX-512 (RUSTSEC-2026-0620).
+      RUSTFLAGS: --cfg curve25519_dalek_backend="fiat"
     strategy:
       fail-fast: false
       matrix:
