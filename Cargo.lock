@@ -297,6 +297,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "dos-kernel"
+version = "0.1.0"
+dependencies = [
+ "dos-core",
+ "dos-pep",
+ "proptest",
+]
+
+[[package]]
 name = "dos-llm"
 version = "0.1.0"
 dependencies = [
