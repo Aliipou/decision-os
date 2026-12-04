@@ -62,7 +62,7 @@ the action is parsed once, there is no re-parse between check and use (TOCTOU).
 
 Time: the PEP keeps a high-water mark of the accepted `now` values and checks against
 the maximum, so a clock moved backwards cannot revive an expired token. The step is bounded
-(E13.3, 2026-12-02): a `now` more than `max_skew_ms` (default 5 minutes, `Pep::with_clock`)
+(E13.3, 2026-12-02): a `now` more than `max_skew_ms` (default 5 minutes, `Pep::with_max_skew`; the monotonic source is a `MonotonicClock` the caller passes to `Pep::new`, dos-pep reads no clock)
 ahead of the last accepted `now` plus the monotonic time elapsed since it was accepted is
 refused `clock_jump` (row 0 below), audited, and does not raise the mark. Details:
 `design/e13-pep.md`.

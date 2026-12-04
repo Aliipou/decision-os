@@ -300,15 +300,11 @@ Owner decisions of 2026-12-02 on E13, all three implemented on `task/e13-pep` (d
   with `--check`. 34 vectors record a documented oracle divergence (DM-2 escaping and float
   repr, and the oracle's looser field typing).
 - **E13.3: implemented.** A `now` more than `max_skew_ms` (default 5 minutes,
-  `Pep::with_clock`) ahead of the last accepted `now` plus monotonic elapsed time is refused
+  `Pep::new` takes the caller's `MonotonicClock`, `Pep::with_max_skew`) ahead of the last accepted `now` plus monotonic elapsed time is refused
   `clock_jump`, audited, and does not raise the high-water mark.
 
-New questions raised by E13.3 (no code waits on them):
-1. **U-CORE wording.** U-CORE says dos-pep "reads no clock". The bound needs monotonic elapsed
-   time, so `Pep::new` reads `std::time::Instant` through `MonotonicClock` (a host can inject
-   its own with `with_clock`). Wall time is still only a parameter. Please confirm U-CORE as
-   "reads no wall clock", or ask for the monotonic reading to become a request parameter.
-2. **Residual risks.** The first `now` after start is trusted (no anchor yet); a caller who
-   controls `now` can still walk the mark forward `max_skew_ms` per accepted call; on hosts
-   whose monotonic clock stops during suspend, a long sleep gives `clock_jump` until the wall
-   clock is back within the bound (fails closed).
+Residual risks of E13.3 (no code waits on them): the first `now` after start is trusted (no
+anchor yet); a caller who controls `now` can still walk the mark forward `max_skew_ms` per
+accepted call; a monotonic source that stops during host suspend makes `clock_jump` fire after
+a long sleep (fails closed). dos-pep reads no clock: the caller passes a `MonotonicClock` to
+`Pep::new` and the gateway or kernel provides the real one.

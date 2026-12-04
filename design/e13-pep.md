@@ -50,7 +50,7 @@ oracle and the spec model to agree. The generator never overwrites a file (appen
 would own a clock and its tests would depend on real time. (B) The PEP keeps the anchor
 `(last accepted now, monotonic reading at that moment)` and refuses
 `now > last + elapsed + max_skew`; the monotonic source is a trait object
-(`MonotonicClock`), `std::time::Instant` by default, a fake in tests. **Choice: B**, which
+(`MonotonicClock`) supplied by the caller (the gateway or kernel wraps `std::time::Instant`; tests use a fake). **Choice: B**, which
 is the owner's wording.
 
 - First call: no anchor, any in-range `now` is accepted and becomes the anchor.
@@ -60,6 +60,11 @@ is the owner's wording.
 - `now > bound`: `clock_jump`, one `refused` entry (with the presented `now`), the anchor
   and the high-water mark do not move, no other check runs.
 - Out of range `now`: `bad_time` as before, no clock state touched.
+
+dos-pep itself reads no clock (U-CORE, ground rule 3; lead review 2026-12-04): `Pep::new`
+takes the source as an argument, there is no default, and `tests/pure.rs` plus
+`scripts/check-rust-policy.sh` fail if `Instant`, `SystemTime` or `std::time` appear in
+`crates/dos-pep/src`.
 
 Order: the clock is read before the check pipeline, so `clock_jump` comes before
 `input_too_large` (new row 0 of the refusal table). The anchor is held under a `Mutex`;

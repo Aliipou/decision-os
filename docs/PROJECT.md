@@ -33,10 +33,9 @@ checked against, and they are never shipped again.
 3. Never skip or delete a test to get green.
 4. No `unsafe`, `unwrap`, `expect` or `panic!` in `dos-core` or `dos-pep`. Ed25519 is
    `verify_strict` everywhere.
-5. Time is a parameter. The core reads no wall clock and does no I/O. One exception, E13.3:
-   `dos-pep` reads a monotonic clock (`std::time::Instant`, injectable with `Pep::with_clock`)
-   only to bound how far one call may move its high-water mark (`clock_jump`). Wording of
-   U-CORE awaits the owner (ESCALATION E13 update).
+5. Time is a parameter. The core reads no clock and does no I/O. `dos-pep` gets wall time in
+   the request and monotonic time from a `MonotonicClock` the caller passes to `Pep::new`;
+   it only compares numbers (E13.3). A test and `scripts/check-rust-policy.sh` enforce it.
 6. Never say something works without pasting the command output.
 7. A change to an invariant, a theorem or the wire format needs an entry in
    `ESCALATION.md` first.
@@ -197,7 +196,7 @@ but the Lean model of composition still does not state it.
 
 - **PR #2** (`rust/integrate`) is a draft. Every check is green except the supply chain job.
 - **Open escalations** (16 entries, E1 to E16): E1 to E7, E9, E10, E13 (items 1 to 3 implemented on
-  `task/e13-pep`; the U-CORE wording and residual clock risks remain), E15 (when `verify_chain`
+  `task/e13-pep`; residual clock risks remain), E15 (when `verify_chain`
   becomes owned-only) and E16 need an owner decision. E14 is fixed (option 1, 9b92e58). The one
   that blocks the merge is E9: the supply-chain job in the frozen oracle's CI fails on
   RUSTSEC-2026-0573. A time-boxed ignore under `conformance/oracle-locks/` is prepared but not

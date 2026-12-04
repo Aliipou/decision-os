@@ -63,7 +63,7 @@ fn default_max_skew_is_five_minutes() {
 fn year_2099_jump_is_refused_audited_and_does_not_expire_later_decisions() {
     let env = Env::new();
     let mono = FakeMono::new();
-    let pep = env.pep().with_clock(&mono, SKEW);
+    let pep = env.pep_with(&mono, SKEW);
     assert!(
         case_at("t1", T0 - 10, T0 + 3_600_000, T0)
             .run(&env, &pep)
@@ -101,7 +101,7 @@ fn year_2099_jump_is_refused_audited_and_does_not_expire_later_decisions() {
 fn small_forward_drift_is_accepted() {
     let env = Env::new();
     let mono = FakeMono::new();
-    let pep = env.pep().with_clock(&mono, SKEW);
+    let pep = env.pep_with(&mono, SKEW);
     assert!(
         case_at("t1", T0 - 10, T0 + 3_600_000, T0)
             .run(&env, &pep)
@@ -131,7 +131,7 @@ fn small_forward_drift_is_accepted() {
 fn bound_grows_with_monotonic_elapsed_time() {
     let env = Env::new();
     let mono = FakeMono::new();
-    let pep = env.pep().with_clock(&mono, SKEW);
+    let pep = env.pep_with(&mono, SKEW);
     assert!(
         case_at("t1", T0 - 10, T0 + 86_400_000, T0)
             .run(&env, &pep)
@@ -151,7 +151,7 @@ fn bound_grows_with_monotonic_elapsed_time() {
 fn configurable_skew() {
     let env = Env::new();
     let mono = FakeMono::new();
-    let pep = env.pep().with_clock(&mono, 1_000);
+    let pep = env.pep_with(&mono, 1_000);
     assert!(
         case_at("t1", T0 - 10, T0 + 3_600_000, T0)
             .run(&env, &pep)
@@ -170,7 +170,7 @@ fn configurable_skew() {
 fn backwards_time_still_cannot_revive_an_expired_token() {
     let env = Env::new();
     let mono = FakeMono::new();
-    let pep = env.pep().with_clock(&mono, SKEW);
+    let pep = env.pep_with(&mono, SKEW);
     assert!(
         case_at("t1", T0 - 10, T0 + 1_000_000, T0)
             .run(&env, &pep)
@@ -186,7 +186,8 @@ fn backwards_time_still_cannot_revive_an_expired_token() {
 
 #[test]
 fn the_default_pep_bounds_the_step_too() {
-    // Pep::new uses the process monotonic clock and the 5 minute default.
+    // Pep::new with the 5 minute default skew (the caller supplies the monotonic source).
+    // The frozen source also shows the bound needs no real time to pass.
     let env = Env::new();
     let pep = env.pep();
     assert!(
@@ -207,7 +208,7 @@ fn the_default_pep_bounds_the_step_too() {
 fn out_of_range_now_is_still_bad_time_and_touches_no_clock_state() {
     let env = Env::new();
     let mono = FakeMono::new();
-    let pep = env.pep().with_clock(&mono, SKEW);
+    let pep = env.pep_with(&mono, SKEW);
     assert!(
         case_at("t1", T0 - 10, T0 + 3_600_000, T0)
             .run(&env, &pep)
@@ -228,7 +229,7 @@ fn a_monotonic_source_going_backwards_only_tightens_the_bound() {
     }
     let env = Env::new();
     let mono = Backwards(AtomicU64::new(u64::MAX / 2));
-    let pep = env.pep().with_clock(&mono, SKEW);
+    let pep = env.pep_with(&mono, SKEW);
     assert!(
         case_at("t1", T0 - 10, T0 + 3_600_000, T0)
             .run(&env, &pep)
@@ -247,7 +248,7 @@ fn a_monotonic_source_going_backwards_only_tightens_the_bound() {
 fn negative_skew_is_treated_as_zero() {
     let env = Env::new();
     let mono = FakeMono::new();
-    let pep = env.pep().with_clock(&mono, -5);
+    let pep = env.pep_with(&mono, -5);
     assert!(
         case_at("t1", T0 - 10, T0 + 3_600_000, T0)
             .run(&env, &pep)
@@ -275,7 +276,7 @@ proptest! {
     ) {
         let env = Env::new();
         let mono = FakeMono::new();
-        let pep = env.pep().with_clock(&mono, skew);
+        let pep = env.pep_with(&mono, skew);
         let expires = T0 + 1_000_000_000;
         // model: (last accepted now, monotonic at that moment)
         let mut anchor: Option<(i64, u64)> = None;
@@ -315,7 +316,7 @@ proptest! {
 fn exact_boundary_is_accepted_and_moves_the_mark() {
     let env = Env::new();
     let mono = FakeMono::new();
-    let pep = env.pep().with_clock(&mono, SKEW);
+    let pep = env.pep_with(&mono, SKEW);
     assert!(
         case_at("t1", T0 - 10, T0 + 3_600_000, T0)
             .run(&env, &pep)
@@ -336,7 +337,7 @@ fn exact_boundary_is_accepted_and_moves_the_mark() {
 fn one_ms_over_the_boundary_is_refused_audited_and_leaves_the_mark() {
     let env = Env::new();
     let mono = FakeMono::new();
-    let pep = env.pep().with_clock(&mono, SKEW);
+    let pep = env.pep_with(&mono, SKEW);
     assert!(
         case_at("t1", T0 - 10, T0 + 3_600_000, T0)
             .run(&env, &pep)
@@ -360,7 +361,7 @@ fn one_ms_over_the_boundary_is_refused_audited_and_leaves_the_mark() {
 fn huge_jump_is_refused_and_leaves_the_mark() {
     let env = Env::new();
     let mono = FakeMono::new();
-    let pep = env.pep().with_clock(&mono, SKEW);
+    let pep = env.pep_with(&mono, SKEW);
     assert!(
         case_at("t1", T0 - 10, T0 + 3_600_000, T0)
             .run(&env, &pep)
@@ -387,7 +388,7 @@ fn huge_jump_is_refused_and_leaves_the_mark() {
 fn backwards_step_is_accepted_clamped_and_does_not_move_the_anchor() {
     let env = Env::new();
     let mono = FakeMono::new();
-    let pep = env.pep().with_clock(&mono, SKEW);
+    let pep = env.pep_with(&mono, SKEW);
     assert!(
         case_at("t1", T0 - 10, T0 + 3_600_000, T0)
             .run(&env, &pep)
@@ -416,7 +417,7 @@ fn backwards_step_is_accepted_clamped_and_does_not_move_the_anchor() {
 fn repeated_jump_attempts_are_each_refused_and_never_walk_the_mark() {
     let env = Env::new();
     let mono = FakeMono::new();
-    let pep = env.pep().with_clock(&mono, SKEW);
+    let pep = env.pep_with(&mono, SKEW);
     assert!(
         case_at("t1", T0 - 10, T0 + 3_600_000, T0)
             .run(&env, &pep)
@@ -449,7 +450,7 @@ fn repeated_jump_attempts_are_each_refused_and_never_walk_the_mark() {
 fn live_authority_still_applies_after_clock_check() {
     let env = Env::new();
     let mono = FakeMono::new();
-    let pep = env.pep().with_clock(&mono, SKEW);
+    let pep = env.pep_with(&mono, SKEW);
     let r = case_at("t1", T0 - 10, T0 + 3_600_000, T0)
         .auth(Verdict::Deny, &[])
         .run(&env, &pep);

@@ -6,8 +6,9 @@
 //! now for the first time, with an audit entry durable before anything runs.
 //! Every call writes an entry; every error is a refusal (fail closed).
 //!
-//! No I/O of its own: stores are traits. Wall time is `Request::now_unix_ms`; a monotonic
-//! source only bounds how far one call may move it (`clock_jump`, see `clock.rs`).
+//! No I/O and no clock read: stores are traits. Wall time is `Request::now_unix_ms`; the
+//! caller also supplies a `MonotonicClock` that only bounds how far one call may move it
+//! (`clock_jump`, see `clock.rs`). dos-pep compares numbers and never asks the host for time.
 //! Spec: `design/pep.md`, `design/e13-pep.md`, `spec/MODEL.md`, `spec/sign.md`,
 //! `spec/verdict.md`.
 #![forbid(unsafe_code)]
@@ -19,7 +20,7 @@ mod code;
 mod value;
 
 pub use audit::unknown_outcomes;
-pub use clock::{DEFAULT_MAX_SKEW_MS, MonotonicClock, StdMonotonic};
+pub use clock::{DEFAULT_MAX_SKEW_MS, MonotonicClock};
 pub use code::{Class, Code};
 
 use audit::Digests;
@@ -105,21 +106,26 @@ pub struct Pep<'a, K, R, S, A> {
 }
 
 impl<'a, K: KeyStore, R: RevocationSource, S: SpentStore, A: AuditSink> Pep<'a, K, R, S, A> {
-    pub fn new(keys: &'a K, revocations: &'a R, spent: &'a S, audit: &'a A) -> Self {
+    pub fn new(
+        keys: &'a K,
+        revocations: &'a R,
+        spent: &'a S,
+        audit: &'a A,
+        mono: &'a dyn MonotonicClock,
+    ) -> Self {
         Pep {
             keys,
             revocations,
             spent,
             audit,
-            clock: clock::Clock::new(&clock::STD_MONOTONIC, DEFAULT_MAX_SKEW_MS),
+            clock: clock::Clock::new(mono, DEFAULT_MAX_SKEW_MS),
         }
     }
 
-    /// Replaces the monotonic source and the max clock step (default: the process
-    /// monotonic clock and 5 minutes; a negative skew is 0). Call before the first
-    /// `execute`: it resets the high-water mark.
-    pub fn with_clock(mut self, mono: &'a dyn MonotonicClock, max_skew_ms: i64) -> Self {
-        self.clock = clock::Clock::new(mono, max_skew_ms);
+    /// Sets the max clock step (default 5 minutes; a negative skew is 0). Call before the
+    /// first `execute`: it resets the high-water mark.
+    pub fn with_max_skew(mut self, max_skew_ms: i64) -> Self {
+        self.clock = clock::Clock::new(self.clock.mono(), max_skew_ms);
         self
     }
 

@@ -1,35 +1,26 @@
 //! The PEP's view of time (U-EXPIRY, E13 decided 2026-12-02).
 //!
-//! Wall time comes from the request (`now_unix_ms`). The PEP keeps an anchor: the last
-//! accepted `now` and a monotonic reading taken when it was accepted. A `now` more than
+//! dos-pep reads no clock (U-CORE). Wall time comes from the request (`now_unix_ms`) and
+//! monotonic time from a `MonotonicClock` the caller supplies (the gateway or kernel owns
+//! the real one); this module only compares numbers. The PEP keeps an anchor: the last
+//! accepted `now` and the monotonic reading the caller gave when it was accepted. A `now` more than
 //! `max_skew_ms` ahead of `anchor.now + monotonic elapsed since then` is a clock jump:
 //! refused, and the anchor (the high-water mark) does not move. A `now` behind the anchor
 //! is accepted but clamped to it, so a clock moved backwards cannot revive a token.
 
-use std::sync::{Mutex, OnceLock, PoisonError};
-use std::time::Instant;
+use std::sync::{Mutex, PoisonError};
 
 /// Default bound on how far one call may move the clock ahead: 5 minutes.
 pub const DEFAULT_MAX_SKEW_MS: i64 = 5 * 60 * 1000;
 
-/// A monotonic time source in milliseconds from an arbitrary fixed origin.
+/// A monotonic time source in milliseconds from an arbitrary fixed origin, supplied by the
+/// caller (for example a wrapper over `std::time::Instant` in the gateway). It must not go
+/// backwards; if it does, dos-pep treats the step as zero (the bound only gets tighter).
+/// A source that stops while the host sleeps makes `clock_jump` fire after a long sleep,
+/// which fails closed.
 pub trait MonotonicClock: Sync {
     fn now_ms(&self) -> u64;
 }
-
-/// The process monotonic clock (`std::time::Instant`). On some systems it stops while
-/// the machine sleeps; a host that suspends can supply a source that counts sleep.
-pub struct StdMonotonic;
-
-impl MonotonicClock for StdMonotonic {
-    fn now_ms(&self) -> u64 {
-        static ORIGIN: OnceLock<Instant> = OnceLock::new();
-        let origin = *ORIGIN.get_or_init(Instant::now);
-        u64::try_from(origin.elapsed().as_millis()).unwrap_or(u64::MAX)
-    }
-}
-
-pub(crate) static STD_MONOTONIC: StdMonotonic = StdMonotonic;
 
 #[derive(Clone, Copy)]
 struct Anchor {
@@ -76,6 +67,10 @@ impl<'a> Clock<'a> {
             mono: mono.max(a.mono),
         });
         Some(now)
+    }
+
+    pub(crate) fn mono(&self) -> &'a dyn MonotonicClock {
+        self.mono
     }
 
     pub(crate) fn high_water(&self) -> Option<i64> {

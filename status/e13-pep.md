@@ -22,12 +22,19 @@ interrupted work in progress; its backup is in `C:\Users\admin\dos-wip-backup-20
   - `crates/dos-core/tests/fingerprint_vectors.rs` replays the vectors through
     `dos_core::fingerprint::view` (minimum count 64, so it cannot pass empty).
   - CI: `conformance.yml` runs the generator with `--check` before the runner tests.
-- E13.3 (bounded clock step): `crates/dos-pep/src/clock.rs`, `Pep::with_clock(&dyn
-  MonotonicClock, max_skew_ms)`, `Pep::high_water()`, refusal code `clock_jump` (Denied),
-  default skew `DEFAULT_MAX_SKEW_MS` = 5 minutes. A `now` above `last accepted now + monotonic
-  elapsed + skew` is refused before any other check, audited as one `refused` entry, and
-  does not move the anchor or the high-water mark. A `now` behind the mark is accepted for
-  the clock check and clamped to the mark (anchor not moved).
+- E13.3 (bounded clock step): `crates/dos-pep/src/clock.rs`. dos-pep reads no clock (lead review
+  2026-12-04, U-CORE and ground rule 3): `Pep::new(keys, revocations, spent, audit, &dyn
+  MonotonicClock)` takes the monotonic source from the caller (the gateway or kernel wraps
+  `Instant`; none exists in the tree yet, no caller of `Pep::new` outside the tests), and
+  `Pep::with_max_skew` sets the skew (default `DEFAULT_MAX_SKEW_MS` = 5 minutes). dos-pep only
+  compares numbers. A `now` above `last accepted now + monotonic elapsed + skew` is refused
+  `clock_jump` (Denied) before any other check, audited as one `refused` entry, and does not
+  move the anchor or the high-water mark. A `now` behind the mark is accepted for the clock
+  check and clamped to the mark. `StdMonotonic` and the `Instant` use were removed.
+- New test `crates/dos-pep/tests/pure.rs`: no `Instant`, `SystemTime`, `std::time`, `::now(`,
+  `chrono` in `crates/dos-pep/src` and no time crate in its Cargo.toml.
+  `scripts/check-rust-policy.sh` (core-purity rule) already bans `Instant::now` and `SystemTime`
+  there; I could not run it (Bash is unavailable here), CI does.
 
 ## Evidence
 
@@ -104,10 +111,25 @@ The one `unsupported` is `install/json-symlinked-file` (Windows, pre-existing).
   sources). Results above come from runs after that was fixed.
 - The oracle adapter was exercised directly with Python, not through `conformance/run.sh`
   (a shell script); CI runs that path.
-- Trusted core size: `dos-pep` is about 72 lines larger (592 by the PROJECT.md counting
-  rule). The 1,500 budget was already exceeded (KNOWN_GAPS SG-15).
-- Open for the owner (ESCALATION E13 update): U-CORE says "reads no clock" but `Pep::new` reads
-  a monotonic clock by default; residual risks: first `now` trusted, per-call walk of
-  `max_skew_ms`, suspend on hosts where the monotonic clock stops.
+- Trusted core size: `dos-pep` is about 60 lines larger. The 1,500 budget was already exceeded (KNOWN_GAPS SG-15).
+- Residual risks (ESCALATION E13 update): first `now` trusted, per-call walk of `max_skew_ms`,
+  suspend on hosts where the monotonic clock stops. No real `MonotonicClock` implementation
+  exists yet; the first caller (gateway or kernel) must provide one.
 - `formal/README.md` not changed: the Lean/Kani models treat time as a caller integer and a
   `max`; the `clock_jump` refusal is not modelled there.
+
+## Update 2026-12-05: clock moved out of dos-pep
+
+Built in `D:\dos-target-shared\e13` (own target dir), `-j 2`:
+
+```n> cargo fmt --all -- --check                 fmt exit=0
+> cargo clippy --workspace --all-targets --no-deps -- -D warnings
+    Finished `dev` profile ... in 3m 43s   clippy exit=0
+> cargo test -p dos-pep                        pep tests exit=0
+  attacks 10 passed, clock 17 passed, crash 5 passed, props 6 passed, pure 2 passed,
+  redteam_pep 12 passed, refusals 6 passed
+```n
+Red proof for `pure.rs`: with `std::time::Instant::now()` temporarily added to `clock.rs`:
+`test dos_pep_source_contains_no_clock_read ... FAILED` / `clock.rs:84: pub(crate) fn leak() ...`;
+the line was removed again. dos-core, dos-core-adapter and the real runner were not re-run: nothing
+they use changed since the PASS above (`Pep::new` has no caller outside dos-pep tests).
