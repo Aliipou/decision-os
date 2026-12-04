@@ -14,7 +14,7 @@ use dos_core::canon::{self, Value};
 use dos_core::sign::{Domain, Kid, Signature, SigningKey, VerifyingKey};
 use dos_core::store::KeyStore;
 
-use crate::cap::{CapId, MAX_SAFE_INTEGER, VERSION, as_str, as_uint, uint_value};
+use crate::cap::{CapId, MAX_SAFE_INTEGER, REVOCATION_VERSION, as_str, as_uint, uint_value};
 use crate::error::AuthorityError;
 
 /// Largest accepted encoding of a signed notice.
@@ -31,7 +31,7 @@ impl RevocationNotice {
     fn to_value(&self) -> Result<Value, AuthorityError> {
         let at = u64::try_from(self.revoked_at_ms).map_err(|_| AuthorityError::BadValue)?;
         Ok(Value::Object(alloc::vec![
-            ("v".to_string(), uint_value(VERSION)?),
+            ("v".to_string(), uint_value(REVOCATION_VERSION)?),
             ("kid".to_string(), Value::String(self.kid.to_hex())),
             ("target".to_string(), Value::String(self.target.to_hex())),
             ("revoked_at_ms".to_string(), uint_value(at)?),
@@ -52,7 +52,7 @@ impl RevocationNotice {
                 .map(|(_, v)| v)
                 .ok_or(AuthorityError::BadShape)
         };
-        if as_uint(get("v")?).map_err(|_| AuthorityError::BadVersion)? != VERSION {
+        if as_uint(get("v")?).map_err(|_| AuthorityError::BadVersion)? != REVOCATION_VERSION {
             return Err(AuthorityError::BadVersion);
         }
         let kid = Kid::from_hex(as_str(get("kid")?)?).map_err(|_| AuthorityError::BadValue)?;

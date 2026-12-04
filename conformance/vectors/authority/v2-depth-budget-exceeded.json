@@ -1,0 +1,102 @@
+{
+  "v": 1,
+  "area": "authority",
+  "name": "v2-depth-budget-exceeded",
+  "input": {
+    "op": "verify_chain",
+    "chain": [
+      {
+        "cap": {
+          "epoch": 1,
+          "expires_at_ms": 10000000,
+          "kid": "b1f1515d964ca23d4f37283c507551d3",
+          "not_before_ms": 0,
+          "remaining": 2,
+          "resources": [
+            "tool:*"
+          ],
+          "rights": [
+            "delegate",
+            "execute"
+          ],
+          "subject": "7077ab625b165e3b4ee8fffbe5cf5f98",
+          "v": 2
+        },
+        "sig": "4a97222df611fad8ae28f2834cd898d860c2bd8e1322768bf6938e6c7af3865ccdca00dc327b62d79f6b5fc835f11e6b5aef9ca1491e6d60ea8ccea25a1ae00f"
+      },
+      {
+        "cap": {
+          "epoch": 1,
+          "expires_at_ms": 10000000,
+          "issuer_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+          "kid": "7077ab625b165e3b4ee8fffbe5cf5f98",
+          "not_before_ms": 0,
+          "parent": "5052f12eb55d7072908e0ebfa1a9153151989122585afc6cafb52f2396be2881",
+          "remaining": 1,
+          "resources": [
+            "tool:*"
+          ],
+          "rights": [
+            "delegate",
+            "execute"
+          ],
+          "subject": "39f9ab1601d27316d7639d7e6a60d7b2",
+          "v": 2
+        },
+        "sig": "ba88a15718ffc6d93963db13c5d766b7d7a4cc9bd1c1ac2e4ddde0b2ad8ad95f5d20d66438230edc2a8abbc9472d46f130849f157d0d3682e832a99d37fe9303"
+      },
+      {
+        "cap": {
+          "epoch": 1,
+          "expires_at_ms": 10000000,
+          "issuer_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+          "kid": "39f9ab1601d27316d7639d7e6a60d7b2",
+          "not_before_ms": 0,
+          "parent": "99f183437b9eec7bded6e7172c8f1a23da9c843570b9b2e95ea3845e35ca6ac6",
+          "remaining": 0,
+          "resources": [
+            "tool:*"
+          ],
+          "rights": [
+            "delegate",
+            "execute"
+          ],
+          "subject": "f1e39e24847dacc534b01cb04ff224dd",
+          "v": 2
+        },
+        "sig": "32c701a7cc57836afd4ae0b3aa7a731354de48cfe2ad431417a173a31d77d17d07ee785d9326f1ccaf29df6ea8bab1b860c11a1f7fe590e418281749e784ec0e"
+      },
+      {
+        "cap": {
+          "epoch": 1,
+          "expires_at_ms": 10000000,
+          "issuer_key": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+          "kid": "f1e39e24847dacc534b01cb04ff224dd",
+          "not_before_ms": 0,
+          "parent": "2984a0f9eec7436859c733c8526cd5d7cc84740af40e7f2b073ea8c188721450",
+          "remaining": 0,
+          "resources": [
+            "tool:*"
+          ],
+          "rights": [
+            "delegate",
+            "execute"
+          ],
+          "subject": "892f6889a7f98983a342ec8cac38db24",
+          "v": 2
+        },
+        "sig": "5e2e761f5bcc9016c6da0bbb2a258d92dee304d8100bf858adcf3364e4059c2a3c05fb1a027b2b98fe5427230f2aa9ce773d11b47bab7c775f3684dae6bb0f0c"
+      }
+    ],
+    "trusted_keys": [
+      "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+    ],
+    "now_ms": 1000000,
+    "min_epoch": 0,
+    "revoked": []
+  },
+  "expected": {
+    "error": "depth_exhausted"
+  },
+  "source": "E16 (ESCALATION.md, approved 2026-12-02): APS draft-04 section 4.2 not_before and depth counter; spec/authority.md. a third step below remaining 2 is refused, far below MAX_CHAIN_LEN"
+}

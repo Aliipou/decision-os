@@ -2,7 +2,8 @@
 //!
 //! `delegate` follows the oracle's clamping (`attenuation.py::AuthorityGraph.delegate`):
 //! the result is the intersection of what was asked and what the parent holds, with
-//! the expiry clamped to the parent's. It refuses where the oracle raises
+//! the expiry clamped to the parent's. E16: `not_before_ms` is raised to the parent's and
+//! `remaining` is clamped to the parent's minus one. It refuses where the oracle raises
 //! `AttenuationError`. The verifier never trusts these functions: it re-checks every
 //! rule in `chain::verify_chain`.
 
@@ -22,8 +23,12 @@ pub struct Grant {
     pub subject: String,
     pub resources: Vec<String>,
     pub rights: RightSet,
+    /// Start of the validity interval (inclusive), unix ms.
+    pub not_before_ms: i64,
     pub expires_at_ms: i64,
     pub epoch: u64,
+    /// Delegation budget (0..=255): how many further delegation steps may follow.
+    pub remaining: u8,
 }
 
 fn canonical_resources(items: &[String]) -> Vec<String> {
@@ -40,8 +45,10 @@ pub fn issue_root(root: &SigningKey, grant: &Grant) -> Result<SignedCapability, 
         grant.subject.clone(),
         canonical_resources(&grant.resources),
         grant.rights,
+        grant.not_before_ms,
         grant.expires_at_ms,
         grant.epoch,
+        grant.remaining,
         Link::Root,
     )?;
     SignedCapability::sign(cap, root)
@@ -59,9 +66,15 @@ pub fn delegate(
     if now_unix_ms >= p.expires_at_ms() {
         return Err(AuthorityError::Expired);
     }
+    if now_unix_ms < p.not_before_ms() {
+        return Err(AuthorityError::NotYetValid);
+    }
     if !p.rights().contains(Right::Delegate) {
         return Err(AuthorityError::ParentLacksDelegate);
     }
+    let Some(max_remaining) = p.remaining().checked_sub(1) else {
+        return Err(AuthorityError::DepthExhausted);
+    };
     if holder.kid().to_hex() != p.subject() {
         return Err(AuthorityError::IssuerNotParentSubject);
     }
@@ -80,14 +93,21 @@ pub fn delegate(
     if now_unix_ms >= expires_at_ms {
         return Err(AuthorityError::WouldMintExpired);
     }
+    let not_before_ms = grant.not_before_ms.max(p.not_before_ms());
+    if not_before_ms >= expires_at_ms {
+        return Err(AuthorityError::EmptyAfterAttenuation);
+    }
     let epoch = grant.epoch.max(p.epoch());
+    let remaining = grant.remaining.min(max_remaining);
     let cap = Capability::new(
         holder.kid(),
         grant.subject.clone(),
         resources,
         rights,
+        not_before_ms,
         expires_at_ms,
         epoch,
+        remaining,
         Link::Delegated {
             parent: *parent.id(),
             issuer_key: Box::new(holder.verifying_key()),

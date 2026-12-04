@@ -1,7 +1,7 @@
 {
   "v": 1,
   "command": ["./adapter"],
-  "required": ["selftest", "audit", "jcs", "meet", "sign", "policy", "llm", "install"],
+  "required": ["selftest", "audit", "jcs", "meet", "sign", "policy", "llm", "install", "authority"],
   "unsupported_ok": [],
   "oracle": false
 }

@@ -1,0 +1,59 @@
+{
+  "v": 1,
+  "area": "authority",
+  "name": "v2-not-before-lowered",
+  "input": {
+    "op": "verify_chain",
+    "chain": [
+      {
+        "cap": {
+          "epoch": 1,
+          "expires_at_ms": 10000000,
+          "kid": "b1f1515d964ca23d4f37283c507551d3",
+          "not_before_ms": 999990,
+          "remaining": 1,
+          "resources": [
+            "tool:*"
+          ],
+          "rights": [
+            "delegate",
+            "execute"
+          ],
+          "subject": "7077ab625b165e3b4ee8fffbe5cf5f98",
+          "v": 2
+        },
+        "sig": "b233cdcb28ebc6bc04f8c650a1f5fab5ce33e1079a7c87c8d97858754a81b57abcaecda057bc23978e5370b7094612208f595fec0761d413638cce6971a8b905"
+      },
+      {
+        "cap": {
+          "epoch": 1,
+          "expires_at_ms": 10000000,
+          "issuer_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+          "kid": "7077ab625b165e3b4ee8fffbe5cf5f98",
+          "not_before_ms": 999980,
+          "parent": "4f192cbea2f853e7cb15bca48f2d37fd0ad7510e6cc3a8225d06620a8badc2ef",
+          "remaining": 0,
+          "resources": [
+            "tool:a"
+          ],
+          "rights": [
+            "execute"
+          ],
+          "subject": "agent:x",
+          "v": 2
+        },
+        "sig": "3bed4f54b4cd7beae245175af1c4c350dda2469cc115d5f3f179508ba90270508bf81e2e3480e123faae344a25430ec798262db42e2fe7f04bc18077444cda0b"
+      }
+    ],
+    "trusted_keys": [
+      "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+    ],
+    "now_ms": 1000000,
+    "min_epoch": 0,
+    "revoked": []
+  },
+  "expected": {
+    "error": "not_before_lowered"
+  },
+  "source": "E16 (ESCALATION.md, approved 2026-12-02): APS draft-04 section 4.2 not_before and depth counter; spec/authority.md. child starts before its parent although both are live: attenuation refuses"
+}

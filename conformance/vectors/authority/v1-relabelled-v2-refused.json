@@ -1,0 +1,37 @@
+{
+  "v": 1,
+  "area": "authority",
+  "name": "v1-relabelled-v2-refused",
+  "input": {
+    "op": "verify_chain",
+    "chain": [
+      {
+        "cap": {
+          "epoch": 1,
+          "expires_at_ms": 10000000,
+          "kid": "b1f1515d964ca23d4f37283c507551d3",
+          "resources": [
+            "tool:*"
+          ],
+          "rights": [
+            "delegate",
+            "execute"
+          ],
+          "subject": "agent:x",
+          "v": 2
+        },
+        "sig": "c8a3296205875da5af613e2a672269b142d61c0c89ac65b750d68d963f6ea245de96b43b9a57f41d60a7630808246730c5e679b1d1307fa118f9c3cd752a0004"
+      }
+    ],
+    "trusted_keys": [
+      "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+    ],
+    "now_ms": 1000000,
+    "min_epoch": 0,
+    "revoked": []
+  },
+  "expected": {
+    "error": "bad_shape"
+  },
+  "source": "E16 (ESCALATION.md, approved 2026-12-02): APS draft-04 section 4.2 not_before and depth counter; spec/authority.md. changing only v leaves the body without not_before_ms and remaining"
+}

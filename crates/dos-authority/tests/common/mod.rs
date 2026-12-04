@@ -9,7 +9,9 @@
 
 use std::cell::Cell;
 
-use dos_authority::cap::{CapId, Capability, Link, Right, RightSet, SignedCapability};
+use dos_authority::cap::{
+    CapId, Capability, Link, MAX_REMAINING, Right, RightSet, SignedCapability,
+};
 use dos_authority::mint::{Grant, delegate, issue_root};
 use dos_authority::{
     AuthorityError, OwnerKind, TrustAnchor, TrustAnchors, ValidChain, verify_chain,
@@ -158,8 +160,27 @@ pub fn grant(subject: &str, resources: &[&str], rs: &[Right], exp: i64, epoch: u
         subject: subject.to_string(),
         resources: resources.iter().map(|s| s.to_string()).collect(),
         rights: rights(rs),
+        not_before_ms: 0,
         expires_at_ms: exp,
         epoch,
+        remaining: MAX_REMAINING,
+    }
+}
+
+/// [`grant`] with an explicit validity start and delegation budget (E16).
+pub fn grant_full(
+    subject: &str,
+    resources: &[&str],
+    rs: &[Right],
+    not_before: i64,
+    exp: i64,
+    epoch: u64,
+    remaining: u8,
+) -> Grant {
+    Grant {
+        not_before_ms: not_before,
+        remaining,
+        ..grant(subject, resources, rs, exp, epoch)
     }
 }
 
@@ -196,7 +217,9 @@ pub fn err(chain: &[SignedCapability]) -> AuthorityError {
     verify(chain).expect_err("chain must refuse")
 }
 
-/// Builds a raw link body and signs it with `signer`, bypassing every minting rule.
+/// Builds a raw link body and signs it with `signer`, bypassing every minting rule. The
+/// E16 members take neutral values: `not_before_ms` 0 and `remaining` the parent's minus
+/// one (255 for a root), so a forged link tests only the dimensions it names.
 #[allow(clippy::too_many_arguments)]
 pub fn forge(
     signer: &SigningKey,
@@ -205,6 +228,27 @@ pub fn forge(
     rs: &[Right],
     exp: i64,
     epoch: u64,
+    parent: Option<&SignedCapability>,
+) -> SignedCapability {
+    let remaining = parent.map_or(MAX_REMAINING, |p| {
+        p.capability().remaining().saturating_sub(1)
+    });
+    forge_full(
+        signer, subject, resources, rs, 0, exp, epoch, remaining, parent,
+    )
+}
+
+/// [`forge`] with an explicit `not_before_ms` and `remaining` (E16).
+#[allow(clippy::too_many_arguments)]
+pub fn forge_full(
+    signer: &SigningKey,
+    subject: &str,
+    resources: &[&str],
+    rs: &[Right],
+    not_before: i64,
+    exp: i64,
+    epoch: u64,
+    remaining: u8,
     parent: Option<&SignedCapability>,
 ) -> SignedCapability {
     let link = match parent {
@@ -221,8 +265,10 @@ pub fn forge(
         subject.to_string(),
         res,
         rights(rs),
+        not_before,
         exp,
         epoch,
+        remaining,
         link,
     )
     .unwrap();
