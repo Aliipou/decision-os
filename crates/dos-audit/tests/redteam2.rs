@@ -6,6 +6,8 @@
     clippy::indexing_slicing
 )]
 
+mod support;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -125,6 +127,31 @@ fn append_raw(p: &Path, bytes: &[u8]) {
     f.write_all(bytes).unwrap();
 }
 
+// ---------------------------------------------------------------- external anchor (E10 E-A1)
+
+/// Config with an external (remote HTTP) anchor; the file anchor stays as a mirror.
+fn external(url: &str) -> AnchorConfig {
+    AnchorConfig::from_vars(|k: &str| (k == "DOS_AUDIT_ANCHOR_URL").then(|| url.to_string()))
+        .unwrap()
+}
+
+fn fill_external(path: &Path, url: &str, n: usize) -> FileSink {
+    let sink = FileSink::open_configured(path, &SECRET, &external(url)).unwrap();
+    for i in 0..n {
+        let e = format!(r#"{{"actor":"a","tool":"t{i}","verdict":"ALLOW"}}"#);
+        sink.append(e.as_bytes()).unwrap();
+    }
+    sink
+}
+
+/// Strict verification against the head held by the external anchor at `url`.
+fn external_verify(p: &Path, url: &str) -> Result<Verified, VerifyError> {
+    let k = keys();
+    let head = read_external_head(&external(url), &k, 0)?;
+    assert!(head.is_some(), "the external anchor holds no head");
+    verify_file(p, &opts(&k, false, head))
+}
+
 // ---------------------------------------------------------------- truncation / rollback
 
 #[test]
@@ -194,10 +221,36 @@ fn h03_wipe_log_and_delete_anchor_verifies() {
 }
 
 #[test]
-#[ignore = "accepted limit, needs an external anchor, see ESCALATION.md E-A1"]
 fn h04_anchor_rollback_with_matching_truncation_verifies() {
-    // Documented limitation of FileAnchor (anchor.rs doc comment); recorded as residual.
+    // E-A1 (decided 2026-12-02): with an external anchor configured, rolling back the log
+    // and the file anchor together is detected. The file-only limit is kept documented in
+    // `h04_file_only_limit_is_documented`.
+    let srv = support::AnchorServer::start();
+    let url = srv.url("h04");
     let p = tmp("h04");
+    let s = fill_external(&p, &url, 2);
+    let old_anchor = std::fs::read(anchor_of(&p)).unwrap();
+    for _ in 0..3 {
+        s.append(b"{}").unwrap();
+    }
+    keep_lines(&p, 2);
+    std::fs::write(anchor_of(&p), old_anchor).unwrap();
+    let v = external_verify(&p, &url);
+    assert!(
+        v.is_err(),
+        "rolled-back anchor + truncated log verifies: {v:?}"
+    );
+    assert_eq!(v.unwrap_err().kind, VerifyErrorKind::Truncated);
+    // The sink refuses to continue the rolled-back log too.
+    assert!(s.append(b"{}").is_err());
+}
+
+#[test]
+fn h04_file_only_limit_is_documented() {
+    // The accepted limit of the file anchor alone (ESCALATION.md E10, E-A1): a rollback of
+    // log and anchor file together verifies. This is why production mode refuses to start
+    // with only the file anchor.
+    let p = tmp("h04f");
     let s = fill(&p, 2);
     let old_anchor = std::fs::read(anchor_of(&p)).unwrap();
     for _ in 0..3 {
@@ -205,11 +258,16 @@ fn h04_anchor_rollback_with_matching_truncation_verifies() {
     }
     keep_lines(&p, 2);
     std::fs::write(anchor_of(&p), old_anchor).unwrap();
-    let v = anchored_verify(&p, false);
     assert!(
-        v.is_err(),
-        "rolled-back anchor + truncated log verifies: {v:?}"
+        anchored_verify(&p, false).is_ok(),
+        "file-only rollback is now detected: update ESCALATION.md E10 and this test"
     );
+    let prod = AnchorConfig::from_vars(|k: &str| {
+        (k == "DOS_AUDIT_MODE").then(|| "production".to_string())
+    })
+    .unwrap();
+    assert_eq!(prod.check(), Err(ConfigError::FileOnlyInProduction));
+    assert!(FileSink::open_configured(tmp("h04p"), &SECRET, &prod).is_err());
 }
 
 // ---------------------------------------------------------------- sink trusts the tail
@@ -321,8 +379,10 @@ fn h06c_windows_reader_without_share_delete_on_anchor() {
 // ---------------------------------------------------------------- locking / paths
 
 #[test]
-#[ignore = "accepted limit: lock identity is the lock path; hard links need file ids (unsafe), see ESCALATION.md E-A2"]
 fn h07_hard_linked_log_path_forks_the_chain() {
+    // E-A2 (decided 2026-12-02): a log with more than one hard link is refused on every
+    // append (checked on the handle, under the lock), so two names never fork the chain.
+    // `h07b` pins the refusal itself.
     let p = tmp("h07");
     drop(FileSink::open(&p, &SECRET).unwrap());
     let alias = p.with_file_name("alias.jsonl");
@@ -344,6 +404,32 @@ fn h07_hard_linked_log_path_forks_the_chain() {
     let k = keys();
     let v = verify_file(&p, &opts(&k, false, None));
     assert!(v.is_ok(), "two lock files for one log: chain forked: {v:?}");
+}
+
+#[test]
+fn h07b_hard_linked_log_refuses_every_append_until_unlinked() {
+    // E-A2: the refusal behind h07. Appends through either name fail and write nothing;
+    // removing the second link makes the log writable again with its chain intact.
+    let p = tmp("h07b");
+    let s = FileSink::open(&p, &SECRET).unwrap();
+    s.append(b"{}").unwrap();
+    let alias = p.with_file_name("alias.jsonl");
+    std::fs::hard_link(&p, &alias).unwrap();
+    let b = FileSink::open(&alias, &SECRET).unwrap();
+    let before = std::fs::read(&p).unwrap();
+    assert!(s.append(b"{}").is_err(), "append through the original name");
+    assert!(b.append(b"{}").is_err(), "append through the hard link");
+    assert!(
+        FileSink::open_with_anchor(&p, &SECRET, None)
+            .unwrap()
+            .append(b"{}")
+            .is_err(),
+        "append through an unanchored sink"
+    );
+    assert_eq!(std::fs::read(&p).unwrap(), before, "bytes written");
+    std::fs::remove_file(&alias).unwrap();
+    s.append(b"{}").unwrap();
+    assert_eq!(anchored_verify(&p, false).unwrap().entries, 2);
 }
 
 #[test]
@@ -896,22 +982,27 @@ fn a02_splice_two_logs_signed_with_the_same_key_is_detected() {
 }
 
 #[test]
-#[ignore = "accepted limit, needs an external anchor, see ESCALATION.md E-A1"]
 fn a02b_whole_log_and_anchor_substituted_from_another_log_with_the_same_key() {
-    // Entries and anchor bind no log identity (path, log id), so a log+anchor pair from
-    // another log sharing the key (staging, a rotated file) replaces this one undetected.
+    // E-A1 (decided 2026-12-02): each log has its own external anchor (its own URL, which is
+    // also the log id inside the signed head), so a log+anchor pair copied from another log
+    // under the same key is detected.
+    let srv = support::AnchorServer::start();
+    let (ua, ub) = (srv.url("a02c"), srv.url("a02d"));
     let a = tmp("a02c");
     let b = tmp("a02d");
-    drop(fill(&a, 6));
-    let sb = FileSink::open(&b, &SECRET).unwrap();
+    drop(fill_external(&a, &ua, 6));
+    let sb = FileSink::open_configured(&b, &SECRET, &external(&ub)).unwrap();
     sb.append(br#"{"tool":"harmless"}"#).unwrap();
     std::fs::copy(&b, &a).unwrap();
     std::fs::copy(anchor_of(&b), anchor_of(&a)).unwrap();
-    let v = anchored_verify(&a, false);
+    let v = external_verify(&a, &ua);
     assert!(
         v.is_err(),
         "log+anchor of another log with the same key verified: {v:?}"
     );
+    // Copying b's external head into a's slot does not help: the log id is signed.
+    srv.set_object("a02c", srv.object("a02d").unwrap());
+    assert!(read_external_head(&external(&ua), &keys(), 0).is_err());
 }
 
 #[test]
@@ -934,10 +1025,12 @@ fn a03_old_anchor_replay() {
 }
 
 #[test]
-#[ignore = "accepted limit, needs an external anchor, see ESCALATION.md E-A1"]
 fn a03b_old_anchor_with_matching_truncation_through_the_cli() {
+    // E-A1 (decided 2026-12-02): the CLI checks the external anchor (`--anchor-url`).
+    let srv = support::AnchorServer::start();
+    let url = srv.url("a03c");
     let p = tmp("a03c");
-    let s = fill(&p, 2);
+    let s = fill_external(&p, &url, 2);
     let old = std::fs::read(anchor_of(&p)).unwrap();
     s.append(b"{}").unwrap();
     // Old anchor + log truncated to it, through the CLI.
@@ -951,12 +1044,15 @@ fn a03b_old_anchor_with_matching_truncation_through_the_cli() {
         &pubhex(),
         "--anchor-file",
         ap.to_str().unwrap(),
+        "--anchor-url",
+        &url,
     ]);
     assert_ne!(
         o.status.code(),
         Some(0),
         "CLI accepted a replayed old anchor + truncated log"
     );
+    assert!(String::from_utf8_lossy(&o.stderr).contains("truncated"));
 }
 
 /// The oracle's `json.dumps(entry)` line and `_hash` (sorted, compact, ASCII).
@@ -997,9 +1093,13 @@ fn a04_log_minted_from_the_python_recipe() {
         &pubhex(),
         "--python-compat",
     ]);
-    // `--python-compat` without an anchor exists to read unsigned oracle logs; it accepts
-    // this log by design (ESCALATION.md E-A3). The sink and the anchored check refuse it.
-    let _ = o;
+    // E-A3 (decided 2026-12-02): `--python-compat` needs a trust root (an anchor or a
+    // signed import manifest); without one it refuses.
+    assert_ne!(
+        o.status.code(),
+        Some(0),
+        "compat verification without anchor or manifest accepted a keyless minted log"
+    );
     assert!(
         r.is_err() && v.is_err(),
         "keyless minted log: sink signed onto it ({r:?}); compat+anchor {v:?}"
