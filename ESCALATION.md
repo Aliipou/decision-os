@@ -283,3 +283,23 @@ This changes U-EXPIRY and U-CHAIN, so it needs the owner's approval before any c
   ignore, expiry 2026-12-29) and `scripts/check-oracle-lock-expiry.sh`. To adopt it, point the
   `supply-chain` job in `oracle-sluicegate-ci.yml` at that file and add `--ignore RUSTSEC-2026-0573`
   to its `cargo audit` step.
+
+## Update 2026-12-02: E15 decided and closed
+
+- **E15: decided by the owner (Ali, 2026-12-02): `verify_chain` is owned-only now.**
+  Implemented on `task/e15-owned` (not merged; design `design/e15-owned.md`, evidence
+  `status/e15-owned.md`). `verify_chain` takes `TrustAnchors` and always requires a human
+  anchor whose well formed, non-empty domain covers every root resource;
+  `verify_chain_owned` and `BuiltinPdp::decide_owned` are removed and `BuiltinPdp::decide`
+  takes anchors. No unscoped public path remains (a `KeyStore`-only call is a compile
+  error, pinned by a `compile_fail,E0277` doctest). No other workspace crate calls
+  dos-authority, and no conformance vector encodes chain verification, so no vector is
+  superseded. Lean: no theorem statement edited or deleted. `verifyOwned` in
+  `formal/authority/Authority.lean` models the Rust `verify_chain` (its theorems
+  `owned_chain_within_domain` and the refusal theorems are unchanged and check); new
+  `grantsOwned` models `decide`; added `grants_within_domain`, `root_outside_domain_refused`,
+  lifts of every chain refusal to the owned verifier, per-guard witnesses. Every Lean file
+  checks locally with Lean 4.36.0 and prints only `propext`, `Quot.sound`,
+  `Classical.choice`. Status: **E15 implemented** (PR into `rust/integrate`, not merged).
+  Still to confirm: the new Kani harness in CI (no Kani locally), and the red-team and
+  verifier rounds of the protocol.

@@ -11,7 +11,9 @@ use std::cell::Cell;
 
 use dos_authority::cap::{CapId, Capability, Link, Right, RightSet, SignedCapability};
 use dos_authority::mint::{Grant, delegate, issue_root};
-use dos_authority::{AuthorityError, ValidChain, verify_chain};
+use dos_authority::{
+    AuthorityError, OwnerKind, TrustAnchor, TrustAnchors, ValidChain, verify_chain,
+};
 use dos_core::canon::{self, Value};
 use dos_core::sign::SigningKey;
 use dos_core::store::{KeyStore, RevocationSource, StoreError};
@@ -38,11 +40,15 @@ pub fn kid_of(k: &SigningKey) -> String {
     k.kid().to_hex()
 }
 
-/// A KeyStore holding the given public keys; `fail` makes every call an error.
+/// A KeyStore holding the given public keys; `fail` makes every call an error. It is also
+/// the chain's trust anchors (E15: `verify_chain` is owned-only): every key is an anchor
+/// of owner `kind` with `domain`, by default a human owning everything (`*`).
 pub struct Keys {
     pub keys: Vec<(String, [u8; 32])>,
     pub fail: bool,
     pub raw: Vec<(String, [u8; 32])>,
+    pub kind: OwnerKind,
+    pub domain: Vec<String>,
 }
 
 impl Keys {
@@ -54,7 +60,15 @@ impl Keys {
                 .collect(),
             fail: false,
             raw: Vec::new(),
+            kind: OwnerKind::Human,
+            domain: vec!["*".to_string()],
         }
+    }
+    /// The same keys as anchors of owner `kind` with `domain`.
+    pub fn owned_by(mut self, kind: OwnerKind, domain: &[&str]) -> Keys {
+        self.kind = kind;
+        self.domain = domain.iter().map(|s| s.to_string()).collect();
+        self
     }
     pub fn none() -> Keys {
         Keys::trusting(&[])
@@ -72,6 +86,16 @@ impl KeyStore for Keys {
             .chain(self.raw.iter())
             .find(|(k, _)| k == kid)
             .map(|(_, v)| *v))
+    }
+}
+
+impl TrustAnchors for Keys {
+    fn anchor(&self, kid: &str, now: i64) -> Result<Option<TrustAnchor>, StoreError> {
+        Ok(self.verifying_key(kid, now)?.map(|key| TrustAnchor {
+            key,
+            domain: self.domain.clone(),
+            kind: self.kind,
+        }))
     }
 }
 
