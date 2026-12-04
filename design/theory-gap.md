@@ -343,6 +343,38 @@ E6. Conformance infrastructure is 3,400 source lines (about 17% of the workspace
 proportion is reasonable for a parity rewrite, but once the decision semantics move to Formal
 Core v2 (Q3, Q4), most of it should test the specification, not the oracle.
 
+## 6c. Should Decision OS be a guardrail or a constitutional-AI system instead?
+
+No, for reasons the theory itself gives, but both have a bounded place next to it.
+
+Guardrails (an LLM or classifier that judges prompts, outputs or tool calls) are probabilistic
+and can be deceived by the same inputs they judge. The theory rejects exactly this: "adding
+more example cases is not a defence; finite axioms are" and the machine "can be deceived by
+humans". A guardrail cannot give a proof, cannot be verified, and fails open on the inputs it
+has not seen. Constitutional AI and RLHF act at training time on the model's dispositions. The
+theory's comparison section says the difference precisely: Constitutional AI tells the model to
+revise its answers; the theory says an action that has not passed the filters is not permitted
+to execute at all. Training changes what a model tends to do; it cannot guarantee what it
+cannot do, and the book's claim of a "faithful AI immune from sin" through training has no
+mechanism that could make it a guarantee.
+
+So the guarantee must come from a deterministic reference monitor on effects: the
+authorization layer described in this document. The bounded roles for the other two:
+
+- A model may PROPOSE, never PERMIT. Intent parsing, effect classification for unknown tools,
+  and the plain-language rendering of what a human is asked to approve can use a model, but
+  its output can only add DEFER or DENY reasons or fill a field that a human then confirms.
+  It can never produce an ALLOW, widen a scope, or assert ownership or consent.
+- Training an agent on the same rules (a constitution derived from Formal Core v2) is useful
+  to make it cooperate, so it asks first and triggers fewer DEFERs. It is a usability layer,
+  never part of the guarantee, and the gate must behave the same whatever the agent was
+  trained on.
+
+Positioning that follows: Decision OS is an authorization and execution layer for agents
+(closer to a capability system and a reference monitor than to a safety classifier). It should
+say so publicly, and it can sit underneath any guardrail or constitutional-AI product without
+competing with it.
+
 ## 7. A better way to implement
 
 The current shape is a tool-call firewall (a proxy that classifies tool names against a TOML
