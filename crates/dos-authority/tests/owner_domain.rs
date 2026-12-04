@@ -15,7 +15,6 @@ use dos_authority::cap::{Right, RightSet, SignedCapability, covers, resource_is_
 use dos_authority::mint::{delegate, issue_root};
 use dos_authority::{
     AuthorityError as E, BuiltinPdp, OwnerKind, Request, TrustAnchor, TrustAnchors, verify_chain,
-    verify_chain_owned,
 };
 use dos_core::store::StoreError;
 use proptest::prelude::*;
@@ -59,7 +58,7 @@ impl TrustAnchors for Anchors {
 }
 
 fn owned(chain: &[SignedCapability], a: &Anchors) -> Result<dos_authority::ValidChain, E> {
-    verify_chain_owned(chain, a, &Revs::clean(), NOW)
+    verify_chain(chain, a, &Revs::clean(), NOW)
 }
 
 fn refs(v: &[String]) -> Vec<&str> {
@@ -184,14 +183,32 @@ fn wrong_root_key_is_not_masked_by_the_domain() {
 }
 
 #[test]
-fn legacy_path_is_unchanged() {
-    // No domain configured anywhere: verify_chain behaves as before.
+fn no_unscoped_path_remains() {
+    // E15 (decided 2026-12-02): the former unscoped `verify_chain` is gone. The same
+    // trusted key verifies only as a human anchor whose domain covers the root; the
+    // "everything" owner must be written as an explicit `*` domain.
     let chain = chain3();
-    assert!(verify_chain(&chain, &Keys::trusting(&[&root()]), &Revs::clean(), NOW).is_ok());
+    let star = Keys::trusting(&[&root()]);
+    assert!(verify_chain(&chain, &star, &Revs::clean(), NOW).is_ok());
+    let narrow = Keys::trusting(&[&root()]).owned_by(OwnerKind::Human, &["file:*"]);
+    assert_eq!(
+        verify_chain(&chain, &narrow, &Revs::clean(), NOW).unwrap_err(),
+        E::RootOutsideDomain
+    );
+    let machine = Keys::trusting(&[&root()]).owned_by(OwnerKind::Machine, &["*"]);
+    assert_eq!(
+        verify_chain(&chain, &machine, &Revs::clean(), NOW).unwrap_err(),
+        E::MachineRoot
+    );
+    let empty = Keys::trusting(&[&root()]).owned_by(OwnerKind::Human, &[]);
+    assert_eq!(
+        verify_chain(&chain, &empty, &Revs::clean(), NOW).unwrap_err(),
+        E::EmptyDomain
+    );
 }
 
 #[test]
-fn pdp_decide_owned_denies_outside_and_allows_inside() {
+fn pdp_decide_denies_outside_and_allows_inside() {
     let chain = chain3();
     let req = Request {
         actor: "agent:x",
@@ -203,11 +220,11 @@ fn pdp_decide_owned_denies_outside_and_allows_inside() {
     };
     let pdp = BuiltinPdp::new(Vec::new(), true);
     let revs = Revs::clean();
-    let ok = pdp.decide_owned(&chain, &req, &Anchors::human(&["tool:*"]), &revs, NOW);
+    let ok = pdp.decide(&chain, &req, &Anchors::human(&["tool:*"]), &revs, NOW);
     assert_eq!(ok.reason, "granted");
-    let no = pdp.decide_owned(&chain, &req, &Anchors::human(&["file:*"]), &revs, NOW);
+    let no = pdp.decide(&chain, &req, &Anchors::human(&["file:*"]), &revs, NOW);
     assert_eq!(no.reason, E::RootOutsideDomain.code());
-    let machine = pdp.decide_owned(
+    let machine = pdp.decide(
         &chain,
         &req,
         &Anchors::one(&["*"], OwnerKind::Machine),
@@ -269,15 +286,18 @@ proptest! {
         }
     }
 
-    /// Owned verification is stricter than the unscoped one, and a machine anchor never
-    /// verifies whatever the domain.
+    /// Since E15 there is no unscoped verifier to compare with: a chain verified under any
+    /// domain verifies under the explicit `*` domain (the widest one), the `*` human anchor
+    /// verifies every well formed root, and a machine anchor never verifies whatever the
+    /// domain.
     #[test]
-    fn owned_implies_unscoped_and_machine_never(domain in dres_vec(), root_res in dres_vec()) {
+    fn owned_implies_star_domain_and_machine_never(domain in dres_vec(), root_res in dres_vec()) {
         let Ok(c) = issue_root(&root(), &grant("agent:x", &refs(&root_res), &X, FAR, 1)) else { return Ok(()); };
         let chain = [c];
         if owned(&chain, &Anchors::human(&refs(&domain))).is_ok() {
             prop_assert!(verify_chain(&chain, &Keys::trusting(&[&root()]), &Revs::clean(), NOW).is_ok());
         }
+        prop_assert!(owned(&chain, &Anchors::human(&["*"])).is_ok());
         prop_assert!(owned(&chain, &Anchors::one(&refs(&domain), OwnerKind::Machine)).is_err());
     }
 }
