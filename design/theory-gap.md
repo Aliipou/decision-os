@@ -286,6 +286,63 @@ theory values few, clear rules; the codebase has several partial copies of them.
 one specification (Formal Core v2), one Rust implementation, and everything else archived or
 reduced to a reference adapter once parity on wire formats is reached.
 
+## 6b. Evidence from the code (measured on rust/integrate 7c82417)
+
+| Crate | Source lines | Test lines | Used by the shipped binary? |
+|---|---|---|---|
+| dos-install | 2916 | 863 | yes |
+| dos-decision | 2634 | 468 | yes (the live decision engine) |
+| dos-conformance | 2254 | 1811 | no (test infrastructure) |
+| dos-core | 2110 | 2335 | yes |
+| dos-llm | 2087 | 272 | no |
+| dos-exec | 1622 | 940 | yes |
+| dos-authority | 1593 | 2435 | no |
+| dos-core-adapter | 1124 | 0 | no (test infrastructure) |
+| dos-ui | 1042 | 835 | yes |
+| dos-audit | 952 | 2624 | yes |
+| dos-store | 819 | 1157 | no |
+| dos-pep | 580 | 1358 | no |
+| dos-cli | 432 | 918 | yes |
+| dos-gateway | 431 | 794 | yes |
+
+E1. Effort is inverted. dos-authority, dos-pep and dos-store (about 3,000 source lines and
+about 5,000 test lines, plus every Lean and Kani artifact) are not used by the shipped binary.
+dos-store, the replay defence, has no user at all, yet it pulls in bundled C sqlite. The crate
+that actually decides every live call, dos-decision, has the weakest test ratio in the
+workspace (468 test lines for 2634 source lines, 0.18), and its 331 conformance vectors test
+parity with the Python oracle, not correctness under the theory.
+
+E2. The live decision engine is mostly a port of Python's standard library. Of dos-decision's
+2,634 lines, path.rs (508, Python posixpath and ntpath semantics including expandvars), py.rs
+(282, Python repr and json formatting), glob.rs (253, Python fnmatch) and toml10.rs (119, a
+TOML 1.0 subset) exist to reproduce oracle behaviour. Security semantics are being defined by
+the quirks of another language's standard library.
+
+E3. The path matcher is lexical and environment dependent. dos-decision never resolves
+symlinks, so `projects/link/../x` is judged as `projects/x` while the filesystem resolves it
+through the link, which can point anywhere: a write the policy allowed under `projects/*` can
+land outside it. And the live gateway builds its path environment from the whole process
+environment (`std::env::vars()` in dos-gateway/src/engine.rs line 32), so the same call can be
+judged differently on two machines or after an environment change. Both are inherent to a gate
+that judges argument strings instead of performing the effect itself (B3: a broker that opens
+files with beneath-only resolution, for example via the cap-std crate or openat2
+RESOLVE_BENEATH, removes the class).
+
+E4. The largest crate is a config-file rewriter. dos-install (2,916 lines) rewrites third-party
+MCP client configuration files and mirrors the oracle's formatting down to Python float repr
+(RT-INSTALL-7). That is the highest-risk surface for corrupting user data, and byte parity with
+an old Python tool is not a requirement of the theory. A smaller design (one wrapper entry per
+server, written through each client's own documented format, with a backup and a verified
+round trip) would be easier to make correct.
+
+E5. Model-API gating exists but is not shipped. dos-llm (2,087 lines, 272 test lines) gates tool
+calls inside model responses, which is the path most agents actually use, yet it is only
+reachable from the conformance adapter.
+
+E6. Conformance infrastructure is 3,400 source lines (about 17% of the workspace). That
+proportion is reasonable for a parity rewrite, but once the decision semantics move to Formal
+Core v2 (Q3, Q4), most of it should test the specification, not the oracle.
+
 ## 7. A better way to implement
 
 The current shape is a tool-call firewall (a proxy that classifies tool names against a TOML
