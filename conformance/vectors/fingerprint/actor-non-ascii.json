@@ -1,0 +1,18 @@
+{
+  "v": 1,
+  "area": "fingerprint",
+  "name": "actor-non-ascii",
+  "input": {
+    "op": "fingerprint",
+    "action_json": "{\"actor\":\"\u00c5sa\",\"tool\":\"t\"}"
+  },
+  "expected": {
+    "ok": "e40ae977bce618c9b253702c39b1861394540605688e210cc6cb4b83893df069"
+  },
+  "oracle_expected": {
+    "ok": "c77145055446f8b53565c4575b73f1f870caa97f4c9889f80926c98ea91d7a1f"
+  },
+  "gap": "DM-2",
+  "divergence": "the oracle hashes json.dumps output with ASCII escaping (\\uXXXX); JCS writes UTF-8",
+  "source": "RFC 8785"
+}

@@ -10,6 +10,8 @@ Areas:
   meet      {"op": "meet", "a": x, "b": y}       -> {"ok": compose.meet(x, y)}
             {"op": "parse", "s": x}              -> {"ok": compose.normalize(x)}
             {"op": "compose", "verdicts": [...]} -> {"ok": compose.compose([...])}
+  fingerprint {"op": "fingerprint", "action_json": s}
+                                         -> {"ok": kernel.action_fingerprint(json.loads(s))}
 Anything else answers {"unsupported": true}. Wrong input fields answer
 {"error": "invalid_input"}, an unknown op {"error": "unknown_op"}, and an exception
 raised by the oracle {"error": "oracle_exception"} (details on stderr).
@@ -98,9 +100,38 @@ def area_meet(inp):
     return {"error": "unknown_op"}
 
 
+_kernel = None
+
+
+def _load_kernel():
+    """The kernel needs `cryptography`; imported on first use so the selftest and meet
+    areas keep working without it."""
+    global _kernel
+    if _kernel is None:
+        import importlib
+
+        _kernel = importlib.import_module("decision_os_min.kernel")
+    return _kernel
+
+
+def area_fingerprint(inp):
+    op = inp.get("op") if isinstance(inp, dict) else None
+    if op == "fingerprint":
+        (text,) = _fields(inp, "action_json")
+        if not isinstance(text, str):
+            raise InvalidInput
+        # The oracle's own path: json.loads, then kernel.action_fingerprint. It has no
+        # refusal codes; anything it raises is reported as oracle_exception.
+        return {"ok": _load_kernel().action_fingerprint(json.loads(text))}
+    if not isinstance(op, str):
+        raise InvalidInput
+    return {"error": "unknown_op"}
+
+
 AREAS = {
     "selftest": area_selftest,
     "meet": area_meet,
+    "fingerprint": area_fingerprint,
 }
 
 

@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "area": "fingerprint",
+  "name": "payload-zero",
+  "input": {
+    "op": "fingerprint",
+    "action_json": "{\"tool\":\"t\",\"payload\":0}"
+  },
+  "expected": {
+    "error": "malformed_action"
+  },
+  "oracle_expected": {
+    "ok": "20b03844c5ef03709a3f46e0c2aef81c17092a6918702794c3efbe2ededbd888"
+  },
+  "divergence": "the oracle fingerprints whatever json.loads returns (no type checks, `x or default`); the spec refuses a field of the wrong type as malformed_action (0 or {} is {})",
+  "source": "crates/dos-core/src/fingerprint.rs"
+}

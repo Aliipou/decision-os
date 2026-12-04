@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "area": "fingerprint",
+  "name": "payload-float-tenth",
+  "input": {
+    "op": "fingerprint",
+    "action_json": "{\"tool\":\"t\",\"payload\":{\"n\":0.1}}"
+  },
+  "expected": {
+    "ok": "79749fddd81f691372cf7bf588fc9fa37767785ab5229fe74ad21bb7d665d837"
+  },
+  "source": "RFC 8785 3.2.2.3"
+}

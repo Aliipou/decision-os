@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "area": "fingerprint",
+  "name": "actor-null",
+  "input": {
+    "op": "fingerprint",
+    "action_json": "{\"actor\":null,\"tool\":\"t\"}"
+  },
+  "expected": {
+    "ok": "20b03844c5ef03709a3f46e0c2aef81c17092a6918702794c3efbe2ededbd888"
+  },
+  "oracle_expected": {
+    "ok": "ec67968ee7b0f0aa6a064cc588424cfe944c34a8b024c49ef1aa2817eed09c1f"
+  },
+  "divergence": "the oracle binds JSON null for the actor (get('actor', '') returns None)",
+  "source": "crates/dos-core/src/fingerprint.rs: null is the empty string"
+}

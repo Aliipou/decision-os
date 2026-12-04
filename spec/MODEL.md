@@ -16,7 +16,9 @@ What callers and enforcement points see.
    verifies under a trusted `kid`; the recomputed fingerprint matches; the verdict is
    permitting; the token is unexpired; obligations hold (LIMIT uses the transformed
    payload, CONTAIN checks the allowlist); the token is spent now, atomically, for the
-   first time. Every call writes exactly one audit entry before any effect.
+   first time. An audit entry is durable before any effect: a refused call writes
+   exactly one entry (`refused`), an executed call exactly two (`intent` before the
+   spend and the effect, `outcome` after them; owner decision E13.1).
 
 The decision is the only authority object. Anything else a caller holds (a token
 view, a capability id) is derived and never trusted on its own.

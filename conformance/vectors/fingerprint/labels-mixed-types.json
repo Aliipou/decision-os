@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "area": "fingerprint",
+  "name": "labels-mixed-types",
+  "input": {
+    "op": "fingerprint",
+    "action_json": "{\"tool\":\"t\",\"data_labels\":[1,\"a\"]}"
+  },
+  "expected": {
+    "error": "malformed_action"
+  },
+  "oracle_expected": {
+    "error": "oracle_exception"
+  },
+  "divergence": "the oracle's sorted() raises TypeError on int vs str",
+  "source": "crates/dos-core/src/fingerprint.rs"
+}

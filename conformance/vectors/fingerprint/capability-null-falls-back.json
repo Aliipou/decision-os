@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "area": "fingerprint",
+  "name": "capability-null-falls-back",
+  "input": {
+    "op": "fingerprint",
+    "action_json": "{\"capability\":null,\"tool\":\"send\"}"
+  },
+  "expected": {
+    "ok": "bb2a37c87805309bcea872938883de02145bd8a6ca6a4a94655ae0fbe88a8d85"
+  },
+  "source": "oracle kernel.action_fingerprint"
+}

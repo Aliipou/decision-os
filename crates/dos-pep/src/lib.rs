@@ -6,16 +6,20 @@
 //! now for the first time, with an audit entry durable before anything runs.
 //! Every call writes an entry; every error is a refusal (fail closed).
 //!
-//! No I/O and no clock of its own: stores are traits, time is `Request::now_unix_ms`.
-//! Spec: `design/pep.md`, `spec/MODEL.md`, `spec/sign.md`, `spec/verdict.md`.
+//! No I/O of its own: stores are traits. Wall time is `Request::now_unix_ms`; a monotonic
+//! source only bounds how far one call may move it (`clock_jump`, see `clock.rs`).
+//! Spec: `design/pep.md`, `design/e13-pep.md`, `spec/MODEL.md`, `spec/sign.md`,
+//! `spec/verdict.md`.
 #![forbid(unsafe_code)]
 
 mod audit;
 mod check;
+mod clock;
 mod code;
 mod value;
 
 pub use audit::unknown_outcomes;
+pub use clock::{DEFAULT_MAX_SKEW_MS, MonotonicClock, StdMonotonic};
 pub use code::{Class, Code};
 
 use audit::Digests;
@@ -25,7 +29,6 @@ use dos_core::store::{
 };
 use dos_core::verdict::Verdict;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicI64, Ordering};
 
 /// One call. `authority` and `evaluators` are the live verdicts at execution time; they
 /// are met with the signed verdict, so they can only lower it. `authority` has no
@@ -96,8 +99,9 @@ pub struct Pep<'a, K, R, S, A> {
     revocations: &'a R,
     spent: &'a S,
     audit: &'a A,
-    /// Highest `now` seen. Time never goes backwards for this PEP (U-EXPIRY).
-    high_water: AtomicI64,
+    /// Highest accepted `now` and its monotonic anchor (U-EXPIRY): time never goes
+    /// backwards for this PEP, and one call cannot move it more than the max skew ahead.
+    clock: clock::Clock<'a>,
 }
 
 impl<'a, K: KeyStore, R: RevocationSource, S: SpentStore, A: AuditSink> Pep<'a, K, R, S, A> {
@@ -107,15 +111,30 @@ impl<'a, K: KeyStore, R: RevocationSource, S: SpentStore, A: AuditSink> Pep<'a, 
             revocations,
             spent,
             audit,
-            high_water: AtomicI64::new(i64::MIN),
+            clock: clock::Clock::new(&clock::STD_MONOTONIC, DEFAULT_MAX_SKEW_MS),
         }
     }
 
-    fn clock(&self, now: i64) -> i64 {
+    /// Replaces the monotonic source and the max clock step (default: the process
+    /// monotonic clock and 5 minutes; a negative skew is 0). Call before the first
+    /// `execute`: it resets the high-water mark.
+    pub fn with_clock(mut self, mono: &'a dyn MonotonicClock, max_skew_ms: i64) -> Self {
+        self.clock = clock::Clock::new(mono, max_skew_ms);
+        self
+    }
+
+    /// The highest accepted `now`, if any call has passed the clock check.
+    pub fn high_water(&self) -> Option<i64> {
+        self.clock.high_water()
+    }
+
+    /// `None` is a clock jump. An out-of-range `now` is passed through untouched: the
+    /// pipeline refuses it as bad_time and it must not reach the clock state.
+    fn clock(&self, now: i64) -> Option<i64> {
         if !check::in_range(now) {
-            return now; // refused as bad_time; must not poison the high-water mark
+            return Some(now);
         }
-        self.high_water.fetch_max(now, Ordering::SeqCst).max(now)
+        self.clock.read(now)
     }
 
     fn refuse(&self, code: Code, now: i64, d: &Digests) -> Refusal {
@@ -132,7 +151,10 @@ impl<'a, K: KeyStore, R: RevocationSource, S: SpentStore, A: AuditSink> Pep<'a, 
         F: FnOnce(Permit<'_>) -> Result<T, E>,
     {
         let digests = Digests::of(req.decision, req.action, req.token_id);
-        let now = self.clock(req.now_unix_ms);
+        // Row 0: a clock jump is refused before anything else; the mark does not move.
+        let Some(now) = self.clock(req.now_unix_ms) else {
+            return Err(self.refuse(Code::ClockJump, req.now_unix_ms, &digests));
+        };
         let checked = check::run(self.keys, self.revocations, req, now)
             .map_err(|code| self.refuse(code, now, &digests))?;
         let intent = audit::intent(self.audit, &checked, now, &digests)

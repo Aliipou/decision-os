@@ -1,0 +1,101 @@
+# Design: E13 decisions for `dos-pep` (audit pair, fingerprint area, bounded clock step)
+
+Owner decision, 2026-12-02 (ESCALATION.md E13). Branch `task/e13-pep`.
+
+## Goal
+
+1. **Audit.** Keep two entries per executing call: `intent` before the spend, `outcome`
+   after. A refusal is one `refused` entry. After a crash an intent without an outcome is
+   listed by `unknown_outcomes`. U-AUDIT and `spec/MODEL.md` are reworded to say so.
+2. **Fingerprint.** One implementation, `dos_core::fingerprint` (commit 884fc3f), no private
+   copy anywhere else. New conformance area `fingerprint`, its vectors generated from the
+   Python oracle, answered by the Rust adapter and the oracle adapter, and re-derived from
+   the oracle in CI.
+3. **Clock.** The PEP refuses a `now` more than `max_skew_ms` (default 5 minutes) ahead of
+   `last accepted now + monotonic time elapsed since it was accepted`: refusal code
+   `clock_jump` (class Denied), audited, high-water mark unchanged. A `now` behind the
+   high-water mark is still clamped to it (a backwards clock cannot revive a token).
+
+Out of scope: Kani, fuzz and Lean for dos-pep (`task/pep-formal`), the `executor`
+conformance area, `RUST_REWRITE.md` (agent kit: it still says "one audit entry per
+execute"; only the owner edits it, on main).
+
+## Fingerprint area
+
+Request `{"op":"fingerprint","action_json":"<text>"}`. The action is passed as text, not as
+a JSON value, so the runner's re-serialization cannot change it (`1.0` stays `1.0`, a
+duplicate key reaches the implementation). Answer `{"ok":"<64 lowercase hex>"}` or
+`{"error":"malformed_action"|"ambiguous_action"}`, the PEP's codes for rows 11 and 12.
+Rust: `parse_strict` then `fingerprint::view`. Oracle: `json.loads` then
+`kernel.action_fingerprint`; an exception is `{"error":"oracle_exception"}`.
+
+**Two approaches for the vectors.** (A) Write expected hashes from the Rust code: circular,
+the vectors would only pin what Rust does today. (B) Generate them in Python: the oracle's
+answer plus an independent spec model (strict parse, the field rules of `fingerprint.rs`,
+RFC 8785 written out in the generator). **Choice: B.** `expected` is the spec model;
+where the oracle differs (KNOWN_GAPS DM-2: `json.dumps` with ASCII escaping and Python
+float repr; and the oracle's looser field typing) the oracle's answer is recorded as
+`oracle_expected` with `gap`/`divergence`. Rust is checked against `expected`, so a Rust
+and spec-model disagreement fails `cargo test` and the conformance run.
+
+CI (`conformance.yml`) runs `conformance/gen/fingerprint_from_oracle.py --check`: every
+vector is recomputed from the oracle and the spec model and must match the committed file
+byte for byte, every committed `fingerprint` vector must come from the generator, and a
+random differential (ASCII strings, integers: where DM-2 does not apply) requires the
+oracle and the spec model to agree. The generator never overwrites a file (append-only).
+
+## Clock step
+
+**Two approaches.** (A) Bound against the host wall clock read inside the PEP: the PEP
+would own a clock and its tests would depend on real time. (B) The PEP keeps the anchor
+`(last accepted now, monotonic reading at that moment)` and refuses
+`now > last + elapsed + max_skew`; the monotonic source is a trait object
+(`MonotonicClock`), `std::time::Instant` by default, a fake in tests. **Choice: B**, which
+is the owner's wording.
+
+- First call: no anchor, any in-range `now` is accepted and becomes the anchor.
+- `now <= bound` and `now >= last`: accepted, anchor moves to `(now, mono)`.
+- `now < last`: accepted for the clock check, effective time is the high-water mark, the
+  anchor does not move (so elapsed keeps counting from the last real advance).
+- `now > bound`: `clock_jump`, one `refused` entry (with the presented `now`), the anchor
+  and the high-water mark do not move, no other check runs.
+- Out of range `now`: `bad_time` as before, no clock state touched.
+
+Order: the clock is read before the check pipeline, so `clock_jump` comes before
+`input_too_large` (new row 0 of the refusal table). The anchor is held under a `Mutex`;
+a poisoned lock is recovered (the state is two integers, always consistent).
+
+Arithmetic: elapsed is clamped to `[0, i64::MAX]` ms, `last + elapsed + skew` uses
+saturating adds; `max_skew_ms` is clamped to `>= 0`.
+
+## Failure modes (each must refuse or be bounded)
+
+| Input | Result |
+|---|---|
+| `now` = year 2099 after a normal call | `clock_jump`, audited; later valid decisions still run |
+| 2099 as the very first call | accepted (no anchor yet). Residual risk, see below |
+| many calls each `+max_skew` ahead | each accepted, the mark advances `max_skew` per call. Residual risk |
+| `now` behind the mark | clamped to the mark (unchanged behaviour) |
+| monotonic source goes backwards | elapsed clamped to 0: the bound only gets tighter |
+| host suspended longer than `max_skew` (monotonic time stops during sleep on some OS) | `clock_jump` until restart or until the wall clock is back within the bound: fail closed, documented |
+| poisoned clock mutex | recovered; the state is never half-written |
+| fingerprint vector missing, edited, or not from the generator | `--check` fails CI |
+
+Residual risks go to ESCALATION E13 notes: the first `now` is trusted; an attacker who
+controls `now` on many accepted calls can still walk the mark forward `max_skew` per call
+(bounded, audited, needs real request volume); suspend on macOS/Linux.
+
+## Test plan
+
+- `crates/dos-pep/tests/clock.rs` (written first, seen failing): year-2099 jump refused
+  with `clock_jump`, audited, and a later valid decision still runs; small forward drift
+  (under the skew) accepted; jump refused does not raise the mark (a `now` just inside the
+  old bound still passes); bound grows with monotonic elapsed time; backwards time still
+  cannot revive an expired token; configurable skew; property test: over random step
+  sequences, a call is refused `clock_jump` iff `now > last + elapsed + skew`, the effect
+  never runs on `clock_jump`, and the mark never moves on a refused jump.
+- `crates/dos-core/tests/fingerprint_vectors.rs`: replays `conformance/vectors/fingerprint`
+  through `dos_core::fingerprint::view` against `expected` (minimum count, so it cannot pass
+  empty).
+- Adapter unit tests for the `fingerprint` area; the conformance run with both adapters.
+- `grep` evidence that no second fingerprint implementation exists outside `dos-core`.

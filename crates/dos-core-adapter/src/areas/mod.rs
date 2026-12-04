@@ -8,6 +8,7 @@ use dos_conformance::protocol::Handler;
 
 mod audit;
 mod conv;
+mod fingerprint;
 mod install;
 mod jcs;
 mod llm;
@@ -25,6 +26,7 @@ pub const AREAS: &[(&str, Handler)] = &[
     ("policy", policy::handle),
     ("llm", llm::handle),
     ("install", install::handle),
+    ("fingerprint", fingerprint::handle),
 ];
 
 #[cfg(test)]
