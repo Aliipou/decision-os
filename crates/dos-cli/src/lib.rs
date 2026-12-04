@@ -9,7 +9,9 @@
 //! decision-os keygen <key-file>
 //! decision-os approvals [--home <dir>] | approve|deny <id> [--always] [--home <dir>]
 //! decision-os ui [--home <dir>] [--port <n>]
-//! decision-os audit verify <log> --key <pubkey-hex>... [--anchor-file <p>] [--python-compat]
+//! decision-os audit verify <log> --key <pubkey-hex>... [--anchor-file <p>] [--anchor-url <u>
+//!                          [--log-id <id>]] [--import-manifest <p>] [--python-compat]
+//! decision-os audit migrate <oracle-log> --key-file <f> --out <new-log>
 //! ```
 //!
 //! `install` wraps every stdio MCP server in the clients' configs so it starts behind
@@ -42,7 +44,7 @@ use home::{Home, create_new_file, default_home, ensure_key, new_secret_hex, read
 
 pub(crate) fn usage() -> ExitCode {
     eprintln!(
-        "usage:\n  decision-os install|uninstall|status [--client <id>]... [--project <dir>] [--home <dir>] [--dry-run] [--force-jsonc]\n  decision-os mcp-proxy --home <dir> --client <id> --server <name> -- <server command...>\n  decision-os proxy --key-file <f> [--policy <toml>] [--audit <log>] [--client <name>] [--server-name <name>] -- <server command...>\n  decision-os keygen <key-file>\n  decision-os approvals [--home <dir>] | approve|deny <id> [--always] [--home <dir>]\n  decision-os ui [--home <dir>] [--port <n>]\n  decision-os audit verify <log> --key <pubkey-hex>... [--anchor-file <p>] [--python-compat] [--no-anchor]"
+        "usage:\n  decision-os install|uninstall|status [--client <id>]... [--project <dir>] [--home <dir>] [--dry-run] [--force-jsonc]\n  decision-os mcp-proxy --home <dir> --client <id> --server <name> -- <server command...>\n  decision-os proxy --key-file <f> [--policy <toml>] [--audit <log>] [--client <name>] [--server-name <name>] -- <server command...>\n  decision-os keygen <key-file>\n  decision-os approvals [--home <dir>] | approve|deny <id> [--always] [--home <dir>]\n  decision-os ui [--home <dir>] [--port <n>]\n  decision-os audit verify <log> --key <pubkey-hex>... [--anchor-file <p>] [--anchor-url <u> [--log-id <id>]] [--import-manifest <p>] [--python-compat] [--no-anchor]\n  decision-os audit migrate <oracle-log> --key-file <f> --out <new-log>"
     );
     ExitCode::from(2)
 }
@@ -54,7 +56,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> ExitCode {
             Some(p) if args.next().is_none() => keygen(Path::new(&p)),
             _ => usage(),
         },
-        Some("audit") => dos_audit::cli::run(args),
+        Some("audit") => audit_cmd(args),
         Some("install") => install_cmd::command(Action::Install, args),
         Some("uninstall") => install_cmd::command(Action::Uninstall, args),
         Some("status") => install_cmd::command(Action::Status, args),
@@ -65,6 +67,71 @@ pub fn run(mut args: impl Iterator<Item = String>) -> ExitCode {
         Some("deny") => approvals_cmd(Some(false), args),
         Some("ui") => ui_cmd::command(args),
         _ => usage(),
+    }
+}
+
+/// The anchor configuration of this process (`DOS_AUDIT_*`), refused when it must not start
+/// (E-A1: production with only the file anchor). `Err` carries the exit code.
+fn anchor_config() -> Result<dos_audit::AnchorConfig, ExitCode> {
+    let cfg = dos_audit::AnchorConfig::from_env().map_err(|e| {
+        eprintln!("decision-os: {e}");
+        ExitCode::from(2)
+    })?;
+    cfg.check().map_err(|e| {
+        eprintln!("decision-os: {e}");
+        ExitCode::from(2)
+    })?;
+    Ok(cfg)
+}
+
+/// `audit verify ...` is the shared verifier; `audit migrate` imports an oracle log (E-A3).
+fn audit_cmd(mut args: impl Iterator<Item = String>) -> ExitCode {
+    match args.next() {
+        Some(first) if first == "migrate" => migrate_cmd(args),
+        first => dos_audit::cli::run(first.into_iter().chain(args)),
+    }
+}
+
+/// `audit migrate <oracle-log> --key-file <f> --out <new-log>`: verifies the oracle log,
+/// writes a signed, anchored Rust log and a signed import manifest `<new-log>.import.json`.
+fn migrate_cmd(mut args: impl Iterator<Item = String>) -> ExitCode {
+    let (mut src, mut key_file, mut out) = (None, None, None);
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--key-file" => key_file = args.next(),
+            "--out" => out = args.next(),
+            _ if src.is_none() && !a.starts_with("--") => src = Some(a),
+            _ => return usage(),
+        }
+    }
+    let (Some(src), Some(key_file), Some(out)) = (src, key_file, out) else {
+        return usage();
+    };
+    let secret = match read_key(Path::new(&key_file)) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("decision-os: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let cfg = match anchor_config() {
+        Ok(c) => c,
+        Err(code) => return code,
+    };
+    match dos_audit::migrate_oracle_log(Path::new(&src), Path::new(&out), &secret, &cfg) {
+        Ok(m) => {
+            println!(
+                "migrated {} entries (source head {}); manifest {}",
+                m.entries,
+                m.source_head,
+                dos_audit::manifest_path(Path::new(&out)).display()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("decision-os: {e}");
+            ExitCode::from(1)
+        }
     }
 }
 
@@ -160,6 +227,9 @@ fn proxy(args: impl Iterator<Item = String>) -> ExitCode {
     let (Some(key_file), false) = (flag(&flags, "--key-file"), server.is_empty()) else {
         return usage();
     };
+    if let Err(code) = anchor_config() {
+        return code;
+    }
     let secret = match read_key(Path::new(key_file)) {
         Ok(s) => s,
         Err(e) => {
@@ -211,6 +281,9 @@ fn mcp_proxy(args: impl Iterator<Item = String>) -> ExitCode {
     };
     if server.is_empty() {
         return usage();
+    }
+    if let Err(code) = anchor_config() {
+        return code;
     }
     let Some(home) = flag(&flags, "--home")
         .map(PathBuf::from)
