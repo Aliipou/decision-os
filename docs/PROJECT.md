@@ -131,7 +131,7 @@ The benchmark program is a throwaway outside the repo. It is not committed.
 | Tests passing, Windows run | all | 629 of 634 | 5 environment failures (pass in Linux CI) |
 | Conformance vector files | n/a | 795 files, 941 named cases | see section 5 |
 | Kani harnesses | all prove | 20 (11 `dos-core`, 9 `dos-authority`) | all verify in CI |
-| Lean theorems | 0 `sorry`, standard axioms | 68 in 4 files | checked locally with Lean 4.36.0, CI pending |
+| Lean theorems | 0 `sorry`, standard axioms | 86 in 4 files | checked locally with Lean 4.36.0, CI pending |
 | Fuzz targets | build in CI | 5 written in `fuzz/` | build and CI run not verified (the audit target was never built, status/audit.md) |
 | Locked dependencies | no open advisory | 104 packages | 1 open: RUSTSEC-2026-0573 in the frozen oracle (E9) |
 | Workflows | n/a | 11 | all green on `ecb093b` except supply chain |
@@ -166,7 +166,7 @@ selftest, audit, jcs, meet, sign, policy, llm and install (merged from `task/ada
 |---|---|---:|
 | `formal/audit/Audit.lean` | hash chain of `dos-audit` | 8 |
 | `formal/audit/Verdict.lean` | verdict lattice of `dos-core` | 12 |
-| `formal/authority/Authority.lean` | attenuation, delegation, expiry, epoch, revocation | 23 |
+| `formal/authority/Authority.lean` | attenuation, delegation, expiry, epoch, revocation, owner domain (owned-only `verify_chain`, E15) | 45 |
 | `formal/pep/Pep.lean` | verdict composition and one-time spend | 21 |
 | **Total (Lean 4.36.0)** | | **68** |
 
@@ -185,8 +185,9 @@ but the Lean model of composition still does not state it.
 ## 7. State and open work
 
 - **PR #2** (`rust/integrate`) is a draft. Every check is green except the supply chain job.
-- **Open escalations** (16 entries, E1 to E16): E1 to E7, E9, E10, E13, E15 (when `verify_chain`
-  becomes owned-only) and E16 need an owner decision. E14 is fixed (option 1, 9b92e58). The one
+- **Open escalations** (16 entries, E1 to E16): E1 to E7, E9, E10, E13 and E16 need an owner
+  decision. E15 is decided (2026-12-02) and implemented on `task/e15-owned` (PR open, not merged):
+  `verify_chain` is owned-only, the un-owned path is removed. E14 is fixed (option 1, 9b92e58). The one
   that blocks the merge is E9: the supply-chain job in the frozen oracle's CI fails on
   RUSTSEC-2026-0573. A time-boxed ignore under `conformance/oracle-locks/` is prepared but not
   wired in, because it weakens a security gate and the owner decides that.

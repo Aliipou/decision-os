@@ -76,3 +76,11 @@ any valid owned chain every capability resource is covered by the domain; a root
 the domain never verifies; any chain verified owned also verifies unscoped (owned is
 strictly stricter). Lean: `formal/authority/Authority.lean`, theorem
 `owned_chain_within_domain` plus refusal theorems, mutation-checked.
+
+## Update 2026-12-02 (E15 decided)
+
+The owner chose to make `verify_chain` owned-only now. `verify_chain_owned` and
+`BuiltinPdp::decide_owned` are gone; `verify_chain` and `BuiltinPdp::decide` take
+`TrustAnchors`. The "legacy path unchanged" test and the "owned implies unscoped" property
+above are replaced (see `design/e15-owned.md`). In Lean, `verifyOwned` is now the model of
+`verify_chain` and `grantsOwned` of `decide`; the theorems named above keep their statements.

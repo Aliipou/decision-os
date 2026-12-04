@@ -13,7 +13,7 @@ never edited to make something pass (RUST_REWRITE.md rule 7).
 |---|---|---|
 | `audit/Audit.lean` | hash chain of `crates/dos-audit` | `append_valid`, `seq_eq_index`, `fork_free`, `valid_prefix`, `anchor_binds`, `truncation_visible` |
 | `audit/Verdict.lean` | `crates/dos-core/src/verdict.rs` | `meet_comm`, `meet_assoc`, `meet_idem`, `deny_absorbs`, `allow_identity`, `meet_permitting`, `composeWith_permitting`, `composeWith_rank`, `composeWith_deny`, `parse_other_is_deny` |
-| `authority/Authority.lean` | attenuation and delegation chain of `crates/dos-authority` | `attenuates_monotone`, `covers_trans`, `narrower_trans`, `chain_narrower_root`, `chain_narrower_ancestor`, `chain_delegate_on_parents`, `grants_within_root`, `expired_chain_invalid`, `revoked_chain_invalid`, `revoked_prefix_invalid`, `stale_epoch_invalid`, `empty_chain_invalid`, `empty_chain_grants_nothing`, `witness_*` |
+| `authority/Authority.lean` | attenuation and delegation chain of `crates/dos-authority` | `attenuates_monotone`, `covers_trans`, `narrower_trans`, `chain_narrower_root`, `chain_narrower_ancestor`, `chain_delegate_on_parents`, `grants_within_root`, `expired_chain_invalid`, `revoked_chain_invalid`, `revoked_prefix_invalid`, `stale_epoch_invalid`, `empty_chain_invalid`, `empty_chain_grants_nothing`; OWNER-DOMAIN on `verifyOwned` (the Rust `verify_chain`, owned-only since E15): `owned_chain_within_domain`, `machine_anchor_refused`, `empty_domain_refused`, `unknown_anchor_refused`, `root_outside_domain_refused`, `grants_within_domain`, `grantsOwned_within_root`, `verifyOwned_verify`, `verifyOwned_of_verify_false`, `grantsOwned_grants`, `empty_chain_owned_invalid`, `empty_chain_grantsOwned_nothing`, `expired_owned_invalid`, `revoked_owned_invalid`, `stale_epoch_owned_invalid`; `witness_*`, `witness_owned_*` |
 | `pep/Pep.lean` | verdict composition and one-time spend of `crates/dos-pep` | `final_rank_authority`, `final_rank_evaluator`, `final_rank_signed`, `final_permitting`, `final_allow_needs_authority`, `empty_evaluators_allow_needs_authority`, `second_spend_refused`, `step_held`, `held_after_trace`, `no_second_grant`, `effect_failure_irrelevant`, `store_down_refuses`, `witness_*`, `reuse_after_expiry_with_new_expiry` |
 
 What each theorem group says, in one line:
@@ -22,6 +22,15 @@ What each theorem group says, in one line:
   epoch) and the parent holds DELEGATE; along a valid chain every link is narrower than the
   root and every ancestor, so what the chain grants is within the root; an expired link, a
   revoked ancestor or a stale epoch invalidates the whole chain; the empty chain grants nothing.
+- Authority, owner domain (E15): Rust `verify_chain` is owned-only and is modelled by
+  `verifyOwned` (Rust `BuiltinPdp::decide` by `grantsOwned`). A chain it accepts has a human
+  anchor with a non-empty domain and every capability at every depth inside that domain; a
+  root resource outside the domain refuses; it inherits every refusal of the chain checks.
+  E15 removed the un-owned Rust path but no theorem: `verify` and `grants` stay in the model,
+  with their statements unchanged, as the chain checks without the owner check (a lemma-level
+  predicate, no longer a Rust entry point), and every result about them lifts to the owned
+  verifier through `verifyOwned_verify` and `grantsOwned_grants`. No theorem was deleted or
+  restated.
 - Pep composition: the final verdict is `meet(signed, compose_with(authority, evaluators))`;
   it is never less restrictive than the authority verdict, any evaluator, or the signed
   verdict; it permits only if all of them permit; ALLOW needs the authority to ALLOW, also
@@ -40,6 +49,7 @@ earlier ones.
 |---|---|---|
 | `dos-core/src/verdict.rs` | meet and compose properties | up to 4 evaluators |
 | `dos-authority/src/cap.rs` | `covers_is_reflexive`, `covers_is_transitive_on_valid_items`, `exact_covers_only_itself`, `star_covers_everything`, `right_set_subset_is_a_preorder` | strings of at most 3 ASCII bytes; rights over all 256 bit sets |
+| `dos-authority/src/anchor.rs` | `owner_check_accepts_exactly_human_covered_roots` (E15) | kind arbitrary, domain 0 to 2 items and one root resource, each at most 3 ASCII bytes |
 | `dos-authority/src/chain.rs` | `expiry_narrowing_is_monotone`, `epoch_narrowing_is_monotone`, `scope_within_means_some_parent_covers`, `rights_subset_does_not_amplify` | all `i64`/`u64`; scope: 2 parent items, 1 child item, at most 3 ASCII bytes |
 
 Each harness has `kani::cover!` checks so that a vacuous pass (assumptions excluding every
