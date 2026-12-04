@@ -280,11 +280,22 @@ Q7. Logging everything in plaintext under the gateway home is in tension with th
 privacy principles (D14). Audit entries should be encrypted to the owner, disclosed only to an
 arbiter in a dispute, and still verifiable for integrity.
 
-Q8. Too many overlapping implementations. authgate-kernel, sluicegate (Rust and Python),
-decision-os-min (Python), a Go port and decision-os (Rust) all implement overlapping cores. The
-theory values few, clear rules; the codebase has several partial copies of them. Proposal:
-one specification (Formal Core v2), one Rust implementation, and everything else archived or
-reduced to a reference adapter once parity on wire formats is reached.
+Q8. Sluicegate is part of the stack, but today two kernels grow in parallel. Sluicegate
+(authgate-kernel TCB: `dag.rs` chain walk, `engine.rs`, `consent.rs` with the consent trust
+anchor and its own red team, `call_gate.rs`, `sequence.rs`; a Go port; its own
+AXIOMATIC_FOUNDATION.md and FREEDOM_THEORY_POSITION.md; the deepest formal work: Rocq and Iris,
+Lean, Kani on the real `dag.rs`, Verus, TLA+, Tamarin) is the capability-verification kernel.
+Decision OS is the product around a kernel: gateway, installer, UI, audit, PEP with one-time
+tokens. But dos-authority re-implements the chain walk with newer rules (OWNER-DOMAIN, expiry
+and DELEGATE on every link, not_before, depth counter), while Sluicegate holds pieces Decision OS
+lacks entirely (consent anchor, call gate, sequence rules) and the proofs are split between
+them. Each improvement now has to be made twice or the two drift.
+Proposal: one kernel, one specification. Formal Core v2 is the shared specification; Sluicegate
+is the kernel that implements it (absorbing dos-authority's newer rules, or dos-authority
+absorbing Sluicegate's consent, call gate and sequence modules, whichever is smaller after a
+diff); Decision OS depends on that kernel crate instead of carrying its own; the proofs (Lean,
+Iris, Kani, Verus, RefinedRust) target that one kernel and its checker (B1). decision-os-min and
+the Go port become reference adapters for conformance on wire formats only.
 
 ## 6b. Evidence from the code (measured on rust/integrate 7c82417)
 
