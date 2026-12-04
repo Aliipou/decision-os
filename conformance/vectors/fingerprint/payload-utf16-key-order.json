@@ -1,0 +1,18 @@
+{
+  "v": 1,
+  "area": "fingerprint",
+  "name": "payload-utf16-key-order",
+  "input": {
+    "op": "fingerprint",
+    "action_json": "{\"tool\":\"t\",\"payload\":{\"\uff61\":1,\"\ud83d\ude00\":2}}"
+  },
+  "expected": {
+    "ok": "ec1b09983e144ab1eb08bbbb3dbf0a371434e8d0f4863c1dfba11233c39104f4"
+  },
+  "oracle_expected": {
+    "ok": "461943dba1a3ce1762ec006707c2df4816ad4b11496d0fe9f08ff580d02b536a"
+  },
+  "gap": "DM-2",
+  "divergence": "the oracle hashes json.dumps output with ASCII escaping (\\uXXXX); JCS writes UTF-8; and Python sorts keys by code point, JCS by UTF-16",
+  "source": "RFC 8785 3.2.3: keys sort by UTF-16 code units"
+}

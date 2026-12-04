@@ -1,0 +1,18 @@
+{
+  "v": 1,
+  "area": "fingerprint",
+  "name": "payload-int-unsafe",
+  "input": {
+    "op": "fingerprint",
+    "action_json": "{\"tool\":\"t\",\"payload\":{\"n\":9007199254740993}}"
+  },
+  "expected": {
+    "error": "malformed_action"
+  },
+  "oracle_expected": {
+    "ok": "6d6602f4f27ae18204f78b9fe928cada7fe301190b077331ba34aee03b116a14"
+  },
+  "gap": "DM-2",
+  "divergence": "the oracle hashes the exact Python int",
+  "source": "spec/canon.md: an integer literal that would be rounded is refused"
+}

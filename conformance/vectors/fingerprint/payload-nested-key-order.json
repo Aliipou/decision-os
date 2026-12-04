@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "area": "fingerprint",
+  "name": "payload-nested-key-order",
+  "input": {
+    "op": "fingerprint",
+    "action_json": "{\"tool\":\"t\",\"payload\":{\"b\":{\"y\":[1,{\"q\":true,\"p\":null}],\"x\":false},\"a\":\"s\"}}"
+  },
+  "expected": {
+    "ok": "ae4f3434b3f420ab96bee4a4aeef466243f1482d970fa167269d9d6327091d8f"
+  },
+  "source": "JCS sorts nested keys"
+}

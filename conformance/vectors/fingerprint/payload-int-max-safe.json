@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "area": "fingerprint",
+  "name": "payload-int-max-safe",
+  "input": {
+    "op": "fingerprint",
+    "action_json": "{\"tool\":\"t\",\"payload\":{\"n\":9007199254740991}}"
+  },
+  "expected": {
+    "ok": "90b04ff86dc96c68dd157439f525bb329691dfdf3b9c48224d1fd5c6dcfeb9f8"
+  },
+  "source": "2^53-1 is exact"
+}

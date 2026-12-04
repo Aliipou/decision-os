@@ -33,6 +33,7 @@ macro_rules! codes {
 codes! {
     InputTooLarge => "input_too_large", Denied;
     BadTime => "bad_time", Denied;
+    ClockJump => "clock_jump", Denied;
     MalformedDecision => "malformed_decision", Denied;
     BadVersion => "bad_version", Denied;
     BadKid => "bad_kid", Denied;

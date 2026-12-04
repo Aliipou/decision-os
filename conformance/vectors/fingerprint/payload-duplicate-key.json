@@ -1,0 +1,18 @@
+{
+  "v": 1,
+  "area": "fingerprint",
+  "name": "payload-duplicate-key",
+  "input": {
+    "op": "fingerprint",
+    "action_json": "{\"tool\":\"t\",\"payload\":{\"a\":1,\"a\":2}}"
+  },
+  "expected": {
+    "error": "malformed_action"
+  },
+  "oracle_expected": {
+    "ok": "f4cdac357fe31e7d1a474f46b7d59462580364aaf6d45818c0d5b1c23c072e8e"
+  },
+  "gap": "DM-2",
+  "divergence": "json.loads keeps the last value",
+  "source": "spec/canon.md: duplicate names refused"
+}

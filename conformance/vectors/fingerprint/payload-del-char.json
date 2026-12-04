@@ -1,0 +1,18 @@
+{
+  "v": 1,
+  "area": "fingerprint",
+  "name": "payload-del-char",
+  "input": {
+    "op": "fingerprint",
+    "action_json": "{\"tool\":\"t\",\"payload\":{\"m\":\"a\u007fb\"}}"
+  },
+  "expected": {
+    "ok": "c71b8f01c8f23dc29ee439d4b0dcd80b2cd3da261fc18f628e79658c7d413a10"
+  },
+  "oracle_expected": {
+    "ok": "7721eeba1a78c13c5e90ad12532f987f307c4087bf6af13628639274466e34a4"
+  },
+  "gap": "DM-2",
+  "divergence": "json.dumps with ensure_ascii escapes U+007F as \\u007f",
+  "source": "RFC 8785 3.2.2.2: U+007F is written as itself"
+}

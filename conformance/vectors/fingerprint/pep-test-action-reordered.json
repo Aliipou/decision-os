@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "area": "fingerprint",
+  "name": "pep-test-action-reordered",
+  "input": {
+    "op": "fingerprint",
+    "action_json": "{\"payload\":{\"amt\":5,\"to\":\"x\"},\"nonce\":\"n1\",\"data_labels\":[\"a\",\"b\"],\"action_purpose\":\"support\",\"tool\":\"send\",\"actor\":\"alice\"}"
+  },
+  "expected": {
+    "ok": "35d03363a776a36f3ae8c0ca7d90178f51f48bd876d733a7081c4e3b70b45a15"
+  },
+  "source": "key order and label order do not matter"
+}

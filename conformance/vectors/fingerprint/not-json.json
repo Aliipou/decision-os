@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "area": "fingerprint",
+  "name": "not-json",
+  "input": {
+    "op": "fingerprint",
+    "action_json": "{"
+  },
+  "expected": {
+    "error": "malformed_action"
+  },
+  "oracle_expected": {
+    "error": "oracle_exception"
+  },
+  "divergence": "the oracle raises JSONDecodeError",
+  "source": "spec/canon.md: syntax"
+}

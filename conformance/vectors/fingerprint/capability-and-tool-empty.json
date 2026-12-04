@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "area": "fingerprint",
+  "name": "capability-and-tool-empty",
+  "input": {
+    "op": "fingerprint",
+    "action_json": "{\"capability\":\"\",\"tool\":\"\"}"
+  },
+  "expected": {
+    "ok": "f99c3033164dd739f3a8704e29c00f716b91a4cb706c5a065e58ab4e21e02a22"
+  },
+  "source": "derived capability is the bare prefix tool:"
+}
