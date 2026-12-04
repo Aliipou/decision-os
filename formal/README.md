@@ -13,7 +13,7 @@ never edited to make something pass (RUST_REWRITE.md rule 7).
 |---|---|---|
 | `audit/Audit.lean` | hash chain of `crates/dos-audit` | `append_valid`, `seq_eq_index`, `fork_free`, `valid_prefix`, `anchor_binds`, `truncation_visible` |
 | `audit/Verdict.lean` | `crates/dos-core/src/verdict.rs` | `meet_comm`, `meet_assoc`, `meet_idem`, `deny_absorbs`, `allow_identity`, `meet_permitting`, `composeWith_permitting`, `composeWith_rank`, `composeWith_deny`, `parse_other_is_deny` |
-| `authority/Authority.lean` | attenuation and delegation chain of `crates/dos-authority` | `attenuates_monotone`, `covers_trans`, `narrower_trans`, `chain_narrower_root`, `chain_narrower_ancestor`, `chain_delegate_on_parents`, `grants_within_root`, `expired_chain_invalid`, `revoked_chain_invalid`, `revoked_prefix_invalid`, `stale_epoch_invalid`, `empty_chain_invalid`, `empty_chain_grants_nothing`, `witness_*` |
+| `authority/Authority.lean` | attenuation and delegation chain of `crates/dos-authority` | `attenuates_monotone`, `covers_trans`, `narrower_trans`, `chain_narrower_root`, `chain_narrower_ancestor`, `chain_delegate_on_parents`, `grants_within_root`, `expired_chain_invalid`, `revoked_chain_invalid`, `revoked_prefix_invalid`, `stale_epoch_invalid`, `empty_chain_invalid`, `empty_chain_grants_nothing`, E16: `attenuates_interval_depth`, `linksOk_steps`, `chain_steps_monotone`, `linksOk_notBefore`, `interval_narrows`, `verify_started`, `not_yet_valid_chain_invalid`, `linksOk_depth`, `depth_bounds_chain`, `depth_exhausted_refused`, `witness_*` |
 | `pep/Pep.lean` | verdict composition and one-time spend of `crates/dos-pep` | `final_rank_authority`, `final_rank_evaluator`, `final_rank_signed`, `final_permitting`, `final_allow_needs_authority`, `empty_evaluators_allow_needs_authority`, `second_spend_refused`, `step_held`, `held_after_trace`, `no_second_grant`, `effect_failure_irrelevant`, `store_down_refuses`, `witness_*`, `reuse_after_expiry_with_new_expiry` |
 
 What each theorem group says, in one line:
@@ -22,6 +22,11 @@ What each theorem group says, in one line:
   epoch) and the parent holds DELEGATE; along a valid chain every link is narrower than the
   root and every ancestor, so what the chain grants is within the root; an expired link, a
   revoked ancestor or a stale epoch invalidates the whole chain; the empty chain grants nothing.
+  E16 (capability v2): along a valid chain each child starts no earlier than its parent and has
+  a strictly smaller `remaining` budget, so every link's `[notBefore, expires)` lies inside the
+  root's and a chain has at most `root.remaining` delegated links (`maxChainLen` stays a backstop);
+  a link that has not started invalidates the chain. Mutation-checked: dropping or weakening any
+  E16 check in the model breaks a proof (status/e16-aps.md).
 - Pep composition: the final verdict is `meet(signed, compose_with(authority, evaluators))`;
   it is never less restrictive than the authority verdict, any evaluator, or the signed
   verdict; it permits only if all of them permit; ALLOW needs the authority to ALLOW, also
@@ -40,7 +45,7 @@ earlier ones.
 |---|---|---|
 | `dos-core/src/verdict.rs` | meet and compose properties | up to 4 evaluators |
 | `dos-authority/src/cap.rs` | `covers_is_reflexive`, `covers_is_transitive_on_valid_items`, `exact_covers_only_itself`, `star_covers_everything`, `right_set_subset_is_a_preorder` | strings of at most 3 ASCII bytes; rights over all 256 bit sets |
-| `dos-authority/src/chain.rs` | `expiry_narrowing_is_monotone`, `epoch_narrowing_is_monotone`, `scope_within_means_some_parent_covers`, `rights_subset_does_not_amplify` | all `i64`/`u64`; scope: 2 parent items, 1 child item, at most 3 ASCII bytes |
+| `dos-authority/src/chain.rs` | `expiry_narrowing_is_monotone`, `epoch_narrowing_is_monotone`, `scope_within_means_some_parent_covers`, `rights_subset_does_not_amplify`, E16: `interval_narrowing_keeps_parent_alive`, `depth_strictly_decreases` | all `i64`/`u64`/`u8`; scope: 2 parent items, 1 child item, at most 3 ASCII bytes |
 
 Each harness has `kani::cover!` checks so that a vacuous pass (assumptions excluding every
 case) shows up as an unsatisfied cover.

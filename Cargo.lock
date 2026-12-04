@@ -242,6 +242,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "dos-audit",
+ "dos-authority",
  "dos-conformance",
  "dos-core",
  "dos-decision",

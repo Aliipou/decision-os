@@ -1,4 +1,4 @@
-//! Capability tokens: the v1 body, its JCS encoding, signing and the computed id.
+//! Capability tokens: the v2 body, its JCS encoding, signing and the computed id.
 //!
 //! Wire format and rules: `design/authority.md`. Every decoder here is strict: an
 //! unknown member, a missing member, a wrong type, an unsorted or duplicated set, an
@@ -14,8 +14,13 @@ use sha2::{Digest, Sha256};
 
 use crate::error::AuthorityError;
 
-/// Wire version of capability bodies and revocation notices.
-pub const VERSION: u64 = 1;
+/// Wire version of capability bodies. v2 (E16) added `not_before_ms` and `remaining`; a
+/// body with any other `v`, including every v1 body, is refused with `bad_version`.
+pub const VERSION: u64 = 2;
+/// Wire version of revocation notices (unchanged by E16).
+pub const REVOCATION_VERSION: u64 = 1;
+/// Largest `remaining` delegation budget (APS draft-04 section 4.2 depth counter).
+pub const MAX_REMAINING: u8 = u8::MAX;
 /// Longest accepted chain, root included (sluicegate's 16, closes SG-7).
 pub const MAX_CHAIN_LEN: usize = 16;
 /// Most resources in one capability.
@@ -198,26 +203,30 @@ pub enum Link {
     },
 }
 
-/// A capability body (v1), validated.
+/// A capability body (v2), validated.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Capability {
     kid: Kid,
     subject: String,
     resources: Vec<String>,
     rights: RightSet,
+    not_before_ms: i64,
     expires_at_ms: i64,
     epoch: u64,
+    remaining: u8,
     link: Link,
 }
 
-const MEMBERS: [&str; 9] = [
+const MEMBERS: [&str; 11] = [
     "v",
     "kid",
     "subject",
     "resources",
     "rights",
+    "not_before_ms",
     "expires_at_ms",
     "epoch",
+    "remaining",
     "parent",
     "issuer_key",
 ];
@@ -272,14 +281,18 @@ fn strictly_ascending(items: &[&str]) -> bool {
 impl Capability {
     /// Builds and validates a body. `resources` must already be in canonical order
     /// (strictly ascending, no duplicates); see [`crate::mint`] for the normalizing
-    /// constructors.
+    /// constructors. The validity interval is `[not_before_ms, expires_at_ms)`; an empty
+    /// interval is accepted here and refused by every `now` in the verifier.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         kid: Kid,
         subject: String,
         resources: Vec<String>,
         rights: RightSet,
+        not_before_ms: i64,
         expires_at_ms: i64,
         epoch: u64,
+        remaining: u8,
         link: Link,
     ) -> Result<Capability, AuthorityError> {
         if subject.is_empty() || subject.len() > MAX_STR_BYTES {
@@ -298,8 +311,8 @@ impl Capability {
         if rights.is_empty() {
             return Err(AuthorityError::BadValue);
         }
-        let exp_ok = u64::try_from(expires_at_ms).is_ok_and(|e| e <= MAX_SAFE_INTEGER);
-        if !exp_ok || epoch > MAX_SAFE_INTEGER {
+        let ms_ok = |ms: i64| u64::try_from(ms).is_ok_and(|e| e <= MAX_SAFE_INTEGER);
+        if !ms_ok(not_before_ms) || !ms_ok(expires_at_ms) || epoch > MAX_SAFE_INTEGER {
             return Err(AuthorityError::BadValue);
         }
         Ok(Capability {
@@ -307,8 +320,10 @@ impl Capability {
             subject,
             resources,
             rights,
+            not_before_ms,
             expires_at_ms,
             epoch,
+            remaining,
             link,
         })
     }
@@ -325,11 +340,20 @@ impl Capability {
     pub fn rights(&self) -> RightSet {
         self.rights
     }
+    /// Start of the validity interval (inclusive), unix ms.
+    pub fn not_before_ms(&self) -> i64 {
+        self.not_before_ms
+    }
+    /// End of the validity interval (exclusive), unix ms.
     pub fn expires_at_ms(&self) -> i64 {
         self.expires_at_ms
     }
     pub fn epoch(&self) -> u64 {
         self.epoch
+    }
+    /// Delegation budget: how many further delegation steps may follow this link.
+    pub fn remaining(&self) -> u8 {
+        self.remaining
     }
     pub fn link(&self) -> &Link {
         &self.link
@@ -342,7 +366,7 @@ impl Capability {
 
     /// The body as a JSON value.
     pub fn to_value(&self) -> Result<Value, AuthorityError> {
-        let mut m: Vec<(String, Value)> = Vec::with_capacity(9);
+        let mut m: Vec<(String, Value)> = Vec::with_capacity(11);
         m.push(("v".to_string(), uint_value(VERSION)?));
         m.push(("kid".to_string(), Value::String(self.kid.to_hex())));
         m.push(("subject".to_string(), Value::String(self.subject.clone())));
@@ -364,9 +388,15 @@ impl Capability {
                     .collect(),
             ),
         ));
+        let nb = u64::try_from(self.not_before_ms).map_err(|_| AuthorityError::BadValue)?;
+        m.push(("not_before_ms".to_string(), uint_value(nb)?));
         let exp = u64::try_from(self.expires_at_ms).map_err(|_| AuthorityError::BadValue)?;
         m.push(("expires_at_ms".to_string(), uint_value(exp)?));
         m.push(("epoch".to_string(), uint_value(self.epoch)?));
+        m.push((
+            "remaining".to_string(),
+            uint_value(u64::from(self.remaining))?,
+        ));
         if let Link::Delegated { parent, issuer_key } = &self.link {
             m.push(("parent".to_string(), Value::String(parent.to_hex())));
             m.push(("issuer_key".to_string(), Value::String(issuer_key.to_hex())));
@@ -411,9 +441,13 @@ impl Capability {
         for n in names {
             rights = rights.with(Right::from_name(n).ok_or(AuthorityError::BadValue)?);
         }
+        let not_before = as_uint(need(members, "not_before_ms")?)?;
+        let not_before_ms = i64::try_from(not_before).map_err(|_| AuthorityError::BadValue)?;
         let expires = as_uint(need(members, "expires_at_ms")?)?;
         let expires_at_ms = i64::try_from(expires).map_err(|_| AuthorityError::BadValue)?;
         let epoch = as_uint(need(members, "epoch")?)?;
+        let remaining = u8::try_from(as_uint(need(members, "remaining")?)?)
+            .map_err(|_| AuthorityError::BadValue)?;
         let link = match (member(members, "parent"), member(members, "issuer_key")) {
             (None, None) => Link::Root,
             (Some(p), Some(k)) => Link::Delegated {
@@ -424,7 +458,17 @@ impl Capability {
             },
             _ => return Err(AuthorityError::BadShape),
         };
-        Capability::new(kid, subject, resources, rights, expires_at_ms, epoch, link)
+        Capability::new(
+            kid,
+            subject,
+            resources,
+            rights,
+            not_before_ms,
+            expires_at_ms,
+            epoch,
+            remaining,
+            link,
+        )
     }
 }
 

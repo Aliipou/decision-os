@@ -21,19 +21,27 @@ them for this crate, they are a follow-up), SG consent (Layer 4; INVARIANT_MAP m
 "needs Ali"), the kernel that composes the authority verdict with evaluators, a
 RevocationSource or KeyStore backend (dos-store).
 
-## Wire format (v1)
+## Wire format (v2)
+
+Normative text: `spec/authority.md`. v2 (E16, `design/e16-aps.md`) added `not_before_ms` and
+`remaining`; v1 bodies are refused with `bad_version`. Migration: none in place. v1 had no
+external users, so every v1 capability must be reissued as v2 (choose `not_before_ms`, for
+example the issue time, and a `remaining` budget); `mint::issue_root` and `mint::delegate`
+produce only v2. Revocation notices are unchanged and stay `"v": 1`.
 
 A capability body is a JSON object with exactly these members:
 
 | member | type | rule |
 |---|---|---|
-| `v` | integer | `1` |
+| `v` | integer | `2` |
 | `kid` | string | kid of the issuer key (32 lowercase hex) |
 | `subject` | string | holder, 1..=256 bytes. To delegate further it must be the kid of the holder's key |
 | `resources` | array of strings | 1..=64, strictly ascending by bytes, each 1..=256 bytes; `*` only as the last character (prefix pattern; `*` alone is everything) |
 | `rights` | array of strings | 1..=8, strictly ascending, from `delegate execute model_invoke network policy_modify read spawn write` (sluicegate's bits) |
+| `not_before_ms` | integer | 0..=2^53-1, unix ms; the capability is not valid before it (E16) |
 | `expires_at_ms` | integer | 0..=2^53-1, unix ms; the capability is dead at and after it |
 | `epoch` | integer | 0..=2^53-1 |
+| `remaining` | integer | 0..=255, delegation steps that may still follow (E16) |
 | `parent` | string | delegated links only: id of the parent (64 lowercase hex) |
 | `issuer_key` | string | delegated links only: issuer public key (64 hex) |
 
@@ -76,8 +84,11 @@ unused to confuse.
    AT-5.1); signature (`bad_signature`); `prev` holds `delegate` (`parent_lacks_delegate`,
    closes SG-6); `rights ⊆ prev.rights` (`rights_amplified`); every resource covered by
    a resource of `prev` (`resources_amplified`); `expires_at_ms <= prev.expires_at_ms`
-   (`expiry_extended`); `epoch >= prev.epoch` (`epoch_lowered`).
-4. Every link: `now < expires_at_ms` (`expired`, closes SG-5).
+   (`expiry_extended`); `epoch >= prev.epoch` (`epoch_lowered`); E16:
+   `not_before_ms >= prev.not_before_ms` (`not_before_lowered`), `prev.remaining >= 1`
+   (`depth_exhausted`), `remaining <= prev.remaining - 1` (`depth_extended`).
+4. Every link: `now < expires_at_ms` (`expired`, closes SG-5), then E16
+   `not_before_ms <= now` (`not_yet_valid`).
 5. `RevocationSource::min_epoch(root kid)`: error `store_unavailable`; every link
    `epoch >= min` (`stale_epoch`).
 6. `RevocationSource::any_revoked(all ids, now)`: error `store_unavailable`; true

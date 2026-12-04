@@ -1,0 +1,59 @@
+{
+  "v": 1,
+  "area": "authority",
+  "name": "v2-remaining-out-of-range",
+  "input": {
+    "op": "verify_chain",
+    "chain": [
+      {
+        "cap": {
+          "epoch": 1,
+          "expires_at_ms": 10000000,
+          "kid": "b1f1515d964ca23d4f37283c507551d3",
+          "not_before_ms": 0,
+          "remaining": 1,
+          "resources": [
+            "tool:*"
+          ],
+          "rights": [
+            "delegate",
+            "execute"
+          ],
+          "subject": "7077ab625b165e3b4ee8fffbe5cf5f98",
+          "v": 2
+        },
+        "sig": "80f62082705bfcb02f2a21c84786014861da08a9aaa8f30af04e023b6dbd7ff81281ae29af0fd468b03e29ca1dd281d0d09a3553f1af094ec85a6e3cfd35b50c"
+      },
+      {
+        "cap": {
+          "epoch": 1,
+          "expires_at_ms": 10000000,
+          "issuer_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+          "kid": "7077ab625b165e3b4ee8fffbe5cf5f98",
+          "not_before_ms": 0,
+          "parent": "321fecfeb8cbe830078ca85f9c2a7fb523b09da932f67a02870084ee3a47d1ef",
+          "remaining": 256,
+          "resources": [
+            "tool:a"
+          ],
+          "rights": [
+            "execute"
+          ],
+          "subject": "agent:x",
+          "v": 2
+        },
+        "sig": "bb10e9968baf012dde869d9f6f17a707ea70dd59de021f4e8bcb6605767f1e7feda55ef40e4c9f00e0fa1ea85350396eaa5f1417bac0f008b4896321fb20c104"
+      }
+    ],
+    "trusted_keys": [
+      "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+    ],
+    "now_ms": 1000000,
+    "min_epoch": 0,
+    "revoked": []
+  },
+  "expected": {
+    "error": "bad_value"
+  },
+  "source": "E16 (ESCALATION.md, approved 2026-12-02): APS draft-04 section 4.2 not_before and depth counter; spec/authority.md. remaining is 0..=255"
+}
