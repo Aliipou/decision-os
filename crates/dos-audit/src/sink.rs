@@ -9,7 +9,8 @@ use dos_core::canon::{self, Value};
 use dos_core::sign::{Domain, SigningKey, hex_encode};
 use dos_core::store::{AuditReceipt, AuditSink, KeyStore, StoreError};
 
-use crate::anchor::{Anchor, FileAnchor, Head};
+use crate::anchor::{AnchorSink, Head};
+use crate::config::AnchorConfig;
 use crate::entry::{
     GENESIS, RESERVED, field, hash_of, legacy_hash_of, seq_field, seq_value, signing_bytes,
     str_field,
@@ -30,7 +31,7 @@ pub struct FileSink {
     path: PathBuf,
     lock_path: PathBuf,
     key: SigningKey,
-    anchor: Option<Box<dyn Anchor>>,
+    anchor: Option<Box<dyn AnchorSink>>,
     /// Allow the first append to a non-empty log that has no anchor yet (an oracle log).
     adopt_unanchored: bool,
     /// Serializes appends within the process; the file lock does it across processes.
@@ -44,15 +45,27 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 }
 
 impl FileSink {
-    /// Opens (creating if needed) the log at `path` with the default anchor: a signed
-    /// head file at `<path>.anchor`, written with the same key.
+    /// Opens (creating if needed) the log at `path` with the anchor the environment
+    /// configures (`AnchorConfig::from_env`): by default the dev-only signed head file
+    /// `<path>.anchor`; with `DOS_AUDIT_ANCHOR_URL` an external anchor (the file stays as a
+    /// mirror). A configuration that must not start (production with only the file anchor,
+    /// an unknown mode, a bad URL) is refused.
     pub fn open(path: impl Into<PathBuf>, secret: &[u8; 32]) -> Result<FileSink, StoreError> {
+        let cfg = AnchorConfig::from_env().map_err(|_| StoreError::Unavailable)?;
+        FileSink::open_configured(path, secret, &cfg)
+    }
+
+    /// Like `open` with an explicit configuration.
+    pub fn open_configured(
+        path: impl Into<PathBuf>,
+        secret: &[u8; 32],
+        cfg: &AnchorConfig,
+    ) -> Result<FileSink, StoreError> {
         let path = path.into();
-        let anchor = FileAnchor::new(
-            with_suffix(&path, ".anchor"),
-            SigningKey::from_bytes(secret),
-        );
-        FileSink::open_with_anchor(path, secret, Some(Box::new(anchor)))
+        let anchor = cfg
+            .build(&with_suffix(&path, ".anchor"), secret)
+            .map_err(|_| StoreError::Unavailable)?;
+        FileSink::open_with_anchor(path, secret, Some(anchor))
     }
 
     /// Uses `lock_path` for the cross-process lock instead of the default (the log path with
@@ -77,19 +90,31 @@ impl FileSink {
     pub fn open_with_anchor(
         path: impl Into<PathBuf>,
         secret: &[u8; 32],
-        anchor: Option<Box<dyn Anchor>>,
+        anchor: Option<Box<dyn AnchorSink>>,
     ) -> Result<FileSink, StoreError> {
         let path = path.into();
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
             fs::create_dir_all(dir).map_err(|_| StoreError::Unavailable)?;
         }
-        OpenOptions::new()
+        let file = OpenOptions::new()
             .create(true)
             .append(true)
             .open(&path)
             .map_err(|_| StoreError::Unavailable)?;
+        // E-A2: one file, one name, one lock. The default lock is derived from the canonical
+        // path (symlinks, `.`/`..` and case resolved), checked to be the very file that was
+        // opened. A second hard link would give the same file a second canonical name and so
+        // a second lock: every write checks, on its handle and under the lock, that the file
+        // has exactly one link, and refuses otherwise (`single_link`).
+        let canonical = fs::canonicalize(&path).map_err(|_| StoreError::Unavailable)?;
+        let same = same_file::Handle::from_path(&canonical)
+            .and_then(|a| same_file::Handle::from_file(file).map(|b| a == b))
+            .map_err(|_| StoreError::Unavailable)?;
+        if !same {
+            return Err(StoreError::Unavailable);
+        }
         Ok(FileSink {
-            lock_path: path.with_extension("lock"),
+            lock_path: canonical.with_extension("lock"),
             path,
             key: SigningKey::from_bytes(secret),
             anchor,
@@ -104,6 +129,8 @@ impl FileSink {
     /// left alone, and appends keep refusing it.
     pub fn repair_torn_tail(&self) -> Result<u64, StoreError> {
         self.locked(|| {
+            // E-A2: never write through a hard-linked log, even to repair it.
+            single_link(&File::open(&self.path).map_err(|_| StoreError::Unavailable)?)?;
             let bytes = fs::read(&self.path).map_err(|_| StoreError::Unavailable)?;
             if bytes.is_empty() || bytes.last() == Some(&b'\n') {
                 return Ok(0);
@@ -296,6 +323,8 @@ impl FileSink {
                 .write(true)
                 .open(&self.path)
                 .map_err(|_| StoreError::Unavailable)?;
+            // A hard link made after open is caught before anything is written.
+            single_link(&f)?;
             let len = f.metadata().map_err(|_| StoreError::Unavailable)?.len();
             // Always re-read the tail: a cached head could be stale, or the file swapped
             // for another of the same length.
@@ -401,4 +430,29 @@ fn has_python_line_break(line: &[u8]) -> bool {
         || line
             .windows(3)
             .any(|w| w == [0xE2, 0x80, 0xA8] || w == [0xE2, 0x80, 0xA9])
+}
+
+/// Refuses a file with more than one hard link (E-A2). Checked on the open handle.
+fn single_link(f: &File) -> Result<(), StoreError> {
+    if link_count(f).map_err(|_| StoreError::Unavailable)? == 1 {
+        Ok(())
+    } else {
+        Err(StoreError::Unavailable)
+    }
+}
+
+#[cfg(unix)]
+fn link_count(f: &File) -> std::io::Result<u64> {
+    use std::os::unix::fs::MetadataExt as _;
+    Ok(f.metadata()?.nlink())
+}
+
+#[cfg(windows)]
+fn link_count(f: &File) -> std::io::Result<u64> {
+    Ok(winapi_util::file::information(f)?.number_of_links())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn link_count(_f: &File) -> std::io::Result<u64> {
+    Err(std::io::Error::other("link count unknown on this platform"))
 }
