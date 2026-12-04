@@ -1,0 +1,59 @@
+{
+  "v": 1,
+  "area": "authority",
+  "name": "v2-depth-exhausted",
+  "input": {
+    "op": "verify_chain",
+    "chain": [
+      {
+        "cap": {
+          "epoch": 1,
+          "expires_at_ms": 10000000,
+          "kid": "b1f1515d964ca23d4f37283c507551d3",
+          "not_before_ms": 0,
+          "remaining": 0,
+          "resources": [
+            "tool:*"
+          ],
+          "rights": [
+            "delegate",
+            "execute"
+          ],
+          "subject": "7077ab625b165e3b4ee8fffbe5cf5f98",
+          "v": 2
+        },
+        "sig": "44ff24d31d13246b89e0a6d346ef13cbe673bd8778e39472bddaeb859c186a445a368627b93600297ce967fe01d4afee10e3f48b569bb484e0146c16de8be50a"
+      },
+      {
+        "cap": {
+          "epoch": 1,
+          "expires_at_ms": 10000000,
+          "issuer_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+          "kid": "7077ab625b165e3b4ee8fffbe5cf5f98",
+          "not_before_ms": 0,
+          "parent": "a839800239aefa2f278bc1f4687552827a489d6d5cea76ab8bf618be75c66be6",
+          "remaining": 0,
+          "resources": [
+            "tool:a"
+          ],
+          "rights": [
+            "execute"
+          ],
+          "subject": "agent:x",
+          "v": 2
+        },
+        "sig": "278b7c9e75120cd50f5b55f5b1806b9e4c0900bed87cd7e3f66c258b54e658039b7deb455d07dbff7eec810c647de7a01ef72270373e29e6e05d0001f8357504"
+      }
+    ],
+    "trusted_keys": [
+      "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+    ],
+    "now_ms": 1000000,
+    "min_epoch": 0,
+    "revoked": []
+  },
+  "expected": {
+    "error": "depth_exhausted"
+  },
+  "source": "E16 (ESCALATION.md, approved 2026-12-02): APS draft-04 section 4.2 not_before and depth counter; spec/authority.md. parent remaining 0 cannot delegate"
+}

@@ -1,0 +1,59 @@
+{
+  "v": 1,
+  "area": "authority",
+  "name": "v2-not-before-tampered",
+  "input": {
+    "op": "verify_chain",
+    "chain": [
+      {
+        "cap": {
+          "epoch": 1,
+          "expires_at_ms": 10000000,
+          "kid": "b1f1515d964ca23d4f37283c507551d3",
+          "not_before_ms": 0,
+          "remaining": 1,
+          "resources": [
+            "tool:*"
+          ],
+          "rights": [
+            "delegate",
+            "execute"
+          ],
+          "subject": "7077ab625b165e3b4ee8fffbe5cf5f98",
+          "v": 2
+        },
+        "sig": "ddfa0e824e0db5d1a1beab1b210e7192d42925a05512dd7fccc0738a0c638af362f117d9033c6e13fdc92c7905eadb5b617f73e25a3fd2e3520c30dca63b4f05"
+      },
+      {
+        "cap": {
+          "epoch": 1,
+          "expires_at_ms": 10000000,
+          "issuer_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+          "kid": "7077ab625b165e3b4ee8fffbe5cf5f98",
+          "not_before_ms": 1000001,
+          "parent": "1b9ff7bc1981b8082774bded046d553a5cf448175ca622ab42ad3a0fe58d81d0",
+          "remaining": 0,
+          "resources": [
+            "tool:a"
+          ],
+          "rights": [
+            "execute"
+          ],
+          "subject": "agent:x",
+          "v": 2
+        },
+        "sig": "034634c4f7ae8c5a61be74b393a0deabe6f3e1f32e40688d921e301d44c083a0e4df2c33b0c3dea245b5a5119b98afae65ee7e6fc8e03671606ea971b6e48901"
+      }
+    ],
+    "trusted_keys": [
+      "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+    ],
+    "now_ms": 1000000,
+    "min_epoch": 0,
+    "revoked": []
+  },
+  "expected": {
+    "error": "bad_signature"
+  },
+  "source": "E16 (ESCALATION.md, approved 2026-12-02): APS draft-04 section 4.2 not_before and depth counter; spec/authority.md. not_before_ms is covered by the signature"
+}

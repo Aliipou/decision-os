@@ -1,0 +1,66 @@
+{
+  "v": 1,
+  "area": "authority",
+  "name": "v2-not-before-inclusive",
+  "input": {
+    "op": "verify_chain",
+    "chain": [
+      {
+        "cap": {
+          "epoch": 1,
+          "expires_at_ms": 10000000,
+          "kid": "b1f1515d964ca23d4f37283c507551d3",
+          "not_before_ms": 1000000,
+          "remaining": 1,
+          "resources": [
+            "tool:*"
+          ],
+          "rights": [
+            "delegate",
+            "execute"
+          ],
+          "subject": "7077ab625b165e3b4ee8fffbe5cf5f98",
+          "v": 2
+        },
+        "sig": "443f9c0960eb2dcaf1ca5aa00a543d1e68389d20e7266726e639911c2812701407ef21a8821891c0749086ba71356929123e946c790cbec922779538af0c1e05"
+      },
+      {
+        "cap": {
+          "epoch": 1,
+          "expires_at_ms": 10000000,
+          "issuer_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+          "kid": "7077ab625b165e3b4ee8fffbe5cf5f98",
+          "not_before_ms": 1000000,
+          "parent": "40f38eed7eba4c5e7cabd2fb3d4d9aded2f5962b288c4891beed0090be1bb672",
+          "remaining": 0,
+          "resources": [
+            "tool:a"
+          ],
+          "rights": [
+            "execute"
+          ],
+          "subject": "agent:x",
+          "v": 2
+        },
+        "sig": "45668cc174658e1a9b4347a03cc48c980c13821354bf07212d4ac9dddf3b1442dd8b370f70863ac398e2f3d6b74edccc6acb0ec319f5f91d8cd2ded9e7b17405"
+      }
+    ],
+    "trusted_keys": [
+      "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+    ],
+    "now_ms": 1000000,
+    "min_epoch": 0,
+    "revoked": []
+  },
+  "expected": {
+    "ok": {
+      "root_kid": "b1f1515d964ca23d4f37283c507551d3",
+      "ids": [
+        "40f38eed7eba4c5e7cabd2fb3d4d9aded2f5962b288c4891beed0090be1bb672",
+        "ffc6760983267ee4b3c64756b602fea8ab376817cf3e04363e703600db9a2595"
+      ],
+      "leaf_subject": "agent:x"
+    }
+  },
+  "source": "E16 (ESCALATION.md, approved 2026-12-02): APS draft-04 section 4.2 not_before and depth counter; spec/authority.md. now == not_before_ms is valid"
+}

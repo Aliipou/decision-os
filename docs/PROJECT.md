@@ -129,9 +129,9 @@ The benchmark program is a throwaway outside the repo. It is not committed.
 |---|---|---|---|
 | Trusted core code lines | 1,500 | 1,514 | over by 14 |
 | Tests passing, Windows run | all | 629 of 634 | 5 environment failures (pass in Linux CI) |
-| Conformance vector files | n/a | 795 files, 941 named cases | see section 5 |
-| Kani harnesses | all prove | 20 (11 `dos-core`, 9 `dos-authority`) | all verify in CI |
-| Lean theorems | 0 `sorry`, standard axioms | 68 in 4 files | checked locally with Lean 4.36.0, CI pending |
+| Conformance vector files | n/a | 812 files, 958 named cases | see section 5 |
+| Kani harnesses | all prove | 22 (11 `dos-core`, 11 `dos-authority`) | all verify in CI |
+| Lean theorems | 0 `sorry`, standard axioms | 82 in 4 files | checked locally with Lean 4.36.0, CI pending |
 | Fuzz targets | build in CI | 5 written in `fuzz/` | build and CI run not verified (the audit target was never built, status/audit.md) |
 | Locked dependencies | no open advisory | 104 packages | 1 open: RUSTSEC-2026-0573 in the frozen oracle (E9) |
 | Workflows | n/a | 11 | all green on `ecb093b` except supply chain |
@@ -154,11 +154,13 @@ from the oracle, the vector records both: `oracle_expected` and `expected`.
 | `llm` | 26 | model gateway rewrites |
 | `audit` | 16 | chain, truncation, fork, anchors |
 | `selftest` | 15 | the runner itself |
-| **Total** | **795** | |
+| `authority` | 17 | signed capability chains, format v2 (E16 interval and depth budget, v1 refused) |
+| **Total** | **812** | |
 
 Not yet covered: the `executor` area (every refusal of the PEP, KNOWN_GAPS CS-1), `mcp`,
-`fingerprint`, `authority`, `attenuation`, `guardrails`. The Rust adapter answers
-selftest, audit, jcs, meet, sign, policy, llm and install (merged from `task/adapters`).
+`fingerprint`, `attenuation`, `guardrails`. The Rust adapter answers
+selftest, audit, jcs, meet, sign, policy, llm and install (merged from `task/adapters`), and
+`authority` (17 vectors for capability format v2, E16; the oracle answers `unsupported`).
 
 ## 6. Proofs
 
@@ -166,11 +168,11 @@ selftest, audit, jcs, meet, sign, policy, llm and install (merged from `task/ada
 |---|---|---:|
 | `formal/audit/Audit.lean` | hash chain of `dos-audit` | 8 |
 | `formal/audit/Verdict.lean` | verdict lattice of `dos-core` | 12 |
-| `formal/authority/Authority.lean` | attenuation, delegation, expiry, epoch, revocation | 23 |
+| `formal/authority/Authority.lean` | attenuation, delegation, validity interval and depth budget (E16), epoch, revocation, owner domain | 41 |
 | `formal/pep/Pep.lean` | verdict composition and one-time spend | 21 |
-| **Total (Lean 4.36.0)** | | **68** |
+| **Total (Lean 4.36.0)** | | **82** |
 
-Plus 20 Kani harnesses on the real code (bounded), and Rocq/Iris models of the old
+Plus 22 Kani harnesses on the real code (bounded), and Rocq/Iris models of the old
 delegation walk in `formal/iris/` (prior art, not built in CI).
 
 What is proved is a model of the design. What links the model to the Rust code is tests,
@@ -186,7 +188,8 @@ but the Lean model of composition still does not state it.
 
 - **PR #2** (`rust/integrate`) is a draft. Every check is green except the supply chain job.
 - **Open escalations** (16 entries, E1 to E16): E1 to E7, E9, E10, E13, E15 (when `verify_chain`
-  becomes owned-only) and E16 need an owner decision. E14 is fixed (option 1, 9b92e58). The one
+  becomes owned-only) need an owner decision. E16 was approved 2026-12-02 and is implemented on
+  `task/e16-aps` (capability format v2, PR into `rust/integrate`, red-team and verifier pending). E14 is fixed (option 1, 9b92e58). The one
   that blocks the merge is E9: the supply-chain job in the frozen oracle's CI fails on
   RUSTSEC-2026-0573. A time-boxed ignore under `conformance/oracle-locks/` is prepared but not
   wired in, because it weakens a security gate and the owner decides that.

@@ -17,6 +17,7 @@ dos-audit = { path = "../dos-audit" }
 dos-decision = { path = "../dos-decision" }
 dos-llm = { path = "../dos-llm" }
 dos-install = { path = "../dos-install" }
+dos-authority = { path = "../dos-authority" }
 serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
 base64 = "0.22"
 tempfile = "3"

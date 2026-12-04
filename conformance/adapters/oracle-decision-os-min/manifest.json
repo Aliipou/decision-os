@@ -2,6 +2,6 @@
   "v": 1,
   "command": ["./adapter"],
   "required": ["selftest", "meet"],
-  "unsupported_ok": ["audit", "install", "jcs", "llm", "policy", "sign"],
+  "unsupported_ok": ["audit", "authority", "install", "jcs", "llm", "policy", "sign"],
   "oracle": true
 }
