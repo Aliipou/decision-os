@@ -141,6 +141,33 @@ pub trait AuditSink: Send + Sync {
     fn record(&self, ev: &AuditEvent) -> Result<(), String>;
 }
 
+/// Why a mediator did not run a call. Every variant means the forward step was not
+/// called, or was entered and did not complete (`Indeterminate` after the effect).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MediationRefusal {
+    /// Refused (`code` is the stable reason, `message` is for the client).
+    Denied { code: String, message: String },
+    /// Needs a human; nothing ran.
+    Deferred { code: String, message: String },
+    /// A store, key or log could not answer; nothing ran (or the outcome is unknown).
+    Indeterminate { code: String, message: String },
+}
+
+/// The forwarding step, given to a mediator: sends the call upstream with exactly these
+/// arguments (for `resources/read`, the `uri` member) and returns the server's reply.
+pub type Forward<'a> = dyn FnMut(&Map<String, Value>) -> Result<Value, String> + 'a;
+
+/// The trusted path between an allowed call and its effect (`design/trusted-path.md` 2.1).
+/// When a proxy has a mediator, an allowed call runs only through it: the mediator calls
+/// `forward` at most once, with the arguments it signed, and writes its own audit entries.
+pub trait Mediator: Send + Sync {
+    fn mediate(
+        &self,
+        req: &CallRequest,
+        forward: &mut Forward<'_>,
+    ) -> Result<Value, MediationRefusal>;
+}
+
 /// An audit sink that keeps nothing. For wiring before the real log exists.
 pub struct NoAudit;
 

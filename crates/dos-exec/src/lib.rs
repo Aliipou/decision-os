@@ -17,7 +17,7 @@ pub use approvals::{MemoryApprovals, NonInteractive, PendingApproval};
 pub use core_audit::CoreAudit;
 pub use decision::{
     ApprovalOutcome, Approvals, AuditEvent, AuditSink, CallRequest, CancelToken, DecisionEngine,
-    EngineError, NoAudit, StaticVerdict, Verdict,
+    EngineError, Forward, MediationRefusal, Mediator, NoAudit, StaticVerdict, Verdict,
 };
 pub use launch::{resolve_argv, slug};
-pub use proxy::{BLOCK_HINT, Proxy, tool_hints};
+pub use proxy::{BLOCK_HINT, Proxy, REFUSED_CODE, tool_hints};

@@ -13,7 +13,7 @@
 use crate::approvals::NonInteractive;
 use crate::decision::{
     ApprovalOutcome, Approvals, AuditEvent, AuditSink, CallRequest, CancelToken, DecisionEngine,
-    NoAudit, StaticVerdict, Verdict,
+    MediationRefusal, Mediator, NoAudit, StaticVerdict, Verdict,
 };
 use crate::launch::{resolve_argv, slug};
 use crate::strict;
@@ -97,6 +97,7 @@ pub struct Proxy {
     engine: Arc<dyn DecisionEngine>,
     approvals: Arc<dyn Approvals>,
     audit: Arc<dyn AuditSink>,
+    mediator: Option<Arc<dyn Mediator>>,
     server: String,
     max_parallel_calls: usize,
     max_pending_asks: usize,
@@ -109,6 +110,7 @@ impl Proxy {
             engine,
             approvals: Arc::new(NonInteractive),
             audit: Arc::new(NoAudit),
+            mediator: None,
             server: slug(server),
             max_parallel_calls: 8,
             max_pending_asks: DEFAULT_MAX_PENDING_ASKS,
@@ -122,6 +124,13 @@ impl Proxy {
 
     pub fn with_audit(mut self, a: Arc<dyn AuditSink>) -> Self {
         self.audit = a;
+        self
+    }
+
+    /// Runs every allowed call through `m` (the trusted path). Without a mediator an allowed
+    /// call is audited here and forwarded directly (the legacy path).
+    pub fn with_mediator(mut self, m: Arc<dyn Mediator>) -> Self {
+        self.mediator = Some(m);
         self
     }
 
@@ -183,6 +192,7 @@ impl Proxy {
             engine: Arc::clone(&self.engine),
             approvals: Arc::clone(&self.approvals),
             audit: Arc::clone(&self.audit),
+            mediator: self.mediator.clone(),
             server: self.server.clone(),
             out: Mutex::new(Box::new(client_out)),
             up: Mutex::new(Some(stdin)),
@@ -260,8 +270,9 @@ struct Inner {
     engine: Arc<dyn DecisionEngine>,
     approvals: Arc<dyn Approvals>,
     audit: Arc<dyn AuditSink>,
+    mediator: Option<Arc<dyn Mediator>>,
     server: String,
-    out: Mutex<Box<dyn Write + Send>>,
+    out:Mutex<Box<dyn Write + Send>>,
     up: Mutex<Option<ChildStdin>>,
     st: Mutex<State>,
     jobs: Mutex<Option<Sender<Value>>>,
@@ -384,7 +395,12 @@ enum Refusal {
     Blocked(String),
     /// JSON-RPC `-32603`.
     Internal(String),
+    /// A refusal from the mediator: a JSON-RPC error with this code and message.
+    Rpc(i64, String),
 }
+
+/// JSON-RPC error code for a call the trusted path refused or deferred.
+pub const REFUSED_CODE: i64 = -32001;
 
 impl Inner {
     // ---------------------------------------------------------------- io
@@ -657,6 +673,12 @@ impl Inner {
             Err(Refusal::Internal(e)) => {
                 self.send_error(&id, -32603, &format!("Decision OS: {e}"));
             }
+            Err(Refusal::Rpc(code, message)) => {
+                if lock(&self.st).cancelled.remove(&k) {
+                    return;
+                }
+                self.send_error(&id, code, &message);
+            }
             Err(Refusal::Blocked(reason)) => {
                 if lock(&self.st).cancelled.remove(&k) {
                     return; // the client cancelled; MCP says no response is sent
@@ -849,42 +871,70 @@ impl Inner {
         reason: &str,
         k: &str,
     ) -> Result<Value, Refusal> {
+        if let Some(m) = &self.mediator {
+            // The trusted path: the mediator decides, spends, audits, and calls the forward
+            // step at most once with the arguments it signed.
+            let mut fwd = |args: &Map<String, Value>| self.forward(msg, params, is_resource, args, k);
+            return m.mediate(req, &mut fwd).map_err(|r| {
+                let (code, why, msg) = match r {
+                    MediationRefusal::Denied { code, message }
+                    | MediationRefusal::Deferred { code, message } => (REFUSED_CODE, code, message),
+                    MediationRefusal::Indeterminate { code, message } => (-32603, code, message),
+                };
+                Refusal::Rpc(
+                    code,
+                    format!("Decision OS refused `{cap}` ({why}): {msg}. {BLOCK_HINT}"),
+                )
+            });
+        }
         // Audit first: no record, no effect.
         if let Err(e) = self.audit(cap, "ALLOW", reason, true) {
             return Err(Refusal::Blocked(format!(
                 "audit write failed (fail-closed): {e}"
             )));
         }
+        self.forward(msg, params, is_resource, &req.arguments, k)
+            .map_err(Refusal::Internal)
+    }
+
+    /// Sends the call upstream with `args` and waits for the server's reply.
+    fn forward(
+        &self,
+        msg: &Value,
+        params: &Map<String, Value>,
+        is_resource: bool,
+        args: &Map<String, Value>,
+        k: &str,
+    ) -> Result<Value, String> {
         let mut p = params.clone();
         if is_resource {
             p.insert(
                 "uri".into(),
-                req.arguments.get("uri").cloned().unwrap_or(Value::Null),
+                args.get("uri").cloned().unwrap_or(Value::Null),
             );
         } else {
-            p.insert("arguments".into(), Value::Object(req.arguments.clone()));
+            p.insert("arguments".into(), Value::Object(args.clone()));
         }
         let mut fwd = msg.clone();
         if let Some(o) = fwd.as_object_mut() {
             o.insert("params".into(), Value::Object(p));
         }
-        let bytes = serde_json::to_vec(&fwd).map_err(|e| Refusal::Internal(e.to_string()))?;
+        let bytes = serde_json::to_vec(&fwd).map_err(|e| e.to_string())?;
         let (tx, rx) = channel();
         {
             let mut st = lock(&self.st);
             if st.upstream_closed {
-                return Err(Refusal::Internal("the MCP server exited".into()));
+                return Err("the MCP server exited".into());
             }
             st.pending.insert(k.to_owned(), tx);
         }
         if let Err(e) = self.to_upstream(&bytes) {
             lock(&self.st).pending.remove(k);
-            return Err(Refusal::Internal(e));
+            return Err(e);
         }
         match rx.recv() {
-            Ok(Ok(v)) => Ok(v),
-            Ok(Err(e)) => Err(Refusal::Internal(e)),
-            Err(_) => Err(Refusal::Internal("the MCP server exited".into())),
+            Ok(r) => r,
+            Err(_) => Err("the MCP server exited".into()),
         }
     }
 
