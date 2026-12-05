@@ -8,6 +8,7 @@
 extern crate alloc;
 
 pub mod canon;
+pub mod defer;
 pub mod fingerprint;
 pub mod sign;
 pub mod store;

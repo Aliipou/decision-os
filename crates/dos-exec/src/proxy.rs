@@ -12,8 +12,8 @@
 
 use crate::approvals::NonInteractive;
 use crate::decision::{
-    ApprovalOutcome, Approvals, AuditEvent, AuditSink, CallRequest, CancelToken, DecisionEngine,
-    NoAudit, StaticVerdict, Verdict,
+    ApprovalOutcome, Approvals, AskReason, AuditEvent, AuditSink, CallRequest, CancelToken,
+    DecisionEngine, DeferReason, NoAudit, StaticVerdict, Verdict,
 };
 use crate::launch::{resolve_argv, slug};
 use crate::strict;
@@ -366,7 +366,7 @@ struct AskCall {
     is_resource: bool,
     req: CallRequest,
     cap: String,
-    reason: String,
+    reason: AskReason,
     approval_id: String,
 }
 
@@ -380,8 +380,9 @@ impl Drop for AskSlot<'_> {
 }
 
 enum Refusal {
-    /// Tool result `isError` (or `-32001` for resources) with this reason.
-    Blocked(String),
+    /// Tool result `isError` (or `-32001` for resources) with this reason, and the typed
+    /// DEFER reason when the call was refused because an Ask was not resolved.
+    Blocked(String, Option<DeferReason>),
     /// JSON-RPC `-32603`.
     Internal(String),
 }
@@ -610,12 +611,13 @@ impl Inner {
         let slots = self.asks.fetch_add(1, Ordering::SeqCst);
         if slots >= self.max_asks {
             self.asks.fetch_sub(1, Ordering::SeqCst);
-            let r = self.refuse(
+            let r = self.refuse_deferred(
                 &ask.cap,
                 &format!(
                     "too many approvals are already pending ({}) ({})",
                     self.max_asks, ask.reason
                 ),
+                ask.reason.defer,
             );
             self.respond(msg, &id, &k, Some(Err(r)));
             return;
@@ -623,7 +625,7 @@ impl Inner {
         *lock(&self.workers.0) += 1;
         let (me, m) = (Arc::clone(self), msg.clone());
         let (id2, k2) = (id.clone(), k.clone());
-        let cap = ask.cap.clone();
+        let (cap, defer) = (ask.cap.clone(), ask.reason.defer);
         let spawned = thread::Builder::new()
             .name("dos-ask".into())
             .spawn(move || {
@@ -635,7 +637,7 @@ impl Inner {
         if spawned.is_err() {
             self.asks.fetch_sub(1, Ordering::SeqCst);
             *lock(&self.workers.0) -= 1;
-            let r = self.refuse(&cap, "cannot start an approval thread");
+            let r = self.refuse_deferred(&cap, "cannot start an approval thread", defer);
             self.respond(msg, &id, &k, Some(Err(r)));
         }
     }
@@ -657,7 +659,7 @@ impl Inner {
             Err(Refusal::Internal(e)) => {
                 self.send_error(&id, -32603, &format!("Decision OS: {e}"));
             }
-            Err(Refusal::Blocked(reason)) => {
+            Err(Refusal::Blocked(reason, defer)) => {
                 if lock(&self.st).cancelled.remove(&k) {
                     return; // the client cancelled; MCP says no response is sent
                 }
@@ -670,18 +672,32 @@ impl Inner {
                         .unwrap_or_default()
                         .to_owned()
                 };
+                let tag = defer.map_or_else(String::new, |d| format!(" (DEFER {})", d.as_str()));
                 let text = format!(
-                    "Decision OS blocked `{}/{}`: {}. {}",
+                    "Decision OS blocked `{}/{}`{tag}: {}. {}",
                     self.server, name, reason, BLOCK_HINT
                 );
-                if is_resource {
-                    self.send_error(&id, -32001, &text);
-                } else {
-                    self.send_json(&json!({
+                match (is_resource, defer) {
+                    (true, None) => self.send_error(&id, -32001, &text),
+                    (true, Some(d)) => self.send_json(&json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": {"code": -32001, "message": text, "data": {"defer": d.as_str()}},
+                    })),
+                    (false, None) => self.send_json(&json!({
                         "jsonrpc": "2.0",
                         "id": id,
                         "result": {"content": [{"type": "text", "text": text}], "isError": true},
-                    }));
+                    })),
+                    (false, Some(d)) => self.send_json(&json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "content": [{"type": "text", "text": text}],
+                            "isError": true,
+                            "_meta": {"decision-os/defer": d.as_str()},
+                        },
+                    })),
                 }
             }
         }
@@ -778,6 +794,8 @@ impl Inner {
             reason,
             approval_id,
         } = a;
+        let defer = reason.defer;
+        let reason = reason.detail;
         let reason = match self.approvals.wait(&req, &approval_id, &reason, cancel) {
             ApprovalOutcome::Approved => {
                 return match self.engine.decide(&req, Some(&approval_id)) {
@@ -785,15 +803,19 @@ impl Inner {
                         self.release(msg, &params, is_resource, &req, &cap, &reason, k)
                     }
                     Ok(Verdict::Deny { reason }) => Err(self.refuse(&cap, &reason)),
-                    Ok(Verdict::Ask { reason, .. }) => Err(self.refuse(
+                    Ok(Verdict::Ask { reason, .. }) => Err(self.refuse_deferred(
                         &cap,
                         &format!("the approval did not unlock this call ({reason})"),
+                        reason.defer,
                     )),
                     Err(e) => Err(self.internal(&cap, &format!("decision engine error: {e}"))),
                 };
             }
+            // The owner answered: a plain DENY, no longer an unresolved DEFER.
+            ApprovalOutcome::Denied => {
+                return Err(self.refuse(&cap, &format!("denied by you ({reason})")));
+            }
             ApprovalOutcome::Unavailable => reason,
-            ApprovalOutcome::Denied => format!("denied by you ({reason})"),
             ApprovalOutcome::Expired => {
                 format!("no answer before the approval timeout ({reason})")
             }
@@ -805,7 +827,7 @@ impl Inner {
                 }
             }
         };
-        Err(self.refuse(&cap, &reason))
+        Err(self.refuse_deferred(&cap, &reason, defer))
     }
 
     fn audit(
@@ -827,7 +849,22 @@ impl Inner {
         if let Err(e) = self.audit(cap, "DENY", reason, false) {
             eprintln!("decision-os: audit write failed for a refusal: {e}");
         }
-        Refusal::Blocked(reason.to_owned())
+        Refusal::Blocked(reason.to_owned(), None)
+    }
+
+    /// A refusal because an Ask was not resolved: nothing runs (the audit `verdict` stays
+    /// `DENY`, what the gate did), and the typed reason goes to the audit and the reply.
+    fn refuse_deferred(&self, cap: &str, reason: &str, defer: DeferReason) -> Refusal {
+        let ev = AuditEvent {
+            tool: cap.to_owned(),
+            verdict: "DENY",
+            reason: reason.to_owned(),
+            executed: false,
+        };
+        if let Err(e) = self.audit.record_deferred(&ev, defer) {
+            eprintln!("decision-os: audit write failed for a refusal: {e}");
+        }
+        Refusal::Blocked(reason.to_owned(), Some(defer))
     }
 
     fn internal(&self, cap: &str, reason: &str) -> Refusal {
@@ -851,9 +888,10 @@ impl Inner {
     ) -> Result<Value, Refusal> {
         // Audit first: no record, no effect.
         if let Err(e) = self.audit(cap, "ALLOW", reason, true) {
-            return Err(Refusal::Blocked(format!(
-                "audit write failed (fail-closed): {e}"
-            )));
+            return Err(Refusal::Blocked(
+                format!("audit write failed (fail-closed): {e}"),
+                None,
+            ));
         }
         let mut p = params.clone();
         if is_resource {

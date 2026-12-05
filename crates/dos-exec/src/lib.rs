@@ -16,8 +16,8 @@ pub mod strict;
 pub use approvals::{MemoryApprovals, NonInteractive, PendingApproval};
 pub use core_audit::CoreAudit;
 pub use decision::{
-    ApprovalOutcome, Approvals, AuditEvent, AuditSink, CallRequest, CancelToken, DecisionEngine,
-    EngineError, NoAudit, StaticVerdict, Verdict,
+    ApprovalOutcome, Approvals, AskReason, AuditEvent, AuditSink, CallRequest, CancelToken,
+    DecisionEngine, DeferReason, EngineError, NoAudit, StaticVerdict, Verdict,
 };
 pub use launch::{resolve_argv, slug};
 pub use proxy::{BLOCK_HINT, Proxy, tool_hints};

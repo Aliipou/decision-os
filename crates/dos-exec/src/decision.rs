@@ -1,5 +1,6 @@
 //! The seams the executor is wired through: decision engine, approvals, audit.
 
+pub use dos_core::defer::DeferReason;
 use serde_json::{Map, Value};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -26,12 +27,51 @@ pub enum Verdict {
     /// A human must decide. `approval_id` binds the approval to this exact action
     /// (the oracle uses the action fingerprint).
     Ask {
-        reason: String,
+        /// Why a human is asked: a typed DEFER reason and its text.
+        reason: AskReason,
         approval_id: String,
     },
     Deny {
         reason: String,
     },
+}
+
+/// Why an `Ask` was raised (`design/constitution.md`): every Ask carries exactly one typed
+/// DEFER reason; `detail` is the human-readable text. A typed reason never makes an Ask
+/// permitting: it is refused unless a human approves it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AskReason {
+    pub defer: DeferReason,
+    pub detail: String,
+}
+
+impl AskReason {
+    pub fn new(defer: DeferReason, detail: impl Into<String>) -> Self {
+        AskReason {
+            defer,
+            detail: detail.into(),
+        }
+    }
+}
+
+/// An Ask given only text is a plain request for the owner's consent (the meaning of Ask in
+/// the oracle): `consent_missing`.
+impl From<String> for AskReason {
+    fn from(detail: String) -> Self {
+        AskReason::new(DeferReason::ConsentMissing, detail)
+    }
+}
+
+impl From<&str> for AskReason {
+    fn from(detail: &str) -> Self {
+        AskReason::new(DeferReason::ConsentMissing, detail)
+    }
+}
+
+impl std::fmt::Display for AskReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.detail)
+    }
 }
 
 /// Decision without arguments, used to hide hard-denied tools in `tools/list`.
@@ -139,6 +179,13 @@ pub struct AuditEvent {
 pub trait AuditSink: Send + Sync {
     /// `Err` before an effect refuses the call.
     fn record(&self, ev: &AuditEvent) -> Result<(), String>;
+
+    /// A refusal because a DEFER was not resolved, with its typed reason. The default writes
+    /// the plain event; the signed log adds a `defer` field.
+    fn record_deferred(&self, ev: &AuditEvent, defer: DeferReason) -> Result<(), String> {
+        let _ = defer;
+        self.record(ev)
+    }
 }
 
 /// An audit sink that keeps nothing. For wiring before the real log exists.

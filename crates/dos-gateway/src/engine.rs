@@ -1,9 +1,10 @@
 //! `PolicyEngine`: the gateway policy (`dos-decision`) as the executor's `DecisionEngine`.
 
 use dos_decision::{
-    Call, Decision, FixedEnv, Flavor, GatewayPolicy, Mode, Value as PyValue, evaluate,
+    Call, ControlPaths, Decision, FixedEnv, Flavor, GatewayPolicy, Layer, Mode, Value as PyValue,
+    decide, evaluate,
 };
-use dos_exec::{CallRequest, DecisionEngine, EngineError, StaticVerdict, Verdict};
+use dos_exec::{AskReason, CallRequest, DecisionEngine, EngineError, StaticVerdict, Verdict};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -12,6 +13,8 @@ pub struct PolicyEngine {
     client: String,
     env: FixedEnv,
     learned_file: Option<std::path::PathBuf>,
+    /// Layer 0: the gateway home no agent call may name (`design/constitution.md` A0.1).
+    control: ControlPaths,
     /// Why the policy could not be loaded; every decision is then `Deny`.
     broken: Option<String>,
 }
@@ -32,6 +35,7 @@ impl PolicyEngine {
                 vars: std::env::vars().collect(),
             },
             learned_file: None,
+            control: ControlPaths::none(),
             broken: None,
         }
     }
@@ -63,6 +67,13 @@ impl PolicyEngine {
     /// Reads remembered "always allow/deny" choices from `path` on every decision.
     pub fn with_learned_file(mut self, path: impl Into<std::path::PathBuf>) -> Self {
         self.learned_file = Some(path.into());
+        self
+    }
+
+    /// Layer 0 denies every call whose arguments name `home` or anything under it, in every
+    /// mode and over any learned choice or approval.
+    pub fn with_control_home(mut self, home: impl AsRef<std::path::Path>) -> Self {
+        self.control = ControlPaths::new(&home.as_ref().to_string_lossy(), &self.env);
         self
     }
 
@@ -165,7 +176,12 @@ impl DecisionEngine for PolicyEngine {
             args: Some(&args),
             hints: &req.hints,
         };
-        let m = evaluate(&self.policy, &call, &learned, &self.env);
+        // Layer 0, then the owner policy, then learned choices (`design/constitution.md`).
+        let m = decide(&self.policy, &call, &learned, &self.control, &self.env);
+        if m.layer == Layer::Axioms {
+            // A0.2: observe mode and approvals never suspend layer 0.
+            return Ok(Verdict::Deny { reason: m.reason });
+        }
         if let Some(e) = &degraded {
             if m.decision == Decision::Allow {
                 return Ok(Verdict::Deny {
@@ -191,8 +207,10 @@ impl DecisionEngine for PolicyEngine {
                         reason: format!("approved by you ({})", m.reason),
                     }
                 } else {
+                    // `decide` types every Ask; `consent_missing` only if it ever did not.
+                    let defer = m.defer.unwrap_or(dos_exec::DeferReason::ConsentMissing);
                     Verdict::Ask {
-                        reason: m.reason,
+                        reason: AskReason::new(defer, m.reason),
                         approval_id: new_approval_id(req),
                     }
                 }

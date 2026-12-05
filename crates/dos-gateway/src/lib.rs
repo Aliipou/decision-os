@@ -29,6 +29,9 @@ pub struct GatewaySettings {
     pub approvals: Option<PathBuf>,
     /// Remembered "always allow/deny" choices.
     pub learned: Option<PathBuf>,
+    /// The gateway home layer 0 protects: no agent call may name it or anything under it
+    /// (`design/constitution.md` A0.1). `None` protects nothing extra.
+    pub control_home: Option<PathBuf>,
     /// The client name the policy's `client` globs match.
     pub client: String,
     pub server_name: String,
@@ -61,6 +64,7 @@ impl GatewaySettings {
             lock: Some(home.lock()),
             approvals: Some(home.approvals()),
             learned: Some(home.learned()),
+            control_home: Some(home.0.clone()),
             client: client.to_owned(),
             server_name: server_name.to_owned(),
         })
@@ -90,6 +94,9 @@ pub fn build_proxy(s: GatewaySettings) -> Result<Proxy, String> {
     let mut engine = PolicyEngine::from_loaded(policy, s.client);
     if let Some(l) = s.learned {
         engine = engine.with_learned_file(l);
+    }
+    if let Some(h) = s.control_home {
+        engine = engine.with_control_home(h);
     }
     let mut proxy =
         Proxy::new(Arc::new(engine), &s.server_name).with_audit(Arc::new(CoreAudit::new(sink)));
