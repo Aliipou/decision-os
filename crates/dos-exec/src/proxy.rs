@@ -272,7 +272,7 @@ struct Inner {
     audit: Arc<dyn AuditSink>,
     mediator: Option<Arc<dyn Mediator>>,
     server: String,
-    out:Mutex<Box<dyn Write + Send>>,
+    out: Mutex<Box<dyn Write + Send>>,
     up: Mutex<Option<ChildStdin>>,
     st: Mutex<State>,
     jobs: Mutex<Option<Sender<Value>>>,
@@ -768,6 +768,7 @@ impl Inner {
                 &req,
                 &cap,
                 &reason,
+                None,
                 k,
             ))),
             Ok(Verdict::Ask {
@@ -803,9 +804,16 @@ impl Inner {
         let reason = match self.approvals.wait(&req, &approval_id, &reason, cancel) {
             ApprovalOutcome::Approved => {
                 return match self.engine.decide(&req, Some(&approval_id)) {
-                    Ok(Verdict::Allow { reason }) => {
-                        self.release(msg, &params, is_resource, &req, &cap, &reason, k)
-                    }
+                    Ok(Verdict::Allow { reason }) => self.release(
+                        msg,
+                        &params,
+                        is_resource,
+                        &req,
+                        &cap,
+                        &reason,
+                        Some(approval_id.as_str()),
+                        k,
+                    ),
                     Ok(Verdict::Deny { reason }) => Err(self.refuse(&cap, &reason)),
                     Ok(Verdict::Ask { reason, .. }) => Err(self.refuse(
                         &cap,
@@ -869,13 +877,15 @@ impl Inner {
         req: &CallRequest,
         cap: &str,
         reason: &str,
+        approval: Option<&str>,
         k: &str,
     ) -> Result<Value, Refusal> {
         if let Some(m) = &self.mediator {
             // The trusted path: the mediator decides, spends, audits, and calls the forward
             // step at most once with the arguments it signed.
-            let mut fwd = |args: &Map<String, Value>| self.forward(msg, params, is_resource, args, k);
-            return m.mediate(req, &mut fwd).map_err(|r| {
+            let mut fwd =
+                |args: &Map<String, Value>| self.forward(msg, params, is_resource, args, k);
+            return m.mediate_approved(req, approval, &mut fwd).map_err(|r| {
                 let (code, why, msg) = match r {
                     MediationRefusal::Denied { code, message }
                     | MediationRefusal::Deferred { code, message } => (REFUSED_CODE, code, message),

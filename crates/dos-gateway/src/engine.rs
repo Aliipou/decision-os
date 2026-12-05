@@ -165,7 +165,7 @@ impl DecisionEngine for PolicyEngine {
             args: Some(&args),
             hints: &req.hints,
         };
-        let m = evaluate(&self.policy, &call, &learned, &self.env);
+        let mut m = evaluate(&self.policy, &call, &learned, &self.env);
         if let Some(e) = &degraded {
             if m.decision == Decision::Allow {
                 return Ok(Verdict::Deny {
@@ -173,13 +173,17 @@ impl DecisionEngine for PolicyEngine {
                 });
             }
         } else if self.observing() && m.decision != Decision::Allow {
-            return Ok(Verdict::Allow {
-                reason: format!(
-                    "observe mode, would have {}: {}",
-                    m.decision.as_str(),
-                    m.reason
-                ),
-            });
+            // Observe mode never turns a Deny or an Ask into an executed Allow
+            // (design/trusted-path.md 6.7): the decision stands, the reason says so.
+            eprintln!(
+                "decision-os: observe mode is set, but a {} is still enforced",
+                m.decision.as_str()
+            );
+            m.reason = format!(
+                "observe mode does not lift a {}: {}",
+                m.decision.as_str(),
+                m.reason
+            );
         }
         Ok(match m.decision {
             Decision::Allow => Verdict::Allow { reason: m.reason },
@@ -222,9 +226,7 @@ impl DecisionEngine for PolicyEngine {
             hints,
         };
         let m = evaluate(&self.policy, &call, &learned, &self.env);
-        if self.observing() && !degraded {
-            return Ok(StaticVerdict::Allow);
-        }
+        // Observe mode does not lift anything here either.
         Ok(match m.decision {
             Decision::Allow if degraded => StaticVerdict::Deny,
             Decision::Allow => StaticVerdict::Allow,
@@ -234,7 +236,7 @@ impl DecisionEngine for PolicyEngine {
     }
 
     fn hide_denied_tools(&self) -> bool {
-        self.policy.hide_denied_tools && !self.observing()
+        self.policy.hide_denied_tools
     }
 }
 

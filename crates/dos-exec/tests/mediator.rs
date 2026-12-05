@@ -32,7 +32,12 @@ impl DecisionEngine for AllowAll {
             }
         })
     }
-    fn static_decision(&self, _s: &str, _t: &str, _h: &[String]) -> Result<StaticVerdict, EngineError> {
+    fn static_decision(
+        &self,
+        _s: &str,
+        _t: &str,
+        _h: &[String],
+    ) -> Result<StaticVerdict, EngineError> {
         Ok(StaticVerdict::Allow)
     }
     fn hide_denied_tools(&self) -> bool {
@@ -141,7 +146,12 @@ fn allowed_calls_run_only_through_the_mediator_with_its_arguments() {
     // write_file: a mediator refusal is a JSON-RPC error and nothing is forwarded.
     let r2 = reply(&replies, 2);
     assert_eq!(r2["error"]["code"], json!(REFUSED_CODE), "{r2}");
-    assert!(r2["error"]["message"].as_str().unwrap().contains("binding_mismatch"));
+    assert!(
+        r2["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("binding_mismatch")
+    );
     assert!(!served.contains("write_file"), "{served}");
     // An indeterminate refusal is an internal error.
     assert_eq!(reply(&replies, 4)["error"]["code"], json!(-32603));

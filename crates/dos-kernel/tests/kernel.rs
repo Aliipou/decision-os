@@ -142,15 +142,17 @@ fn call() -> impl Strategy<Value = Call> {
         payload(),
         any::<[u8; 16]>(),
     )
-        .prop_map(|(server, tool, actor, purpose, labels, payload, nonce)| Call {
-            server,
-            tool,
-            actor,
-            purpose,
-            labels,
-            payload,
-            nonce,
-        })
+        .prop_map(
+            |(server, tool, actor, purpose, labels, payload, nonce)| Call {
+                server,
+                tool,
+                actor,
+                purpose,
+                labels,
+                payload,
+                nonce,
+            },
+        )
 }
 
 fn build(c: &Call) -> Result<ActionBytes, KernelError> {
@@ -171,7 +173,14 @@ fn build(c: &Call) -> Result<ActionBytes, KernelError> {
 
 fn mint(k: &Kernel, a: &ActionBytes, token: &[u8; 16]) -> Result<Minted, TestCaseError> {
     match k
-        .decide(a, Verdict::Allow, &[Verdict::Allow], NOW, token, "policy allow")
+        .decide(
+            a,
+            Verdict::Allow,
+            &[Verdict::Allow],
+            NOW,
+            token,
+            "policy allow",
+        )
         .map_err(fail)?
     {
         Decided::Minted(m) => Ok(m),
@@ -287,7 +296,13 @@ proptest! {
 #[test]
 fn names_that_would_make_capabilities_ambiguous_are_refused() -> R {
     let labels: Vec<String> = vec![];
-    for (server, tool) in [("a/b", "c"), ("", "t"), ("s", ""), ("s:x", "t"), ("s", "t\n")] {
+    for (server, tool) in [
+        ("a/b", "c"),
+        ("", "t"),
+        ("s", ""),
+        ("s:x", "t"),
+        ("s", "t\n"),
+    ] {
         let p = Proposal {
             target: Target::Tool { server, tool },
             actor: "agent:x",
@@ -367,9 +382,14 @@ fn payload_must_be_an_object_and_time_must_be_in_range() -> R {
     )
     .map_err(fail)?;
     let k = kernel();
-    for bad in [-1, i64::MAX, dos_kernel::MAX_SAFE_MS - TOKEN_LIFETIME_MS + 1] {
+    for bad in [
+        -1,
+        i64::MAX,
+        dos_kernel::MAX_SAFE_MS - TOKEN_LIFETIME_MS + 1,
+    ] {
         prop_assert_eq!(
-            k.decide(&a, Verdict::Allow, &[], bad, &[0u8; 16], "r").err(),
+            k.decide(&a, Verdict::Allow, &[], bad, &[0u8; 16], "r")
+                .err(),
             Some(KernelError::BadTime)
         );
     }

@@ -23,8 +23,22 @@ Put the proved core on the live path of the shipped binary, in mode A (in-proces
 4. `decision-os model-proxy`: an HTTP relay in front of a model API that gates every
    client-executed tool call in the response through the same Kernel and PEP.
 
-The legacy path (policy verdict, then forward) stays only behind the explicit switch
-`--path legacy` (`dos_gateway::GatePath::Legacy`). The default is the trusted path.
+The MCP proxy takes the trusted path with `--path trusted` (`dos_gateway::GatePath::Trusted`).
+The default stays `legacy` until the flip (parent plan PR 13): existing tests pin the legacy
+entries and may not be edited, see `ESCALATION.md` E33. `model-proxy` always uses the trusted
+path.
+
+Minter (closes "no decision minter existed"): `dos_kernel::Minter` owns the kernel and a
+`PolicySource`. A caller proposes (target, actor, payload, hints, approval id); the minter asks
+the policy about exactly the payload it signs and mints only when the policy answer, met with
+the evaluators, is ALLOW. No API takes an authority verdict from the caller; an unanswerable
+policy is `no_policy_decision`. The proxy passes the human approval id through
+`Mediator::mediate_approved`, so an approved Ask is re-decided by the minter, not taken on the
+proxy's word.
+
+Observe mode (closes "observe turned Deny/Ask into Allow"): `PolicyEngine` no longer lifts a
+DENY or ASK in observe mode, on either path, for `decide` and `static_decision`; the reason says
+"observe mode does not lift a ...". Shadow evaluation (parent plan PR 11) is later work.
 
 Out of scope here (later PRs of the parent plan): owner provisioning (E18, PR 5), capability
 chains (PR 6), revocation store (PR 2), consent records (PR 9), stop (PR 10), mode B.

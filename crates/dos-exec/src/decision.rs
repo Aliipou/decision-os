@@ -166,6 +166,19 @@ pub trait Mediator: Send + Sync {
         req: &CallRequest,
         forward: &mut Forward<'_>,
     ) -> Result<Value, MediationRefusal>;
+
+    /// As [`Mediator::mediate`], with the id of the human approval an `Ask` was released
+    /// with (`None` for a call the engine allowed outright), so the mediator can re-ask the
+    /// policy itself instead of trusting the proxy's verdict. The proxy always calls this.
+    fn mediate_approved(
+        &self,
+        req: &CallRequest,
+        approval: Option<&str>,
+        forward: &mut Forward<'_>,
+    ) -> Result<Value, MediationRefusal> {
+        let _ = approval;
+        self.mediate(req, forward)
+    }
 }
 
 /// An audit sink that keeps nothing. For wiring before the real log exists.

@@ -279,7 +279,12 @@ dependencies = [
  "dos-core",
  "dos-decision",
  "dos-exec",
+ "dos-kernel",
+ "dos-llm",
+ "dos-pep",
+ "dos-store",
  "dos-ui",
+ "getrandom",
  "serde_json",
  "sha2",
 ]

@@ -22,6 +22,9 @@ use dos_core::fingerprint::{self, FingerprintError};
 use dos_core::sign::{Domain, SigningKey, VerifyingKey, hex_encode};
 use dos_core::verdict::{Verdict, compose_with};
 
+mod minter;
+pub use minter::{MintError, Minter, Minting, PolicySource};
+
 /// Lifetime of a decision token. Decision and execution are adjacent (E27).
 pub const TOKEN_LIFETIME_MS: i64 = 30_000;
 

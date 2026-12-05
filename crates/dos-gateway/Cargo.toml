@@ -16,6 +16,11 @@ dos-audit = { path = "../dos-audit" }
 dos-decision = { path = "../dos-decision" }
 dos-exec = { path = "../dos-exec" }
 dos-ui = { path = "../dos-ui" }
+dos-kernel = { path = "../dos-kernel" }
+dos-llm = { path = "../dos-llm" }
+dos-pep = { path = "../dos-pep" }
+dos-store = { path = "../dos-store" }
+getrandom = "0.4"
 serde_json = "1"
 sha2 = { version = "=0.10.9", default-features = false }
 
