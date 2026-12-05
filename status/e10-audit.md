@@ -39,3 +39,31 @@ Workspace-wide `clippy --workspace` fails in `dos-authority` tests (`common::Key
 - No TLS client (plain HTTP to loopback, or a TLS sidecar); no real transparency-log client; the remote store must itself refuse lower seqs.
 - The Python gateway still uses the file anchor and its own lock; only Rust writers honour production mode.
 - Full workspace test run not repeated (disk and shared target); `formal/README.md` unchanged, no model changed.
+## Red-team round 1 fixes (E10-RT1 S1, E10-RT2 S2), 2026-12-06
+- E10-RT1: `dos-audit verify` / `decision-os audit verify` with no anchor found (no `<log>.anchor`, `--anchor-file`, `--anchor-url`/env, `--import-manifest`) now exits 1 with a message naming `--no-anchor`; `--no-anchor` is the explicit opt-out (chain and signatures only). Help text, crate docs and README say so.
+- E10-RT2: a failed publish no longer risks a permanent lockout. The entry is still taken out of the log (existing contract, tests h06a/h06b/mirror unchanged) but first saved, synced, to `<log>.pending`. Before each append the sink reconciles: anchor == head continues; log ahead is verified strictly and its head re-published; anchor exactly one ahead restores the pending entry only if it is the anchored entry (seq, prev_hash, entry_hash, own-key signature); anything else is refused as truncation. Reasoning and residuals: `design/e10-audit.md`, "A publish whose outcome is unknown". Deviation from the suggested "keep the entry" approach: it would break the existing "Err means no entry" tests, which may not be edited.
+- Tests: `crates/dos-audit/tests/redteam_e10_audit.rs` (red-team repros, copied unchanged; both failed before the fix, output below), `crates/dos-audit/tests/e10_rt_fixes.rs` (9), `crates/dos-cli/tests/e10_rt1_no_anchor.rs` (1). The 9 new fix tests were written with the fix and not run against the old code; the red-team repros are the seen-failing evidence.
+- Gate fix: the first E10 commit had edited `crates/dos-audit/tests/redteam2.rs` (un-ignored h04/h07/a02b/a03b, changed a04), which the definition-of-done gate forbids. `redteam2.rs` is restored byte for byte to `rust/integrate`; the E10 versions of h04, h04_file_only_limit_is_documented, h07, h07b, a02b, a03b, a04 now live unchanged in substance in the new `crates/dos-audit/tests/redteam2_e10.rs`.
+
+Red-team repros before the fix:
+```
+test e10_rt2_ambiguous_publish_failure_locks_the_log_out ... FAILED
+test e10_rt1_truncate_and_delete_anchor_is_accepted_by_cli ... FAILED
+panicked at crates\dos-audit\tests\redteam_e10_audit.rs:96:5:
+after one transient publish error the log refuses every append (anchor ahead of log)
+panicked at crates\dos-audit\tests\redteam_e10_audit.rs:46:5:
+assertion `left != right` failed: truncated log with its anchor deleted verified OK: ok entries=1 head=0:eae8205c...
+test result: FAILED. 0 passed; 2 failed
+```
+After (`cargo test -j 1 --offline -p dos-audit --test redteam_e10_audit --test e10_rt_fixes`, then `--test redteam2_e10 --test redteam2`):
+```
+e10_rt_fixes:        test result: ok. 9 passed; 0 failed; 0 ignored
+redteam_e10_audit:   test result: ok. 2 passed; 0 failed; 0 ignored
+redteam2_e10:        test result: ok. 7 passed; 0 failed; 0 ignored
+redteam2 (restored): test result: ok. 31 passed; 0 failed; 4 ignored
+```
+Definition-of-done gate (`powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\admin\.claude\hooks\dos-gate.ps1 -RepoPath C:\Users\admin\dos-wt\e10-audit`, after commit 808d096; the gate prints nothing on success):
+```
+EXIT=0
+```
+Earlier gate runs failed for reasons outside the code: the redteam2.rs edit (fixed above), and "No space left on device" on D: (disk freed, re-run).
