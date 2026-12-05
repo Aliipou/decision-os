@@ -12,8 +12,8 @@
 
 use crate::approvals::NonInteractive;
 use crate::decision::{
-    ApprovalOutcome, Approvals, AuditEvent, AuditSink, CallRequest, CancelToken, DecisionEngine,
-    NoAudit, StaticVerdict, Verdict,
+    ApprovalOutcome, Approvals, AuditEvent, AuditSink, Brokered, CallRequest, CancelToken,
+    DecisionEngine, EffectBroker, EffectNote, NoAudit, StaticVerdict, Verdict,
 };
 use crate::launch::{resolve_argv, slug};
 use crate::strict;
@@ -97,6 +97,7 @@ pub struct Proxy {
     engine: Arc<dyn DecisionEngine>,
     approvals: Arc<dyn Approvals>,
     audit: Arc<dyn AuditSink>,
+    broker: Option<Arc<dyn EffectBroker>>,
     server: String,
     max_parallel_calls: usize,
     max_pending_asks: usize,
@@ -109,6 +110,7 @@ impl Proxy {
             engine,
             approvals: Arc::new(NonInteractive),
             audit: Arc::new(NoAudit),
+            broker: None,
             server: slug(server),
             max_parallel_calls: 8,
             max_pending_asks: DEFAULT_MAX_PENDING_ASKS,
@@ -122,6 +124,12 @@ impl Proxy {
 
     pub fn with_audit(mut self, a: Arc<dyn AuditSink>) -> Self {
         self.audit = a;
+        self
+    }
+
+    /// Allowed calls the broker knows are executed by it, never forwarded (`design/broker.md`).
+    pub fn with_broker(mut self, b: Arc<dyn EffectBroker>) -> Self {
+        self.broker = Some(b);
         self
     }
 
@@ -183,6 +191,7 @@ impl Proxy {
             engine: Arc::clone(&self.engine),
             approvals: Arc::clone(&self.approvals),
             audit: Arc::clone(&self.audit),
+            broker: self.broker.clone(),
             server: self.server.clone(),
             out: Mutex::new(Box::new(client_out)),
             up: Mutex::new(Some(stdin)),
@@ -260,6 +269,7 @@ struct Inner {
     engine: Arc<dyn DecisionEngine>,
     approvals: Arc<dyn Approvals>,
     audit: Arc<dyn AuditSink>,
+    broker: Option<Arc<dyn EffectBroker>>,
     server: String,
     out: Mutex<Box<dyn Write + Send>>,
     up: Mutex<Option<ChildStdin>>,
@@ -823,6 +833,32 @@ impl Inner {
         })
     }
 
+    fn audit_effect(
+        &self,
+        cap: &str,
+        verdict: &'static str,
+        reason: &str,
+        executed: bool,
+        note: &EffectNote,
+    ) -> Result<(), String> {
+        self.audit.record_effect(
+            &AuditEvent {
+                tool: cap.to_owned(),
+                verdict,
+                reason: reason.to_owned(),
+                executed,
+            },
+            note,
+        )
+    }
+
+    fn refuse_effect(&self, cap: &str, reason: &str, note: &EffectNote) -> Refusal {
+        if let Err(e) = self.audit_effect(cap, "DENY", reason, false, note) {
+            eprintln!("decision-os: audit write failed for a refusal: {e}");
+        }
+        Refusal::Blocked(reason.to_owned())
+    }
+
     fn refuse(&self, cap: &str, reason: &str) -> Refusal {
         if let Err(e) = self.audit(cap, "DENY", reason, false) {
             eprintln!("decision-os: audit write failed for a refusal: {e}");
@@ -849,8 +885,31 @@ impl Inner {
         reason: &str,
         k: &str,
     ) -> Result<Value, Refusal> {
+        // A call a connector manifest describes is run by the broker and never forwarded.
+        let brokered = match (&self.broker, is_resource) {
+            (Some(b), false) => b.prepare(req),
+            _ => Brokered::Unknown,
+        };
+        let note = match brokered {
+            Brokered::Unknown => EffectNote::unknown(),
+            Brokered::Refuse { note, reason } => {
+                return Err(self.refuse_effect(cap, &reason, &note));
+            }
+            Brokered::Run { note, run } => {
+                // Audit first: no record, no effect.
+                if let Err(e) = self.audit_effect(cap, "ALLOW", reason, true, &note) {
+                    return Err(Refusal::Blocked(format!(
+                        "audit write failed (fail-closed): {e}"
+                    )));
+                }
+                return match run() {
+                    Ok(result) => Ok(json!({"jsonrpc": "2.0", "result": result})),
+                    Err(e) => Err(self.refuse_effect(cap, &format!("broker: {e}"), &note)),
+                };
+            }
+        };
         // Audit first: no record, no effect.
-        if let Err(e) = self.audit(cap, "ALLOW", reason, true) {
+        if let Err(e) = self.audit_effect(cap, "ALLOW", reason, true, &note) {
             return Err(Refusal::Blocked(format!(
                 "audit write failed (fail-closed): {e}"
             )));

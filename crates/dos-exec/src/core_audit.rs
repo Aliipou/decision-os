@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use dos_core::canon::{self, Value};
 use dos_core::store::AuditSink as CoreSink;
 
-use crate::decision::{AuditEvent, AuditSink};
+use crate::decision::{AuditEvent, AuditSink, EffectNote};
 
 /// Writes every executor [`AuditEvent`] to a core audit sink.
 pub struct CoreAudit<S> {
@@ -75,10 +75,10 @@ fn now_iso() -> String {
     iso_utc(micros)
 }
 
-impl<S: CoreSink + Send + Sync> AuditSink for CoreAudit<S> {
-    fn record(&self, ev: &AuditEvent) -> Result<(), String> {
+impl<S: CoreSink + Send + Sync> CoreAudit<S> {
+    fn write(&self, ev: &AuditEvent, note: Option<&EffectNote>) -> Result<(), String> {
         let s = |v: &str| Value::String(clean(v));
-        let entry = Value::Object(vec![
+        let mut members = vec![
             ("ts".into(), Value::String(now_iso())),
             ("actor".into(), s(&self.actor)),
             ("tool".into(), s(&ev.tool)),
@@ -86,12 +86,30 @@ impl<S: CoreSink + Send + Sync> AuditSink for CoreAudit<S> {
             ("reason".into(), s(&ev.reason)),
             ("executed".into(), Value::Bool(ev.executed)),
             ("payload_digest".into(), Value::Null),
-        ]);
-        let bytes = canon::to_jcs(&entry).map_err(|e| format!("audit entry: {e}"))?;
+        ];
+        if let Some(n) = note {
+            members.push(("effect".into(), s(&n.effect)));
+            members.push((
+                "resources".into(),
+                Value::Array(n.resources.iter().map(|r| s(r)).collect()),
+            ));
+        }
+        let bytes =
+            canon::to_jcs(&Value::Object(members)).map_err(|e| format!("audit entry: {e}"))?;
         self.sink
             .append(&bytes)
             .map(|_| ())
             .map_err(|e| format!("audit append: {}", e.code()))
+    }
+}
+
+impl<S: CoreSink + Send + Sync> AuditSink for CoreAudit<S> {
+    fn record(&self, ev: &AuditEvent) -> Result<(), String> {
+        self.write(ev, None)
+    }
+
+    fn record_effect(&self, ev: &AuditEvent, note: &EffectNote) -> Result<(), String> {
+        self.write(ev, Some(note))
     }
 }
 

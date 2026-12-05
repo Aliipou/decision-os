@@ -139,6 +139,55 @@ pub struct AuditEvent {
 pub trait AuditSink: Send + Sync {
     /// `Err` before an effect refuses the call.
     fn record(&self, ev: &AuditEvent) -> Result<(), String>;
+
+    /// Records `ev` with the typed effect of the call (`design/broker.md`). Sinks that have no
+    /// place for it fall back to [`AuditSink::record`].
+    fn record_effect(&self, ev: &AuditEvent, note: &EffectNote) -> Result<(), String> {
+        let _ = note;
+        self.record(ev)
+    }
+}
+
+/// The effect name of a call no connector manifest describes.
+pub const UNKNOWN_EFFECT: &str = "unknown_effect";
+
+/// What a released call does, as written to the audit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EffectNote {
+    /// `fs.read`, `fs.write`, `fs.delete`, `http.get`, `http.post` or [`UNKNOWN_EFFECT`].
+    pub effect: String,
+    /// Resource ids the effect touches (empty for an unknown effect).
+    pub resources: Vec<String>,
+}
+
+impl EffectNote {
+    pub fn unknown() -> Self {
+        EffectNote {
+            effect: UNKNOWN_EFFECT.to_owned(),
+            resources: Vec::new(),
+        }
+    }
+}
+
+/// The broker's own execution of one call: returns the MCP `result` object
+/// (`{"content": [...], "isError": false}`) or why it refused.
+pub type BrokerRun = Box<dyn FnOnce() -> Result<Value, String> + Send>;
+
+/// What the broker makes of an allowed call.
+pub enum Brokered {
+    /// No manifest describes this tool: forward it (audited `unknown_effect`).
+    Unknown,
+    /// A manifest describes it, but this call cannot run (bad argument, outside the grant).
+    /// Never forwarded.
+    Refuse { note: EffectNote, reason: String },
+    /// Run by the broker, never forwarded.
+    Run { note: EffectNote, run: BrokerRun },
+}
+
+/// Executes typed effects itself instead of forwarding (`design/broker.md`).
+pub trait EffectBroker: Send + Sync {
+    /// Called only after the decision allowed the call.
+    fn prepare(&self, req: &CallRequest) -> Brokered;
 }
 
 /// An audit sink that keeps nothing. For wiring before the real log exists.
