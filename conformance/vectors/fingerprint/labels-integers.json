@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "area": "fingerprint",
+  "name": "labels-integers",
+  "input": {
+    "op": "fingerprint",
+    "action_json": "{\"tool\":\"t\",\"data_labels\":[2,1]}"
+  },
+  "expected": {
+    "error": "malformed_action"
+  },
+  "oracle_expected": {
+    "ok": "fcd0d1bbeac6e5f7f1ca9c5fd902bf04e0015dd701bb8ef1a0d02ffdb45a768f"
+  },
+  "divergence": "the oracle fingerprints whatever json.loads returns (no type checks, `x or default`); the spec refuses a field of the wrong type as malformed_action",
+  "source": "crates/dos-core/src/fingerprint.rs"
+}

@@ -1,0 +1,18 @@
+{
+  "v": 1,
+  "area": "fingerprint",
+  "name": "payload-overflow",
+  "input": {
+    "op": "fingerprint",
+    "action_json": "{\"tool\":\"t\",\"payload\":{\"n\":1e400}}"
+  },
+  "expected": {
+    "error": "malformed_action"
+  },
+  "oracle_expected": {
+    "ok": "bdf5c32c1a3e0beffec7526e4aacafd8c2c86a0623334be87a7af33969614823"
+  },
+  "gap": "DM-2",
+  "divergence": "json.loads gives inf and json.dumps writes Infinity",
+  "source": "spec/canon.md: overflow to infinity refused"
+}

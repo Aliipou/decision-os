@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "area": "fingerprint",
+  "name": "action-ref-only",
+  "input": {
+    "op": "fingerprint",
+    "action_json": "{\"tool\":\"t\",\"action_ref\":\"r\"}"
+  },
+  "expected": {
+    "ok": "e9adcbb13fbbb1f4734f333a4114eb46eab17b64c2bf8a6718836511333a7384"
+  },
+  "source": "oracle kernel.action_fingerprint"
+}
