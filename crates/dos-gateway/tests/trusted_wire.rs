@@ -184,17 +184,31 @@ fn trusted_path_allowed_runs_through_the_pep_denied_never_forwarded() {
     assert!(!served.contains("9007199254740993"), "{served}");
     let log = f.audit();
     // read_file: intent+outcome; delete: policy DENY at the proxy; resource: intent+outcome;
-    // big integer: kernel refused.
+    // big integer: kernel refused. Calls run in parallel, so the order is not fixed.
+    let mut k = kinds(&log);
+    k.sort();
     assert_eq!(
-        kinds(&log),
-        ["intent", "outcome", "DENY", "intent", "outcome", "refused"],
+        k,
+        ["DENY", "intent", "intent", "outcome", "outcome", "refused"],
         "{log:?}"
     );
-    let intent = &log[0];
-    assert_eq!(intent["tool"], json!("fake/read_file"));
-    assert_eq!(intent["decision_digest"].as_str().map(str::len), Some(64));
-    assert_eq!(log[1]["executed"], json!(true));
-    assert_eq!(log[3]["tool"], json!("resource:fake/file:///r"));
+    let intent_for = |tool: &str| {
+        log.iter()
+            .find(|e| e["kind"] == json!("intent") && e["tool"] == json!(tool))
+            .unwrap_or_else(|| panic!("no intent for {tool}: {log:?}"))
+    };
+    for tool in ["fake/read_file", "resource:fake/file:///r"] {
+        let intent = intent_for(tool);
+        assert_eq!(intent["decision_digest"].as_str().map(str::len), Some(64));
+        // Its outcome entry points back at it and records the effect as run.
+        let outcome = log
+            .iter()
+            .find(|e| e["kind"] == json!("outcome") && e["intent_hash"] == intent["entry_hash"])
+            .unwrap_or_else(|| panic!("no outcome for {tool}: {log:?}"));
+        assert_eq!(outcome["executed"], json!(true));
+    }
+    let refused = log.iter().find(|e| e["kind"] == json!("refused")).unwrap();
+    assert_eq!(refused["code"], json!("malformed_action"));
     assert!(
         f.home.0.join("kernel").join("kernel.key").is_file()
             && f.home.0.join("kernel").join("spent.sqlite").is_file()
@@ -220,8 +234,12 @@ fn default_path_stays_legacy_until_the_flip() {
     assert!(reply(&replies, 2).get("result").is_some(), "{replies:?}");
     assert_eq!(reply(&replies, 3)["result"]["isError"], json!(true));
     let log = f.audit();
-    assert_eq!(kinds(&log), ["ALLOW", "DENY"], "{log:?}");
-    assert_eq!(log[0]["executed"], json!(true));
+    let mut k = kinds(&log);
+    k.sort();
+    assert_eq!(k, ["ALLOW", "DENY"], "{log:?}");
+    let allowed = log.iter().find(|e| e["verdict"] == json!("ALLOW")).unwrap();
+    assert_eq!(allowed["executed"], json!(true));
+    assert_eq!(allowed["tool"], json!("fake/read_file"));
     assert!(
         !f.home.0.join("kernel").exists(),
         "legacy path opens no kernel"
