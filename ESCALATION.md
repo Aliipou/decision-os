@@ -283,3 +283,19 @@ This changes U-EXPIRY and U-CHAIN, so it needs the owner's approval before any c
   ignore, expiry 2026-12-29) and `scripts/check-oracle-lock-expiry.sh`. To adopt it, point the
   `supply-chain` job in `oracle-sluicegate-ci.yml` at that file and add `--ignore RUSTSEC-2026-0573`
   to its `cargo audit` step.
+
+## E17 (task/broker): new signing domain `connector`, and TLS for the HTTP connector
+
+1. **New signing domain.** Connector manifests are signed by the owner key under
+   `decision-os/v1/connector` (`Domain::Connector`, dos-core `sign.rs`). It extends the closed
+   domain set; existing domains, tags and messages are unchanged, and a test proves no
+   signature crosses between `connector` and any other domain. It adds a domain, it does not
+   change an existing invariant, but the domain set is part of U-SIG, so it needs the owner's
+   approval before merge.
+2. **TLS.** The HTTP connector refuses `https` today. TLS needs `rustls` + `ring` +
+   `webpki-roots`, whose licences (ISC, CDLA-Permissive-2.0) are not in `deny.toml`.
+   Options: allow those two licences, or keep the broker http-only and put TLS in a
+   separate process. Recommendation: allow ISC and CDLA-Permissive-2.0 for those crates only.
+3. **Exact origins.** The HTTP grant is an allowlist of exact `host:port` origins, no
+   wildcards (task scope). `design/broker.md` 3.1 was updated; say if subdomain patterns are
+   wanted later.
