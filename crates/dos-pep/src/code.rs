@@ -34,6 +34,7 @@ codes! {
     InputTooLarge => "input_too_large", Denied;
     BadTime => "bad_time", Denied;
     ClockJump => "clock_jump", Denied;
+    ClockUnavailable => "clock_unavailable", Indeterminate;
     MalformedDecision => "malformed_decision", Denied;
     BadVersion => "bad_version", Denied;
     BadKid => "bad_kid", Denied;

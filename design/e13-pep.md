@@ -104,3 +104,57 @@ controls `now` on many accepted calls can still walk the mark forward `max_skew`
   empty).
 - Adapter unit tests for the `fingerprint` area; the conformance run with both adapters.
 - `grep` evidence that no second fingerprint implementation exists outside `dos-core`.
+
+## Red-team fix round (findings/e13-redteam.md, RT-E13-01 to 06)
+
+The clock section above is superseded where it differs. Two approaches were weighed:
+(A) keep reading and committing the clock before the pipeline and add a cumulative bound
+against the first anchor (still lets unauthenticated requests fill it, and still has no
+recovery after a real step); (B) read the monotonic source first but commit clock state
+only after the decision verifies, bound the unanchored cases by the signed validity
+window, and add an audited resync. **Choice: B.**
+
+- **Order (RT-E13-01/02).** `execute` reads the monotonic source first (`peek`, nothing
+  stored). `check::run` calls `settle` after the signature and the signed fields are
+  verified (rows 1 to 10). A request that fails earlier (no decision, bad signature,
+  unknown key) never changes the anchor, the mark or the resync state. `clock_jump`
+  therefore comes after row 10 (it was row 0). Rows 18 to 21 use the settled time.
+- **Vouched readings.** A reading is vouched when `now <= token_expires_at_ms + max_skew`
+  of the verified decision. The first anchor is set only by a vouched reading (it has no
+  monotonic bound, so the signed window bounds it; a first call outside it is judged at
+  its `now` and sets no mark). A forward reading within the bound that is not vouched
+  moves the mark at most to `anchor.now + monotonic elapsed`: a replayed expired decision
+  cannot walk the mark ahead of real time.
+- **Resync (RT-E13-03).** After a jump larger than the skew that is real (suspend with a
+  source that stops in sleep, NTP step, VM resume), `RESYNC_READINGS` = 5 consecutive
+  vouched jump readings that agree with the first of them (wall advanced as much as
+  monotonic time, within the skew), spanning at least `max(2 * max_skew, 1 min)` of
+  monotonic time, resync. The reading that completes it is still refused `clock_jump`; its
+  single `refused` entry carries `clock_resync: true` and `clock_resync_from_unix_ms`; the
+  anchor moves to it only after that entry is written. An unvouched jump resets the count.
+  U-AUDIT stays exact: one entry per refused call, two per executed call.
+- **Bad monotonic readings (RT-E13-04).** Elapsed time that disagrees with the wall clock
+  by more than the skew and exceeds `MAX_UNCONFIRMED_ELAPSED_MS` (24 h) is credited only
+  24 h and is never adopted as the anchor's monotonic value. A reading behind the anchor
+  re-bases it (no credit for that step) instead of being kept out by `max`.
+- **Panicking source (RT-E13-05).** `now_ms` runs inside `catch_unwind`; a panic is the
+  new refusal `clock_unavailable` (Indeterminate), audited, no state change.
+- **`with_max_skew` (RT-E13-06).** Changes the skew only; the anchor, mark and resync
+  state are kept.
+
+| Input | Result |
+|---|---|
+| garbage / unsigned request at any `now`, first or later | refused at its row, clock state untouched |
+| verified but long-expired decision at 2099 as first call | `expired`, no mark set |
+| replayed expired decision, `now` creeping `+skew` per call | mark moves only by monotonic elapsed |
+| real forward step > skew | `clock_jump` until 5 consistent vouched readings over `max(2*skew, 1 min)`; that one refused and audited with the resync, later calls run |
+| resync entry cannot be written | `clock_jump` with `audit: Err`, anchor does not move |
+| monotonic reading `u64::MAX` once | that call judged with at most 24 h credit; not adopted; later calls normal |
+| monotonic source panics | `clock_unavailable`, one refused entry |
+| `with_max_skew` after `execute` | mark kept |
+
+Residual: an authority holder (or anyone with a currently valid decision) can still move
+the mark up to that decision's `expires + skew`, and five consistent vouched readings over
+real minutes can resync the mark forward within such a window. The mark is not persisted
+across restarts (pre-existing). Tests: `tests/redteam_e13.rs` (the six repros, kept) and
+`tests/clock_hardening.rs` (the rules above).

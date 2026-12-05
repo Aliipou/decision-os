@@ -308,3 +308,44 @@ anchor yet); a caller who controls `now` can still walk the mark forward `max_sk
 accepted call; a monotonic source that stops during host suspend makes `clock_jump` fire after
 a long sleep (fails closed). dos-pep reads no clock: the caller passes a `MonotonicClock` to
 `Pep::new` and the gateway or kernel provides the real one.
+
+## E17 (E13 red-team fix round, 2026-12-05): two items only Ali can close
+
+1. **The definition-of-done gate cannot pass on `task/e13-pep` without undoing owner
+   decisions.** `dos-gate.ps1` refuses any modification, relative to `origin/rust/integrate`,
+   of an existing file under `tests/`, `spec/` or `conformance/vectors/`. The branch already
+   modifies three, all in commits made before the red team (18ee313, df2aa70), none in this
+   round:
+   - `spec/INVARIANT_MAP.md` and `spec/MODEL.md`: the U-AUDIT rewording that implements
+     owner decision E13.1 (one refused entry, or intent + outcome).
+   - `crates/dos-pep/tests/common/mod.rs`: `Pep::new` now takes the caller's
+     `MonotonicClock` (E13.3, "dos-pep reads no clock"); the shared helper adds `Frozen`
+     and `pep_with`. The red team's repros (`tests/redteam_e13.rs`) and `tests/clock.rs`
+     use `pep_with`, so reverting it breaks them.
+   Reverting any of them is not a fix, so it was not done. Decide: accept these three
+   modifications for this PR (the gate's rule then needs an owner exception for spec text
+   that records an owner decision, and for test helpers adapted to an approved API change),
+   or say which to restore. Everything else the gate checks was run by hand; see
+   `status/e13-pep.md`.
+
+2. **CI `full-gate` fails "conformance (changed areas)" because the job does not install
+   `cryptography`.** `scripts/gate-fast.sh` prints only the last 40 lines of a failing step,
+   which are the Rust adapter's PASS (853 ok, 6 superseded of 859); the oracle adapter runs
+   first and fails: every `fingerprint` case answers `oracle_exception`
+   (`ModuleNotFoundError: No module named 'cryptography'`). The oracle kernel imports
+   `cryptography` at module level, and `full-gate` (in `.github/workflows/protected.yml`, a
+   kit file) installs Python 3.12 without it, unlike the `conformance` workflow. Reproduced
+   locally with `python -I -B -S` (no site-packages): old adapter ok=5 fail=59 of 64.
+   Worked around in `conformance/adapters/oracle-decision-os-min/adapter.py` (not oracle/):
+   when `cryptography` is missing, the kernel is loaded with stub modules that raise on any
+   use, so the fingerprint still comes from the unchanged oracle function (64 of 64 with
+   and without `-S`). Recommended proper fix, owner only: add
+   `- run: python -m pip install "cryptography>=42"` to `full-gate` in `protected.yml`;
+   then the stub is never used. Also consider printing every adapter's failing lines in
+   `gate-fast.sh` instead of the last 40.
+3. **`dos-gate.ps1` clippy step fails on any crate with toolchain 1.96.0.** It passes
+   `-A clippy::chunks_exact_to_as_chunks`; clippy 0.1.96 (ac68faa20c 2026-05-25) does not
+   know that lint, and with `-D warnings` the unknown lint is an error:
+   `error[E0602]: unknown lint: clippy::chunks_exact_to_as_chunks` /
+   `could not compile dos-core (lib)`. Without that flag the same clippy command exits 0
+   on this branch. The gate script is outside the repo; only the owner can change it.

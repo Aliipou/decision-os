@@ -20,7 +20,10 @@ mod code;
 mod value;
 
 pub use audit::unknown_outcomes;
-pub use clock::{DEFAULT_MAX_SKEW_MS, MonotonicClock};
+pub use clock::{
+    DEFAULT_MAX_SKEW_MS, MAX_UNCONFIRMED_ELAPSED_MS, MIN_RESYNC_SPAN_MS, MonotonicClock,
+    RESYNC_READINGS,
+};
 pub use code::{Class, Code};
 
 use audit::Digests;
@@ -122,32 +125,27 @@ impl<'a, K: KeyStore, R: RevocationSource, S: SpentStore, A: AuditSink> Pep<'a, 
         }
     }
 
-    /// Sets the max clock step (default 5 minutes; a negative skew is 0). Call before the
-    /// first `execute`: it resets the high-water mark.
+    /// Sets the max clock step (default 5 minutes; a negative skew is 0). The high-water
+    /// mark and its anchor are kept, so calling this after `execute` cannot reset them
+    /// (RT-E13-06).
     pub fn with_max_skew(mut self, max_skew_ms: i64) -> Self {
-        self.clock = clock::Clock::new(self.clock.mono(), max_skew_ms);
+        self.clock.set_skew(max_skew_ms);
         self
     }
 
-    /// The highest accepted `now`, if any call has passed the clock check.
+    /// The highest accepted `now`, if any verified call has set it.
     pub fn high_water(&self) -> Option<i64> {
         self.clock.high_water()
     }
-
-    /// `None` is a clock jump. An out-of-range `now` is passed through untouched: the
-    /// pipeline refuses it as bad_time and it must not reach the clock state.
-    fn clock(&self, now: i64) -> Option<i64> {
-        if !check::in_range(now) {
-            return Some(now);
-        }
-        self.clock.read(now)
+    fn refuse(&self, code: Code, now: i64, d: &Digests) -> Refusal {
+        self.refuse_entry(code, now, d, None)
     }
 
-    fn refuse(&self, code: Code, now: i64, d: &Digests) -> Refusal {
+    fn refuse_entry(&self, code: Code, now: i64, d: &Digests, resync: Option<i64>) -> Refusal {
         let audit = if code == Code::AuditUnavailable {
             Err(StoreError::Unavailable) // the sink just failed; do not pretend otherwise
         } else {
-            audit::refused(self.audit, code, now, d)
+            audit::refused(self.audit, code, now, d, resync)
         };
         Refusal { code, audit }
     }
@@ -157,12 +155,41 @@ impl<'a, K: KeyStore, R: RevocationSource, S: SpentStore, A: AuditSink> Pep<'a, 
         F: FnOnce(Permit<'_>) -> Result<T, E>,
     {
         let digests = Digests::of(req.decision, req.action, req.token_id);
-        // Row 0: a clock jump is refused before anything else; the mark does not move.
-        let Some(now) = self.clock(req.now_unix_ms) else {
-            return Err(self.refuse(Code::ClockJump, req.now_unix_ms, &digests));
+        // The monotonic source is read first (a panic there is a refusal, RT-E13-05), but
+        // the clock state moves only in `settle`, after the decision verified (check::run):
+        // an unauthenticated request cannot touch the high-water mark (RT-E13-01/02).
+        let Ok(reading) = self.clock.peek(req.now_unix_ms) else {
+            return Err(self.refuse(Code::ClockUnavailable, req.now_unix_ms, &digests));
         };
-        let checked = check::run(self.keys, self.revocations, req, now)
-            .map_err(|code| self.refuse(code, now, &digests))?;
+        let provisional = reading.provisional;
+        let mut resync: Option<i64> = None;
+        let mut settled = provisional;
+        let mut settle = |expires_at: Option<i64>| match self.clock.settle(&reading, expires_at) {
+            clock::Settled::Accepted(t) => {
+                settled = t;
+                Ok(t)
+            }
+            clock::Settled::Jump => Err(Code::ClockJump),
+            clock::Settled::Resync { from } => {
+                resync = Some(from);
+                Err(Code::ClockJump)
+            }
+        };
+        let result = check::run(self.keys, self.revocations, req, provisional, &mut settle);
+        let checked = match result {
+            Ok(c) => c,
+            // a refused jump is audited with the time that was presented
+            Err(Code::ClockJump) => {
+                let r = self.refuse_entry(Code::ClockJump, req.now_unix_ms, &digests, resync);
+                // the resync takes effect only once its refused entry is durable
+                if resync.is_some() && r.audit.is_ok() {
+                    self.clock.commit_resync(&reading);
+                }
+                return Err(r);
+            }
+            Err(code) => return Err(self.refuse(code, settled, &digests)),
+        };
+        let now = checked.now;
         let intent = audit::intent(self.audit, &checked, now, &digests)
             .map_err(|_| self.refuse(Code::AuditUnavailable, now, &digests))?;
         match self.spent.try_spend(req.token_id, checked.expires_at) {
