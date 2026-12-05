@@ -70,8 +70,10 @@ fn swapped_issuer_key_without_its_secret_refused() {
         "agent:x".into(),
         vec!["tool:send_email".into()],
         RightSet::of(&X),
+        0,
         FAR,
         1,
+        254,
         Link::Delegated {
             parent: *p.id(),
             issuer_key: Box::new(key(1).verifying_key()),
@@ -91,8 +93,10 @@ fn kid_field_not_matching_issuer_key_refused() {
         "agent:x".into(),
         vec!["tool:send_email".into()],
         RightSet::of(&X),
+        0,
         FAR,
         1,
+        254,
         Link::Delegated {
             parent: *p.id(),
             issuer_key: Box::new(key(66).verifying_key()),
@@ -360,9 +364,15 @@ fn malformed_bodies_refuse_with_stable_codes() {
             E::BadShape,
         ),
         ("missing v", Box::new(|v| remove_body(v, "v")), E::BadShape),
+        // E16: v2 is the current version; the old v1 and any later number are refused.
         (
-            "v = 2",
-            Box::new(|v| set_body(v, "v", n(2.0))),
+            "v = 1 (pre-E16 format)",
+            Box::new(|v| set_body(v, "v", n(1.0))),
+            E::BadVersion,
+        ),
+        (
+            "v = 3",
+            Box::new(|v| set_body(v, "v", n(3.0))),
             E::BadVersion,
         ),
         (
@@ -488,6 +498,57 @@ fn malformed_bodies_refuse_with_stable_codes() {
         (
             "epoch null",
             Box::new(|v| set_body(v, "epoch", Value::Null)),
+            E::BadShape,
+        ),
+        // ---- E16 members ----
+        (
+            "missing not_before_ms",
+            Box::new(|v| remove_body(v, "not_before_ms")),
+            E::BadShape,
+        ),
+        (
+            "missing remaining",
+            Box::new(|v| remove_body(v, "remaining")),
+            E::BadShape,
+        ),
+        (
+            "not_before_ms negative",
+            Box::new(|v| set_body(v, "not_before_ms", n(-1.0))),
+            E::BadValue,
+        ),
+        (
+            "not_before_ms fractional",
+            Box::new(|v| set_body(v, "not_before_ms", n(0.5))),
+            E::BadValue,
+        ),
+        (
+            "not_before_ms 2^53",
+            Box::new(|v| set_body(v, "not_before_ms", n(9_007_199_254_740_992.0))),
+            E::BadValue,
+        ),
+        (
+            "not_before_ms string",
+            Box::new(|v| set_body(v, "not_before_ms", s("0"))),
+            E::BadShape,
+        ),
+        (
+            "remaining 256",
+            Box::new(|v| set_body(v, "remaining", n(256.0))),
+            E::BadValue,
+        ),
+        (
+            "remaining negative",
+            Box::new(|v| set_body(v, "remaining", n(-1.0))),
+            E::BadValue,
+        ),
+        (
+            "remaining fractional",
+            Box::new(|v| set_body(v, "remaining", n(1.5))),
+            E::BadValue,
+        ),
+        (
+            "remaining null",
+            Box::new(|v| set_body(v, "remaining", Value::Null)),
             E::BadShape,
         ),
         (

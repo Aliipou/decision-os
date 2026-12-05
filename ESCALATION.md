@@ -265,6 +265,22 @@ lemmas next to `expiry_narrows`/`epoch_narrows`, two Kani harnesses, a red-team 
 This changes U-EXPIRY and U-CHAIN, so it needs the owner's approval before any code
 (CLAUDE.md). Recommendation: approve both, implement as one task after E14 and E9.
 
+**Owner decision 2026-12-02: approved** (both facets; `remaining` complements the 16-link cap).
+
+**Implemented 2026-12-04 (`task/e16-aps`, design `design/e16-aps.md`, evidence
+`status/e16-aps.md`).** Capability body `v` is now 2 with `not_before_ms` and `remaining`
+(0..=255) inside the signed bytes; every v1 body is refused with `bad_version` (no migration:
+v1 had no external users; reissue capabilities as v2). New refusal codes `not_yet_valid`,
+`not_before_lowered`, `depth_exhausted`, `depth_extended`; `MAX_CHAIN_LEN` = 16 kept as a hard
+backstop. Revocation notices stay v1. Normative text `spec/authority.md`; U-EXPIRY and U-CHAIN
+rows extended in `spec/INVARIANT_MAP.md`; 17 new `authority` conformance vectors. Lean: new
+theorems `attenuates_interval_depth`, `chain_steps_monotone`, `interval_narrows`,
+`depth_bounds_chain`, `not_yet_valid_chain_invalid`, `depth_exhausted_refused`; no existing
+theorem statement changed (the `verify` and `attenuates` definitions gained the new checks, so
+the existing theorems now hold of the stricter verifier). Kani harnesses
+`interval_narrowing_keeps_parent_alive`, `depth_strictly_decreases` (not run locally). Red-team
+and verifier rounds still to run.
+
 ## Update 2026-11-29 (closing round)
 
 - **E14: fixed, option 1** (9b92e58, merged). The PEP refuses with `limit_without_payload` when
