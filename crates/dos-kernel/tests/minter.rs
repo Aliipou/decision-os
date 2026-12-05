@@ -12,10 +12,13 @@ use dos_kernel::{Decided, Kernel, MintError, Minter, PolicySource, Proposal, Tar
 
 const NOW: i64 = 1_700_000_000_000;
 
+/// One question the policy was asked: (payload JCS, hints, approval id).
+type Asked = (String, Vec<String>, Option<String>);
+
 /// A policy source that answers `answer` and records what it was asked.
 struct Fixed {
     answer: Result<Verdict, String>,
-    seen: RefCell<Vec<(String, Vec<String>, Option<String>)>>,
+    seen: RefCell<Vec<Asked>>,
 }
 
 impl Fixed {
