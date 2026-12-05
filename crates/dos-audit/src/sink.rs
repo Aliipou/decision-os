@@ -274,41 +274,119 @@ impl FileSink {
         result
     }
 
-    /// Refuses to continue a log that does not match the anchor: truncated (fewer entries
-    /// than the anchored head), wiped, or replaced by another log. A log that is longer than
-    /// the anchor (an anchor write failed earlier) must verify in full: strict, signed by
-    /// this key, with the anchored entry in place.
-    fn check_against_anchor(&self, st: &State) -> Result<(), StoreError> {
+    /// Where an entry whose anchor publish failed is kept after it is taken out of the log.
+    fn pending_path(&self) -> PathBuf {
+        with_suffix(&self.path, ".pending")
+    }
+
+    /// Strict verification of `bytes` with this sink's own key against `anchor`.
+    fn verify_own(&self, bytes: &[u8], anchor: Head) -> Result<(), StoreError> {
+        let keys = OwnKey(self.key.kid().to_hex(), self.key.verifying_key().to_bytes());
+        let opts = VerifyOptions {
+            keys: &keys,
+            now_unix_ms: 0,
+            python_compat: false,
+            anchor: Some(anchor),
+        };
+        verify_bytes(bytes, &opts)
+            .map(|_| ())
+            .map_err(|_| StoreError::Unavailable)
+    }
+
+    /// Reconciles the log with the anchor before an append (design/e10-audit.md, failure
+    /// modes, E10-RT2), and returns the possibly advanced `(len, state)`:
+    ///
+    /// - anchor == local head: nothing to do.
+    /// - log ahead of the anchor (a publish whose outcome was unknown, or an older writer):
+    ///   the whole log must verify strictly under this key with the anchored entry in
+    ///   place; then the local head is published again, so the anchor catches up.
+    /// - anchor exactly one entry ahead: only a publish that reached the anchor although it
+    ///   reported failure leaves this. The entry was taken out of the log and kept in
+    ///   `<log>.pending`; it is put back only if it is exactly the anchored entry (same seq,
+    ///   chained to the local head, same `entry_hash`, signature valid under this key).
+    /// - anything else (anchor further ahead, no or another pending entry, a fork): refused.
+    ///   That is a truncated or replaced log, and it stays refused.
+    fn reconcile_with_anchor(
+        &self,
+        f: &mut File,
+        len: u64,
+        st: State,
+    ) -> Result<(u64, State), StoreError> {
         let Some(anchor) = &self.anchor else {
-            return Ok(());
+            return Ok((len, st));
         };
         let head_seq = st.next_seq.checked_sub(1);
-        match anchor.latest()? {
-            None => {
-                // A non-empty log with no anchor was never ours (or its anchor was deleted).
-                if head_seq.is_some() && !self.adopt_unanchored {
-                    return Err(StoreError::Unavailable);
-                }
-                Ok(())
+        let Some(a) = anchor.latest()? else {
+            // A non-empty log with no anchor was never ours (or its anchor was deleted).
+            if head_seq.is_some() && !self.adopt_unanchored {
+                return Err(StoreError::Unavailable);
             }
-            Some(a) => match head_seq {
-                Some(h) if h == a.seq && st.last_hash == a.entry_hash => Ok(()),
-                Some(h) if h > a.seq => {
-                    let bytes = fs::read(&self.path).map_err(|_| StoreError::Unavailable)?;
-                    let keys = OwnKey(self.key.kid().to_hex(), self.key.verifying_key().to_bytes());
-                    let opts = VerifyOptions {
-                        keys: &keys,
-                        now_unix_ms: 0,
-                        python_compat: false,
-                        anchor: Some(a),
-                    };
-                    verify_bytes(&bytes, &opts)
-                        .map(|_| ())
-                        .map_err(|_| StoreError::Unavailable)
-                }
-                _ => Err(StoreError::Unavailable),
-            },
+            return Ok((len, st));
+        };
+        match head_seq {
+            Some(h) if h == a.seq && st.last_hash == a.entry_hash => Ok((len, st)),
+            Some(h) if h > a.seq => {
+                let bytes = fs::read(&self.path).map_err(|_| StoreError::Unavailable)?;
+                self.verify_own(&bytes, a)?;
+                anchor.publish(&Head {
+                    seq: h,
+                    entry_hash: st.last_hash.clone(),
+                })?;
+                Ok((len, st))
+            }
+            _ if a.seq == st.next_seq => self.restore_pending(f, len, &st, a),
+            _ => Err(StoreError::Unavailable),
         }
+    }
+
+    /// Puts the pending entry back at the end of the log if it is exactly the anchored head
+    /// `a`, which is one entry past `st`. Anything else is refused.
+    fn restore_pending(
+        &self,
+        f: &mut File,
+        len: u64,
+        st: &State,
+        a: Head,
+    ) -> Result<(u64, State), StoreError> {
+        use std::io::{Seek as _, SeekFrom};
+        let line = fs::read(self.pending_path()).map_err(|_| StoreError::Unavailable)?;
+        let body = line.strip_suffix(b"\n").ok_or(StoreError::Unavailable)?;
+        if body.contains(&b'\n') {
+            return Err(StoreError::Unavailable);
+        }
+        let (seq, prev, hash) = parse_tail_line(body)?;
+        if seq != a.seq || prev != st.last_hash || hash != a.entry_hash {
+            return Err(StoreError::Unavailable);
+        }
+        // The whole log plus the entry must verify strictly under this key and reach the
+        // anchored head (this also checks the signature of the pending entry).
+        let mut all = fs::read(&self.path).map_err(|_| StoreError::Unavailable)?;
+        if all.len() as u64 != len {
+            return Err(StoreError::Unavailable);
+        }
+        all.extend_from_slice(&line);
+        self.verify_own(&all, a.clone())?;
+        f.seek(SeekFrom::Start(len))
+            .map_err(|_| StoreError::Unavailable)?;
+        f.write_all(&line).map_err(|_| StoreError::Unavailable)?;
+        f.sync_all().map_err(|_| StoreError::Unavailable)?;
+        let _ = fs::remove_file(self.pending_path());
+        let next_seq = a.seq.checked_add(1).ok_or(StoreError::Unavailable)?;
+        Ok((
+            len + line.len() as u64,
+            State {
+                next_seq,
+                last_hash: a.entry_hash,
+            },
+        ))
+    }
+
+    /// Keeps `line` in `<log>.pending` (synced), so it can be restored if the anchor turns
+    /// out to hold it.
+    fn save_pending(&self, line: &[u8]) -> Result<(), StoreError> {
+        let mut p = File::create(self.pending_path()).map_err(|_| StoreError::Unavailable)?;
+        p.write_all(line).map_err(|_| StoreError::Unavailable)?;
+        p.sync_all().map_err(|_| StoreError::Unavailable)
     }
 
     fn append_locked(&self, entry_jcs: &[u8]) -> Result<AuditReceipt, StoreError> {
@@ -330,7 +408,7 @@ impl FileSink {
             // for another of the same length.
             let tail = read_tail(&mut f, len).map_err(|_| StoreError::Unavailable)?;
             let st = scan_tail(&tail)?;
-            self.check_against_anchor(&st)?;
+            let (len, st) = self.reconcile_with_anchor(&mut f, len, st)?;
             let (line, hash) = self.build_line(entry_jcs, &st)?;
             let receipt = AuditReceipt {
                 seq: st.next_seq,
@@ -340,22 +418,36 @@ impl FileSink {
                 f.seek(SeekFrom::Start(len))
                     .map_err(|_| StoreError::Unavailable)?;
                 f.write_all(&line).map_err(|_| StoreError::Unavailable)?;
-                f.sync_all().map_err(|_| StoreError::Unavailable)?;
-                // Publish under the lock so heads reach the anchor in order.
-                if let Some(a) = &self.anchor {
-                    a.publish(&Head {
-                        seq: receipt.seq,
-                        entry_hash: receipt.entry_hash.clone(),
-                    })?;
-                }
-                Ok(())
+                f.sync_all().map_err(|_| StoreError::Unavailable)
             })();
             if let Err(e) = written {
-                // Err must mean "no entry": take back what was written (best effort).
+                // Nothing was published: take back what was written (best effort).
                 let _ = f.set_len(len);
                 let _ = f.sync_all();
                 return Err(e);
             }
+            // Publish under the lock so heads reach the anchor in order.
+            if let Some(a) = &self.anchor {
+                let published = a.publish(&Head {
+                    seq: receipt.seq,
+                    entry_hash: receipt.entry_hash.clone(),
+                });
+                if let Err(e) = published {
+                    // E10-RT2: the anchor may or may not hold the head (a stored PUT whose
+                    // reply was lost). Err must mean "no entry in the log", so the entry is
+                    // taken out, but first kept in `<log>.pending`: if the anchor did store
+                    // it, the next append restores it instead of refusing forever. If the
+                    // pending copy cannot be saved, the entry stays in the log (the next
+                    // append re-publishes it): a lockout is never the outcome.
+                    if self.save_pending(&line).is_ok() {
+                        let _ = f.set_len(len);
+                        let _ = f.sync_all();
+                    }
+                    return Err(e);
+                }
+            }
+            // A pending entry from an earlier failed publish is now superseded.
+            let _ = fs::remove_file(self.pending_path());
             Ok(receipt)
         })
     }

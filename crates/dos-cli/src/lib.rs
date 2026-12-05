@@ -10,7 +10,8 @@
 //! decision-os approvals [--home <dir>] | approve|deny <id> [--always] [--home <dir>]
 //! decision-os ui [--home <dir>] [--port <n>]
 //! decision-os audit verify <log> --key <pubkey-hex>... [--anchor-file <p>] [--anchor-url <u>
-//!                          [--log-id <id>]] [--import-manifest <p>] [--python-compat]
+//!                          [--log-id <id>]] [--import-manifest <p>] [--python-compat] [--no-anchor]
+//!                          (no anchor found and no --no-anchor: refused, exit 1)
 //! decision-os audit migrate <oracle-log> --key-file <f> --out <new-log>
 //! ```
 //!
@@ -44,7 +45,7 @@ use home::{Home, create_new_file, default_home, ensure_key, new_secret_hex, read
 
 pub(crate) fn usage() -> ExitCode {
     eprintln!(
-        "usage:\n  decision-os install|uninstall|status [--client <id>]... [--project <dir>] [--home <dir>] [--dry-run] [--force-jsonc]\n  decision-os mcp-proxy --home <dir> --client <id> --server <name> -- <server command...>\n  decision-os proxy --key-file <f> [--policy <toml>] [--audit <log>] [--client <name>] [--server-name <name>] -- <server command...>\n  decision-os keygen <key-file>\n  decision-os approvals [--home <dir>] | approve|deny <id> [--always] [--home <dir>]\n  decision-os ui [--home <dir>] [--port <n>]\n  decision-os audit verify <log> --key <pubkey-hex>... [--anchor-file <p>] [--anchor-url <u> [--log-id <id>]] [--import-manifest <p>] [--python-compat] [--no-anchor]\n  decision-os audit migrate <oracle-log> --key-file <f> --out <new-log>"
+        "usage:\n  decision-os install|uninstall|status [--client <id>]... [--project <dir>] [--home <dir>] [--dry-run] [--force-jsonc]\n  decision-os mcp-proxy --home <dir> --client <id> --server <name> -- <server command...>\n  decision-os proxy --key-file <f> [--policy <toml>] [--audit <log>] [--client <name>] [--server-name <name>] -- <server command...>\n  decision-os keygen <key-file>\n  decision-os approvals [--home <dir>] | approve|deny <id> [--always] [--home <dir>]\n  decision-os ui [--home <dir>] [--port <n>]\n  decision-os audit verify <log> --key <pubkey-hex>... [--anchor-file <p>] [--anchor-url <u> [--log-id <id>]] [--import-manifest <p>] [--python-compat] [--no-anchor]\n    (a missing anchor fails verification; --no-anchor opts out and checks chain and signatures only)\n  decision-os audit migrate <oracle-log> --key-file <f> --out <new-log>"
     );
     ExitCode::from(2)
 }
