@@ -6,6 +6,11 @@
 //! checked; the log must satisfy all of them. `--python-compat` accepts unsigned oracle
 //! entries, so it is refused unless a trust root is supplied (E-A3, design/e10-audit.md).
 //!
+//! At least one trust root is required: `<log>.anchor` next to the log is used
+//! automatically, and when it is missing and no other root is given the command fails
+//! (a deleted anchor hides tail truncation). `--no-anchor` is the explicit opt-out: it
+//! checks the chain and the signatures only.
+//!
 //! Exit 0: the log verifies. Exit 1: it does not (reason on stderr). Exit 2: usage.
 
 use std::path::PathBuf;
@@ -28,7 +33,7 @@ impl KeyStore for Keys {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: dos-audit verify <log> --key <ed25519-public-key-hex>... [--anchor-file <path>] [--anchor-url <url> [--log-id <id>]] [--import-manifest <path>] [--python-compat] [--no-anchor]"
+        "usage: dos-audit verify <log> --key <ed25519-public-key-hex>... [--anchor-file <path>] [--anchor-url <url> [--log-id <id>]] [--import-manifest <path>] [--python-compat] [--no-anchor]\n(a missing anchor fails; --no-anchor checks the chain and signatures only)"
     );
     ExitCode::from(2)
 }
@@ -111,9 +116,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> ExitCode {
     };
     // `<log>.anchor` next to the log is used automatically; `--no-anchor` opts out.
     if anchor.is_none() && !no_anchor {
-        let mut s = log.clone().into_os_string();
-        s.push(".anchor");
-        let candidate = PathBuf::from(s);
+        let candidate = log_with_suffix(&log, ".anchor");
         if candidate.exists() {
             anchor = Some(candidate);
         }
@@ -149,7 +152,18 @@ pub fn run(mut args: impl Iterator<Item = String>) -> ExitCode {
         heads.push(read_import_manifest(p, &keys, 0));
     }
     if heads.is_empty() {
-        eprintln!("warning: no anchor: tail truncation is not checked");
+        // E10-RT1: a missing anchor is exactly what deleting `<log>.anchor` after truncating
+        // the log looks like, so it is a failure unless the caller opted out explicitly.
+        if !no_anchor {
+            eprintln!(
+                "FAIL no anchor: {} does not exist and no --anchor-file, --anchor-url or \
+                 --import-manifest was given; a truncated log with its anchor deleted would \
+                 pass. Pass --no-anchor to check the chain and signatures only.",
+                log_with_suffix(&log, ".anchor").display()
+            );
+            return ExitCode::from(1);
+        }
+        eprintln!("warning: --no-anchor: tail truncation is not checked");
         let opts = VerifyOptions {
             keys: &keys,
             now_unix_ms: 0,
@@ -179,6 +193,12 @@ pub fn run(mut args: impl Iterator<Item = String>) -> ExitCode {
         Some(v) => report(Ok(v)),
         None => ExitCode::from(1),
     }
+}
+
+fn log_with_suffix(log: &std::path::Path, suffix: &str) -> PathBuf {
+    let mut s = log.as_os_str().to_os_string();
+    s.push(suffix);
+    PathBuf::from(s)
 }
 
 fn report(result: Result<crate::Verified, crate::VerifyError>) -> ExitCode {
