@@ -414,11 +414,14 @@ impl Capability {
         let Value::Object(members) = v else {
             return Err(AuthorityError::BadShape);
         };
-        if members.iter().any(|(k, _)| !MEMBERS.contains(&k.as_str())) {
-            return Err(AuthorityError::BadShape);
-        }
+        // spec/authority.md: a `v` other than 2 is `bad_version` before any other member is
+        // read, so the version is checked before the member set (a missing `v` stays
+        // `bad_shape`; a non-integer `v` is `bad_version`, as before).
         if as_uint(need(members, "v")?).map_err(|_| AuthorityError::BadVersion)? != VERSION {
             return Err(AuthorityError::BadVersion);
+        }
+        if members.iter().any(|(k, _)| !MEMBERS.contains(&k.as_str())) {
+            return Err(AuthorityError::BadShape);
         }
         let kid =
             Kid::from_hex(as_str(need(members, "kid")?)?).map_err(|_| AuthorityError::BadValue)?;
