@@ -68,6 +68,19 @@ pub trait DecisionEngine: Send + Sync {
     /// Remove hard-denied tools from `tools/list` (policy enforce mode with
     /// `hide_denied_tools`).
     fn hide_denied_tools(&self) -> bool;
+
+    /// May the server make this request of the client (`sampling/createMessage`,
+    /// `elicitation/create`)? These make the client's model or user act on a server's say-so,
+    /// so the default is no: only an explicit policy allow may return `true`.
+    fn allows_server_request(&self, _server: &str, _method: &str) -> bool {
+        false
+    }
+
+    /// `Some(why)` while the engine does not enforce (observe mode). Stated in the startup
+    /// banner and on every audit entry.
+    fn enforcement_off(&self) -> Option<String> {
+        None
+    }
 }
 
 /// How a human approval wait ended.
