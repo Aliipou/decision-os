@@ -88,3 +88,86 @@ hashes of `chain.rs` and `mint.rs` verified identical before and after):
   and need the anchor form after E15 merges.
 - Toolchain note: `cargo.exe` was missing from the `1.96.0-x86_64-pc-windows-gnu` toolchain;
   copied from the msvc 1.96.0 toolchain (local machine only).
+
+## Red-team fix: version checked before member set (review/rt-e16, S3)
+
+Finding: `spec/authority.md` says any `v` other than 2 is `bad_version` before any other
+member is read; `Capability::from_value` checked unknown members first, so `v: 1`/`v: 3` plus
+an extra member gave `bad_shape`. Repro copied as a new file
+`crates/dos-authority/tests/redteam_e16_version_order.rs` (lint `allow` header and import
+order added to match the other test files; assertions unchanged).
+
+Before the fix:
+
+```
+test wrong_version_with_extra_member_is_bad_version ... FAILED
+assertion `left == right` failed: v=1 with an extra member
+  left: BadShape
+ right: BadVersion
+```
+
+Fix (`crates/dos-authority/src/cap.rs`): read and check `v` first, then the member set. Missing
+`v` stays `bad_shape` (`need`); a non-integer `v` stays `bad_version` (unchanged mapping).
+Only inputs with a non-2 `v` and an unknown member change code (`bad_shape` to `bad_version`).
+
+Vectors: no file in `conformance/vectors/authority/` changes. The only `bad_version` vector
+(`v1-capability-refused.json`) has no unknown member; `v1-relabelled-v2-refused.json` has `v: 2`.
+Kani harnesses (cap.rs: covers/right-set; chain.rs: narrowing/depth/scope/rights) and
+`formal/authority/Authority.lean` (no version or shape terms) do not model decoding: unaffected.
+
+`cargo fmt --all --check`:
+```
+fmt exit 0
+```
+
+`cargo clippy -p dos-authority --all-targets --no-deps -- -D warnings`:
+```
+cargo :     Checking dos-authority v0.1.0 (C:\Users\admin\dos-wt\e16-aps\crates\dos-authority)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 5.31s
+clippy exit 0
+```
+
+`cargo test -p dos-authority`:
+```
+     Running unittests src\lib.rs (D:\dos-target-shared\rt-e16\debug\deps\dos_authority-e6920bd86364f13d.exe)
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests\aps.rs (D:\dos-target-shared\rt-e16\debug\deps\aps-3e8b9ae196aedb58.exe)
+running 26 tests
+test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.49s
+     Running tests\attenuation.rs (D:\dos-target-shared\rt-e16\debug\deps\attenuation-d7fd916f706530ba.exe)
+running 16 tests
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.39s
+     Running tests\chain.rs (D:\dos-target-shared\rt-e16\debug\deps\chain-11551b3975a9badc.exe)
+running 34 tests
+test result: ok. 34 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.98s
+     Running tests\owner_domain.rs (D:\dos-target-shared\rt-e16\debug\deps\owner_domain-df2ca8444c8c1364.exe)
+running 18 tests
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.11s
+     Running tests\pdp.rs (D:\dos-target-shared\rt-e16\debug\deps\pdp-03c36b017555e6d6.exe)
+running 24 tests
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.99s
+     Running tests\props.rs (D:\dos-target-shared\rt-e16\debug\deps\props-d9f3f8ca13850965.exe)
+running 8 tests
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 24.64s
+     Running tests\redteam.rs (D:\dos-target-shared\rt-e16\debug\deps\redteam-44e4f1555022ca6a.exe)
+running 31 tests
+test result: ok. 31 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.86s
+     Running tests\redteam_e16_version_order.rs 
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.17s
+   Doc-tests dos_authority
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test exit 0
+```
+
+`cargo test -p dos-core-adapter` (vector generator vs files):
+```
+     Running unittests src\main.rs (D:\dos-target-shared\rt-e16\debug\deps\dos_core_adapter-fefb3b8a2be026a4.exe)
+running 10 tests
+test areas::authority::vectors::malformed_input_is_invalid ... ok
+test areas::authority::vectors::generated_vectors_match_files_and_handler ... ok
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.34s
+adapter exit 0
+```
