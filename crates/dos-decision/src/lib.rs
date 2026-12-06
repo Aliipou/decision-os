@@ -11,6 +11,7 @@
 
 extern crate alloc;
 
+pub mod closed;
 pub mod eval;
 pub mod glob;
 pub mod path;
@@ -18,13 +19,15 @@ pub mod policy;
 pub mod py;
 mod toml10;
 
+pub use closed::{evaluate_closed, undefined_path_vars};
 pub use eval::{
     Action, AuthorityResult, Call, Match, Source, ToolKind, authority_verdict, classify_tool,
     evaluate, learned_key, parse_action, rule_matches, slug, tool_tokens,
 };
-pub use path::{FixedEnv, Flavor, PathEnv, normalize_path};
+pub use path::{FixedEnv, Flavor, PathEnv, has_parent_segment, normalize_path, undefined_vars};
 pub use policy::{
-    Decision, GatewayPolicy, GuardrailConfig, Mode, PolicyError, Profile, Rule, parse_policy,
+    Decision, GatewayPolicy, GuardrailConfig, Mode, PathConfig, PolicyError, Profile, Rule,
+    parse_policy,
 };
 pub use py::Value;
 

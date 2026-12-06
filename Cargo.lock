@@ -256,6 +256,7 @@ name = "dos-decision"
 version = "0.1.0"
 dependencies = [
  "dos-core",
+ "proptest",
  "serde_json",
  "sha2",
  "toml_edit",
@@ -280,6 +281,7 @@ dependencies = [
  "dos-decision",
  "dos-exec",
  "dos-ui",
+ "proptest",
  "serde_json",
  "sha2",
 ]
