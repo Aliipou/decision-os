@@ -106,6 +106,9 @@ fn keygen(path: &Path) -> ExitCode {
 
 /// Starts the gateway proxy over this process's stdin and stdout; the exit code is the server's.
 fn serve(s: GatewaySettings, server: &[String]) -> ExitCode {
+    if let Some(banner) = s.banner() {
+        eprintln!("decision-os: {banner}");
+    }
     match build_proxy(s) {
         Ok(proxy) => {
             let code = proxy.run_stdio(server);
@@ -199,6 +202,12 @@ fn proxy(args: impl Iterator<Item = String>) -> ExitCode {
             learned: flag(&flags, "--learned-file").map(PathBuf::from),
             client: flag(&flags, "--client").unwrap_or("decision-os").to_owned(),
             server_name,
+            protect: [Some(key_file), flag(&flags, "--policy")]
+                .into_iter()
+                .flatten()
+                .map(PathBuf::from)
+                .chain(dos_install::clients::all_config_paths(&install_cmd::env()))
+                .collect(),
         },
         &server,
     )
@@ -220,6 +229,10 @@ fn mcp_proxy(args: impl Iterator<Item = String>) -> ExitCode {
         eprintln!("decision-os: no home directory (set HOME or pass --home)");
         return ExitCode::from(2);
     };
+    if let Err(e) = home::prepare(&home) {
+        eprintln!("decision-os: {e}");
+        return ExitCode::from(2);
+    }
     let secret = match ensure_key(&home) {
         Ok(s) => s,
         Err(e) => {
@@ -244,6 +257,9 @@ fn mcp_proxy(args: impl Iterator<Item = String>) -> ExitCode {
             learned: Some(home.learned()),
             client: flag(&flags, "--client").unwrap_or("decision-os").to_owned(),
             server_name: flag(&flags, "--server").unwrap_or("server").to_owned(),
+            protect: std::iter::once(home.0.clone())
+                .chain(dos_install::clients::all_config_paths(&install_cmd::env()))
+                .collect(),
         },
         &server,
     )

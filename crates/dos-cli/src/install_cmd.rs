@@ -20,7 +20,7 @@ fn os() -> Os {
     }
 }
 
-fn env() -> Env {
+pub(crate) fn env() -> Env {
     let v = |k: &str| std::env::var_os(k);
     Env {
         os: os(),

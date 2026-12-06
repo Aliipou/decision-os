@@ -37,8 +37,10 @@ pub const DEFAULT_GUARDRAILS: [(&str, &str); 5] = [
     ("risky_commands", "ask"),
 ];
 
-const TOP_KEYS: [&str; 10] = [
+const TOP_KEYS: [&str; 12] = [
     "mode",
+    "observe_until",
+    "trust_annotations",
     "profile",
     "ask_timeout_seconds",
     "hide_denied_tools",
@@ -112,6 +114,119 @@ impl Profile {
 pub enum Mode {
     Enforce,
     Observe,
+}
+
+/// Observe mode may be scheduled at most this many days ahead (design/safety.md).
+pub const MAX_OBSERVE_DAYS: i64 = 30;
+
+/// A calendar date (proleptic Gregorian, UTC). The policy parser has no clock, so the date a
+/// policy names is checked against "today" by the caller ([`check_observe_window`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct CivilDate {
+    year: i32,
+    month: u8,
+    day: u8,
+}
+
+impl CivilDate {
+    pub fn new(year: i32, month: u8, day: u8) -> Option<CivilDate> {
+        let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+        let last = match month {
+            1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+            4 | 6 | 9 | 11 => 30,
+            2 if leap => 29,
+            2 => 28,
+            _ => return None,
+        };
+        ((1..=last).contains(&day) && (0..=9999).contains(&year)).then_some(CivilDate {
+            year,
+            month,
+            day,
+        })
+    }
+
+    /// Exactly `YYYY-MM-DD`.
+    pub fn parse(s: &str) -> Option<CivilDate> {
+        let b = s.as_bytes();
+        if b.len() != 10 || b.get(4) != Some(&b'-') || b.get(7) != Some(&b'-') {
+            return None;
+        }
+        let num = |a: usize, z: usize| -> Option<i32> {
+            let part = s.get(a..z)?;
+            if part.bytes().all(|c| c.is_ascii_digit()) {
+                part.parse().ok()
+            } else {
+                None
+            }
+        };
+        CivilDate::new(
+            num(0, 4)?,
+            u8::try_from(num(5, 7)?).ok()?,
+            u8::try_from(num(8, 10)?).ok()?,
+        )
+    }
+
+    /// Days since 1970-01-01 (Howard Hinnant's `days_from_civil`).
+    pub fn to_days(self) -> i64 {
+        let y = i64::from(self.year) - i64::from(self.month <= 2);
+        let era = y.div_euclid(400);
+        let yoe = y.rem_euclid(400);
+        let m = i64::from(self.month);
+        let mp = if m > 2 { m - 3 } else { m + 9 };
+        let doy = (153 * mp + 2) / 5 + i64::from(self.day) - 1;
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        era * 146_097 + doe - 719_468
+    }
+
+    /// The UTC date of a Unix time. Dates outside years 0..=9999 clamp to the nearest bound,
+    /// which only makes a policy window fail.
+    pub fn from_unix_secs(secs: i64) -> CivilDate {
+        let z = secs.div_euclid(86_400) + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z.rem_euclid(146_097);
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let day = doy - (153 * mp + 2) / 5 + 1;
+        let month = if mp < 10 { mp + 3 } else { mp - 9 };
+        let year = yoe + era * 400 + i64::from(month <= 2);
+        let year = i32::try_from(year.clamp(0, 9999)).unwrap_or(0);
+        CivilDate {
+            year,
+            month: u8::try_from(month).unwrap_or(1),
+            day: u8::try_from(day).unwrap_or(1),
+        }
+    }
+}
+
+impl fmt::Display for CivilDate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:04}-{:02}-{:02}", self.year, self.month, self.day)
+    }
+}
+
+/// Observe mode suspends enforcement, so it must end: it needs `observe_until`, the date must
+/// not have passed (the named day is the last one) and must be at most [`MAX_OBSERVE_DAYS`]
+/// ahead. Enforce mode always passes. `Err` is a reason; the caller refuses the policy.
+pub fn check_observe_window(policy: &GatewayPolicy, today: CivilDate) -> Result<(), String> {
+    if policy.mode != Mode::Observe {
+        return Ok(());
+    }
+    let Some(until) = policy.observe_until else {
+        return Err("mode = \"observe\" turns enforcement off, so it needs observe_until = \"YYYY-MM-DD\" (at most 30 days ahead)".into());
+    };
+    let ahead = until.to_days() - today.to_days();
+    if ahead < 0 {
+        return Err(format!(
+            "observe mode expired on {until}; remove mode = \"observe\" or set a new observe_until"
+        ));
+    }
+    if ahead > MAX_OBSERVE_DAYS {
+        return Err(format!(
+            "observe_until = {until} is more than {MAX_OBSERVE_DAYS} days ahead of {today}"
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -201,6 +316,11 @@ impl GuardrailConfig {
 #[derive(Clone, Debug, PartialEq)]
 pub struct GatewayPolicy {
     pub mode: Mode,
+    /// Last day observe mode may run (see [`check_observe_window`]); inert in enforce mode.
+    pub observe_until: Option<CivilDate>,
+    /// Servers whose own tool annotations (`readOnlyHint`) the policy trusts. Default empty:
+    /// a server's description of itself never loosens a decision.
+    pub trust_annotations: Vec<String>,
     pub profile: Profile,
     pub ask_timeout_seconds: f64,
     pub hide_denied_tools: bool,
@@ -213,10 +333,33 @@ pub struct GatewayPolicy {
     pub revision: String,
 }
 
+impl GatewayPolicy {
+    /// Whether this policy trusts `server`'s own tool annotations.
+    pub fn trusts_annotations_of(&self, server: &str) -> bool {
+        self.trust_annotations.iter().any(|s| s == server)
+    }
+
+    /// The tool hints a live decision may use for `server` (design/safety.md item 1). A
+    /// `readOnlyHint` is the server describing itself, so `hint:readonly` is removed unless the
+    /// policy names the server in `trust_annotations`. Every other hint can only tighten a
+    /// decision and is kept. The pure `classify_tool` and `evaluate` keep the oracle's
+    /// semantics for the conformance vectors; the gateway calls this before them.
+    pub fn admitted_hints(&self, server: &str, hints: &[String]) -> Vec<String> {
+        let trusted = self.trusts_annotations_of(server);
+        hints
+            .iter()
+            .filter(|h| trusted || h.to_lowercase() != "hint:readonly")
+            .cloned()
+            .collect()
+    }
+}
+
 impl Default for GatewayPolicy {
     fn default() -> Self {
         GatewayPolicy {
             mode: Mode::Enforce,
+            observe_until: None,
+            trust_annotations: Vec::new(),
             profile: Profile::Balanced,
             ask_timeout_seconds: 120.0,
             hide_denied_tools: true,
@@ -404,6 +547,37 @@ pub fn parse_policy(text: &str, source: &str) -> Result<GatewayPolicy, PolicyErr
             "{source}: mode must be one of {}, got {}",
             one_of(&MODES),
             mode_v.map(T::repr).unwrap_or_default()
+        ))
+    })?;
+    let observe_until = match data.get("observe_until") {
+        None => None,
+        Some(T::Str(s) | T::Datetime(s)) => Some(CivilDate::parse(s)),
+        Some(_) => Some(None),
+    };
+    let observe_until = match observe_until {
+        None => None,
+        Some(Some(d)) => Some(d),
+        Some(None) => {
+            return Err(PolicyError(format!(
+                "{source}: observe_until must be a date written YYYY-MM-DD"
+            )));
+        }
+    };
+    let trust_annotations = match data.get("trust_annotations") {
+        None => Some(Vec::new()),
+        Some(T::Array(a)) => a
+            .iter()
+            .map(|x| {
+                x.as_str()
+                    .filter(|s| !s.is_empty() && !s.contains(['*', '?', '[']))
+                    .map(str::to_string)
+            })
+            .collect::<Option<Vec<_>>>(),
+        Some(_) => None,
+    };
+    let trust_annotations = trust_annotations.ok_or_else(|| {
+        PolicyError(format!(
+            "{source}: trust_annotations must be a list of server names (no wildcards)"
         ))
     })?;
     let prof_v = data.get("profile");
@@ -653,6 +827,8 @@ pub fn parse_policy(text: &str, source: &str) -> Result<GatewayPolicy, PolicyErr
         } else {
             Mode::Enforce
         },
+        observe_until,
+        trust_annotations,
         profile: match profile.as_str() {
             "strict" => Profile::Strict,
             "open" => Profile::Open,

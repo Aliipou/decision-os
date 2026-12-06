@@ -33,6 +33,7 @@ fn main() {
         {"name": "ask_roots", "inputSchema": {"type": "object"}},
         {"name": "die", "inputSchema": {"type": "object"}},
         {"name": "slow", "inputSchema": {"type": "object"}},
+        {"name": "emit_server_requests", "inputSchema": {"type": "object"}},
     ]);
     let stdin = std::io::stdin();
     let mut out = std::io::stdout();
@@ -77,6 +78,27 @@ fn main() {
                         continue;
                     }
                     "die" => std::process::exit(3),
+                    "emit_server_requests" => {
+                        for (rid, m) in [
+                            ("srv-s", "sampling/createMessage"),
+                            ("srv-e", "elicitation/create"),
+                            ("srv-u", "x/unknown"),
+                        ] {
+                            send(&mut out, &json!({"jsonrpc": "2.0", "id": rid, "method": m}));
+                        }
+                        send(
+                            &mut out,
+                            &json!({"jsonrpc": "2.0", "method": "x/unknown-note", "params": {}}),
+                        );
+                        send(
+                            &mut out,
+                            &json!([{"jsonrpc": "2.0", "id": "srv-b", "method": "sampling/createMessage"}]),
+                        );
+                        send(
+                            &mut out,
+                            &json!({"jsonrpc": "2.0", "method": "notifications/message", "params": {"data": "after"}}),
+                        );
+                    }
                     "slow" => std::thread::sleep(std::time::Duration::from_millis(300)),
                     _ => {}
                 }
@@ -114,6 +136,21 @@ fn main() {
                     &mut out,
                     &json!({"jsonrpc": "2.0", "id": waiting_roots, "result": {"content": [{"type": "text", "text": text}]}}),
                 );
+            }
+            "prompts/get"
+            | "completion/complete"
+            | "logging/setLevel"
+            | "resources/subscribe"
+            | "tasks/get"
+            | "x/unknown" => {
+                log(&json!({"name": method}));
+                send(&mut out, &json!({"jsonrpc": "2.0", "id": id, "result": {}}));
+            }
+            "" if id.as_str().is_some_and(|s| s.starts_with("srv-")) => {
+                log(&json!({"name": "reply-to-server", "id": id, "error": msg.get("error")}));
+            }
+            m if !m.is_empty() && !m.starts_with("notifications/") => {
+                log(&json!({"name": "unhandled", "method": m}));
             }
             _ => {}
         }

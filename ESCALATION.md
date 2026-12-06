@@ -283,3 +283,59 @@ This changes U-EXPIRY and U-CHAIN, so it needs the owner's approval before any c
   ignore, expiry 2026-12-29) and `scripts/check-oracle-lock-expiry.sh`. To adopt it, point the
   `supply-chain` job in `oracle-sluicegate-ci.yml` at that file and add `--ignore RUSTSEC-2026-0573`
   to its `cargo audit` step.
+
+## E17 (task/safety): four deliberate divergences from the oracle, from the theory audit
+
+Raised 2026-12-05. Branch `task/safety`, design `design/safety.md`. Each fixes a place where
+parity with the oracle was wrong under the theory (no deception may change a decision; the
+verifier is consulted first; self-modification never weakens it). Needs the owner's
+acceptance; behaviour is pinned by tests, nothing is hidden.
+
+1. **`readOnlyHint` no longer loosens a live decision (oracle: it makes an unclassified tool
+   `read`, which the balanced profile allows).** A server's description of itself is untrusted.
+   The gateway engine now passes hints through `GatewayPolicy::admitted_hints`, which drops
+   `hint:readonly` unless the server is named in the new policy key `trust_annotations`
+   (default empty); `hint:destructive` still tightens. The pure `classify_tool`, `evaluate`
+   and `authority_verdict` are unchanged, so every existing policy vector still passes and no
+   vector is superseded. Owner question: should the pure functions (and the vectors, via
+   `supersedes`) also change? That needs supersession support in
+   `crates/dos-decision/tests/policy_vectors.rs`, an existing test file this task may not edit.
+2. **Self-protection (oracle: none).** Non-overridable denial of any call naming the gateway
+   home or the wrapped client configs; shell text best effort; home 0700 and refusal to start
+   if group or other writable (Unix). See `docs/SELF-PROTECTION.md` for the honest limit.
+3. **Complete method gating (oracle: only `tools/call` and `resources/read`).** Closed method
+   table in both directions; unknown methods and non-JSON, non-strict or scalar server lines
+   are dropped and audited; `prompts/get`, `resources/subscribe`, `completion/complete`,
+   `logging/setLevel`, `tasks/*` go through the engine; `sampling/createMessage` and
+   `elicitation/create` from a server are denied unless a policy rule explicitly allows them
+   (no profile, learned choice or observe mode can). `roots/list` and `ping` from the server
+   stay relayed (a test pins the roots flow). Side effect: `completion/complete` and
+   `tasks/result` are unclassified names, so the balanced profile asks; add an allow rule if
+   that is too noisy. Extends E8 (strict JSON now applies to the server side too).
+4. **Observe mode has an end (oracle: indefinite).** `mode = "observe"` needs
+   `observe_until = "YYYY-MM-DD"`, not past, at most 30 days ahead, or the policy is refused
+   (deny-all, `load_policy` error). Mid-run expiry falls back to enforcing. The startup
+   banner and every audit `reason` say `ENFORCEMENT OFF`. The pure parser only validates the
+   date shape (so existing parse vectors hold); the clock check lives in the gateway. The
+   conformance PDP (`authority_verdict`) keeps its oracle observe behaviour and is not used by
+   the gateway. The existing test `corrupt_learned_file_still_asks_where_the_policy_asks_and_ignores_observe
+   (fixes.rs, unchanged) now passes because a bare `mode = "observe"` is refused outright;
+   the same case with a live window is pinned in the new `tests/safety_wire.rs`.
+
+Open: the Unix-only permission test could not run on the Windows development machine (CI is
+the first run); unknown-method drops replace silent relay, so a client using a method newer
+than the table (a future MCP revision) is refused until the table is extended.
+
+## E18 (task/safety): a pre-existing red-team test is timing-flaky on Windows, so the gate cannot pass
+
+Raised 2026-12-06. `crates/dos-gateway/tests/redteam_gateway.rs`
+`rt_fail_one_approval_releases_one_call` (and sometimes `rt_fail_ask_flood_must_not_starve_allowed_calls`)
+fails when the whole test binary runs in parallel on a loaded machine. It also fails on the
+untouched base `origin/rust/integrate` 7c82417: 5 of 6 full-binary runs failed there
+(`assertion failed: dos_ui::approvals::resolve(&dir, id, true).is_some()` at line 109). Run alone,
+it passed 5 of 5 on both base and `task/safety`. Neither `dos-ui/src/approvals.rs` nor
+`dos-gateway/src/approvals.rs` is changed by `task/safety`. Likely cause: on Windows a reader and
+the atomic rename of the approval record race (sharing violation), so `resolve` or the waiter's
+poll sees no record. The test may not be edited, and fixing the approval store is outside this
+task, so `dos-gate.ps1` stays red for `dos-gateway`. Owner decision: fix the approval store's
+Windows race in its own task, or accept a retry in the gate.
