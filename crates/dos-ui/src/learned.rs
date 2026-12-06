@@ -1,6 +1,7 @@
-//! "Always allow" and "always deny": `<home>/learned.json`, `{"choices": {"*|server|tool": "allow"}}`.
-//! The key is the policy engine's `learned_key("*", server, tool)`: it applies to every client
-//! and to every argument of that tool. A matching deny rule in the policy still wins, as in
+//! "Always allow" and "always deny": `<home>/learned.json`, `{"choices": {"client|server|tool": "allow"}}`.
+//! The key is the policy engine's `learned_key(client, server, tool)`: it applies to that one
+//! agent and to every argument of that tool (task/decide-tighten). Older versions wrote
+//! `*|server|tool` for every agent; such entries are still read (ESCALATION.md E17). A matching deny rule in the policy still wins, as in
 //! the oracle. An unreadable file means no learned choices (never more permissive), and
 //! `record` refuses to overwrite it.
 
@@ -62,10 +63,50 @@ pub fn load(path: &Path) -> Vec<(String, String)> {
     parse(path).unwrap_or_default()
 }
 
-/// Records `choice` ("allow" or "deny") for `server/tool`, replacing an earlier choice.
+/// Records `choice` ("allow" or "deny") for `server/tool` for every agent (the legacy
+/// `*|server|tool` key), replacing an earlier choice. Only for an approval record that names no
+/// agent (written by an older gateway); see [`remember`] and ESCALATION.md E17.
 /// Refuses to replace a file it cannot read: that would silently drop earlier choices,
 /// including "always deny".
 pub fn record(path: &Path, server: &str, tool: &str, choice: &str) -> std::io::Result<()> {
+    write_choice(path, "*", server, tool, choice)
+}
+
+/// Records `choice` for `server/tool` for one agent, `client` (task/decide-tighten): the
+/// gateway looks it up for that agent only. An empty client, or `*` (every agent), is refused.
+pub fn record_for(
+    path: &Path,
+    client: &str,
+    server: &str,
+    tool: &str,
+    choice: &str,
+) -> std::io::Result<()> {
+    if client.is_empty() || client == "*" {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "a learned choice is for one named agent",
+        ));
+    }
+    write_choice(path, client, server, tool, choice)
+}
+
+/// Remembers `choice` for a resolved approval: for the agent that asked when the record names
+/// it, else (an older record) with [`record`].
+pub fn remember(path: &Path, r: &crate::approvals::Resolved, choice: &str) -> std::io::Result<()> {
+    if r.client.is_empty() {
+        record(path, &r.server, &r.tool, choice)
+    } else {
+        record_for(path, &r.client, &r.server, &r.tool, choice)
+    }
+}
+
+fn write_choice(
+    path: &Path,
+    client: &str,
+    server: &str,
+    tool: &str,
+    choice: &str,
+) -> std::io::Result<()> {
     use std::io::Write as _;
     if server.is_empty() || tool.is_empty() || !matches!(choice, "allow" | "deny") {
         return Err(std::io::Error::new(
@@ -84,7 +125,7 @@ pub fn record(path: &Path, server: &str, tool: &str, choice: &str) -> std::io::R
         .map(|(k, v)| (k, Value::String(v)))
         .collect();
     choices.insert(
-        dos_decision::learned_key("*", server, tool),
+        dos_decision::learned_key(client, server, tool),
         Value::String(choice.to_owned()),
     );
     if let Some(dir) = path.parent() {

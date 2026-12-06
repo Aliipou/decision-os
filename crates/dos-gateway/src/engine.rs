@@ -2,6 +2,7 @@
 
 use dos_decision::{
     Call, Decision, FixedEnv, Flavor, GatewayPolicy, Mode, Value as PyValue, evaluate,
+    evaluate_closed, undefined_path_vars,
 };
 use dos_exec::{CallRequest, DecisionEngine, EngineError, StaticVerdict, Verdict};
 use serde_json::Value;
@@ -18,21 +19,40 @@ pub struct PolicyEngine {
 
 impl PolicyEngine {
     /// `client` is the name the policy's `client` globs match (for example `claude-code`).
+    ///
+    /// The path environment is the policy's `[paths]` (task/decide-tighten). Of the process
+    /// environment only `HOME` and `USERPROFILE` are read, here, once, and only when `[paths]`
+    /// does not set them; no other variable changes any decision. A rule path pattern that
+    /// uses a variable (or `~`) this environment lacks makes the engine deny every call.
     pub fn new(policy: GatewayPolicy, client: impl Into<String>) -> Self {
+        Self::with_env_lookup(policy, client, &|k| std::env::var(k).ok())
+    }
+
+    /// [`Self::new`] with the process environment lookup replaced by `lookup`.
+    pub fn with_env_lookup(
+        policy: GatewayPolicy,
+        client: impl Into<String>,
+        lookup: &dyn Fn(&str) -> Option<String>,
+    ) -> Self {
         let flavor = if cfg!(windows) {
             Flavor::Nt
         } else {
             Flavor::Posix
         };
+        let env = policy.paths.env(flavor, lookup);
+        let undefined = undefined_path_vars(&policy, &env);
+        let broken = (!undefined.is_empty()).then(|| {
+            format!(
+                "policy error (fail-closed): {}; list them under [paths]",
+                undefined.join("; ")
+            )
+        });
         PolicyEngine {
             policy,
             client: client.into(),
-            env: FixedEnv {
-                flavor,
-                vars: std::env::vars().collect(),
-            },
+            env,
             learned_file: None,
-            broken: None,
+            broken,
         }
     }
 
@@ -79,6 +99,25 @@ impl PolicyEngine {
                 );
             }),
         }
+    }
+
+    /// The closed-world decision. In the degraded (fail-closed) mode, a call the oracle-parity
+    /// rules would allow is reported as Allow so the caller denies it: a call the closed-world
+    /// layer downgraded to Ask must not escape the deny-everything-allowed rule by asking.
+    fn evaluate(
+        &self,
+        call: &Call<'_>,
+        learned: &[(String, String)],
+        degraded: bool,
+    ) -> dos_decision::Match {
+        let mut m = evaluate_closed(&self.policy, call, learned, &self.env);
+        if degraded
+            && m.decision == Decision::Ask
+            && evaluate(&self.policy, call, learned, &self.env).decision == Decision::Allow
+        {
+            m.decision = Decision::Allow;
+        }
+        m
     }
 
     fn observing(&self) -> bool {
@@ -165,7 +204,7 @@ impl DecisionEngine for PolicyEngine {
             args: Some(&args),
             hints: &req.hints,
         };
-        let m = evaluate(&self.policy, &call, &learned, &self.env);
+        let m = self.evaluate(&call, &learned, degraded.is_some());
         if let Some(e) = &degraded {
             if m.decision == Decision::Allow {
                 return Ok(Verdict::Deny {
@@ -221,7 +260,7 @@ impl DecisionEngine for PolicyEngine {
             args: None,
             hints,
         };
-        let m = evaluate(&self.policy, &call, &learned, &self.env);
+        let m = self.evaluate(&call, &learned, degraded);
         if self.observing() && !degraded {
             return Ok(StaticVerdict::Allow);
         }

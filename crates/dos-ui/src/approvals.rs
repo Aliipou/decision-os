@@ -1,7 +1,7 @@
 //! The approval record format: `<home>/approvals/<id>.json`.
 //!
-//! `{"id", "server", "tool", "reason", "state": "pending" | "approved" | "denied",
-//! "created_unix"}`. The proxy (`dos-cli`'s `FileApprovals`) writes a `pending` record and
+//! `{"id", "client", "server", "tool", "reason", "state": "pending" | "approved" | "denied",
+//! "created_unix"}`. `client` (the agent that asked) is absent in records of older versions. The proxy (`dos-cli`'s `FileApprovals`) writes a `pending` record and
 //! waits for the state to change; `decision-os approve|deny` and the dashboard flip it with
 //! [`resolve`]. Only a record that is `pending` can be resolved, so a planted or already
 //! resolved record never changes. Ids are checked by [`valid_id`] before any path is built.
@@ -15,6 +15,8 @@ use serde_json::{Value, json};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pending {
     pub id: String,
+    /// The agent that asked; empty for a record written by an older gateway.
+    pub client: String,
     pub server: String,
     pub tool: String,
     pub reason: String,
@@ -62,7 +64,22 @@ fn write_atomic(path: &Path, v: &Value) -> std::io::Result<()> {
     f.write_all(v.to_string().as_bytes())?;
     f.sync_all()?;
     drop(f);
-    std::fs::rename(&tmp, path)
+    // On Windows, replacing a file that a waiting proxy has open for its poll fails with
+    // PermissionDenied for that moment; retry briefly (bounded) instead of losing the answer.
+    let mut tries = 0;
+    loop {
+        match std::fs::rename(&tmp, path) {
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && tries < 40 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(e);
+            }
+            Ok(()) => return Ok(()),
+        }
+    }
 }
 
 /// Reads a record: only a regular file (not a FIFO or device someone planted) of at most
@@ -85,10 +102,24 @@ fn read(path: &Path) -> Option<Value> {
     serde_json::from_slice(&bytes).ok()
 }
 
-/// Writes (replacing any stale record) a `pending` record for `id` and returns its path.
+/// [`write_pending_for`] without a client (the format older gateways wrote).
 pub fn write_pending(
     dir: &Path,
     id: &str,
+    server: &str,
+    tool: &str,
+    reason: &str,
+) -> std::io::Result<PathBuf> {
+    write_pending_for(dir, id, "", server, tool, reason)
+}
+
+/// Writes (replacing any stale record) a `pending` record for `id` asked by `client` and
+/// returns its path. An empty `client` writes no `client` field (task/decide-tighten: the
+/// client is what an "always" choice is remembered for).
+pub fn write_pending_for(
+    dir: &Path,
+    id: &str,
+    client: &str,
     server: &str,
     tool: &str,
     reason: &str,
@@ -100,7 +131,7 @@ pub fn write_pending(
     let created = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let record = json!({
+    let mut record = json!({
         "id": id,
         "server": server,
         "tool": tool,
@@ -108,6 +139,9 @@ pub fn write_pending(
         "state": "pending",
         "created_unix": created,
     });
+    if let (false, Some(o)) = (client.is_empty(), record.as_object_mut()) {
+        o.insert("client".into(), json!(client));
+    }
     write_atomic(&path, &record)?;
     Ok(path)
 }
@@ -141,6 +175,7 @@ pub fn pending(dir: &Path) -> Vec<Pending> {
         }
         out.push(Pending {
             id,
+            client: s("client"),
             server: s("server"),
             tool: s("tool"),
             reason: s("reason"),
@@ -155,18 +190,35 @@ pub fn pending(dir: &Path) -> Vec<Pending> {
 /// Sets a pending record to approved or denied and returns its `(server, tool)`; `None` if
 /// there is no such pending approval.
 pub fn resolve(dir: &Path, id: &str, approve: bool) -> Option<(String, String)> {
+    resolve_for(dir, id, approve).map(|r| (r.server, r.tool))
+}
+
+/// What [`resolve_for`] resolved: the agent that asked (empty for an older record) and the tool.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Resolved {
+    pub client: String,
+    pub server: String,
+    pub tool: String,
+}
+
+/// [`resolve`], also returning the client that asked.
+pub fn resolve_for(dir: &Path, id: &str, approve: bool) -> Option<Resolved> {
     let path = record_path(dir, id)?;
     let mut v = read(&path)?;
     if v.get("state").and_then(Value::as_str) != Some("pending") {
         return None;
     }
     let field = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
-    let (server, tool) = (field("server"), field("tool"));
+    let (client, server, tool) = (field("client"), field("server"), field("tool"));
     let obj = v.as_object_mut()?;
     obj.insert(
         "state".into(),
         json!(if approve { "approved" } else { "denied" }),
     );
     write_atomic(&path, &v).ok()?;
-    Some((server, tool))
+    Some(Resolved {
+        client,
+        server,
+        tool,
+    })
 }

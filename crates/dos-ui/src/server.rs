@@ -164,6 +164,7 @@ fn list(home: &Home) -> Reply {
         .map(|p| {
             json!({
                 "id": p.id,
+                "client": p.client,
                 "server": p.server,
                 "tool": p.tool,
                 "reason": p.reason,
@@ -221,14 +222,16 @@ fn resolve(ctx: &Ctx, req: &Request, id: &str, approve: bool) -> Reply {
             "the learned-choices file is unreadable; nothing was changed",
         );
     }
-    let Some((server, tool)) = approvals::resolve(&home.approvals(), id, approve) else {
+    let Some(resolved) = approvals::resolve_for(&home.approvals(), id, approve) else {
         return refuse(404, "no pending approval");
     };
     let state = if approve { "approved" } else { "denied" };
     let choice = if approve { "allow" } else { "deny" };
     // The approval itself already counts; a failed "always" is reported, never retried
     // silently, and grants nothing beyond this one call.
-    let remembered = always && learned::record(&home.learned(), &server, &tool, choice).is_ok();
+    // Remembered for the agent that asked (task/decide-tighten).
+    let remembered = always && learned::remember(&home.learned(), &resolved, choice).is_ok();
+    let approvals::Resolved { server, tool, .. } = resolved;
     let failed = always && !remembered;
     let out = json!({
         "id": id,
