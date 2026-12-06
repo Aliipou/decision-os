@@ -81,6 +81,21 @@ Definition-of-done gate at commit 89b638a (D: had 8.47 GB free, target dir
 GATE EXIT: 0
 ```
 
+Final gate run at 98f1366 (the last code-bearing state; later commits touch only `status/`):
+
+```
+98f1366
+GATE EXIT: 0
+```
+
+The gate run at f87d8cb before it failed only on the pre-existing flake (see Open risks):
+
+```
+test rt_fail_one_approval_releases_one_call ... FAILED
+assertion failed: dos_ui::approvals::resolve(&dir, id, true).is_some()
+GATE EXIT: 2
+```
+
 The three new gateway test files, 4 runs in a row:
 
 ```
