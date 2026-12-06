@@ -348,8 +348,17 @@ impl FileSink {
         st: &State,
         a: Head,
     ) -> Result<(u64, State), StoreError> {
-        use std::io::{Seek as _, SeekFrom};
-        let line = fs::read(self.pending_path()).map_err(|_| StoreError::Unavailable)?;
+        use std::io::{Read as _, Seek as _, SeekFrom};
+        // R2-2: read through a checked handle (no symlink, junction, directory or second
+        // hard link), bounded in size.
+        let mut line = Vec::new();
+        open_plain_pending(&self.pending_path())?
+            .take(MAX_TAIL_BYTES as u64 + 1)
+            .read_to_end(&mut line)
+            .map_err(|_| StoreError::Unavailable)?;
+        if line.len() > MAX_TAIL_BYTES {
+            return Err(StoreError::Unavailable);
+        }
         let body = line.strip_suffix(b"\n").ok_or(StoreError::Unavailable)?;
         if body.contains(&b'\n') {
             return Err(StoreError::Unavailable);
@@ -370,7 +379,7 @@ impl FileSink {
             .map_err(|_| StoreError::Unavailable)?;
         f.write_all(&line).map_err(|_| StoreError::Unavailable)?;
         f.sync_all().map_err(|_| StoreError::Unavailable)?;
-        let _ = fs::remove_file(self.pending_path());
+        let _ = remove_plain_pending(&self.pending_path());
         let next_seq = a.seq.checked_add(1).ok_or(StoreError::Unavailable)?;
         Ok((
             len + line.len() as u64,
@@ -382,9 +391,18 @@ impl FileSink {
     }
 
     /// Keeps `line` in `<log>.pending` (synced), so it can be restored if the anchor turns
-    /// out to hold it.
+    /// out to hold it. R2-2: never writes through anything planted at that name. An
+    /// existing entry is removed only if it is a plain regular file with one link (checked
+    /// on its handle); a directory, symlink, junction or hard-linked file is refused. The
+    /// new file is created with `create_new` (fails on any existing entry, including a
+    /// dangling link) and opened without following reparse points.
     fn save_pending(&self, line: &[u8]) -> Result<(), StoreError> {
-        let mut p = File::create(self.pending_path()).map_err(|_| StoreError::Unavailable)?;
+        let path = self.pending_path();
+        remove_plain_pending(&path)?;
+        let mut p = no_follow(OpenOptions::new().write(true).create_new(true))
+            .open(&path)
+            .map_err(|_| StoreError::Unavailable)?;
+        check_plain(&p)?;
         p.write_all(line).map_err(|_| StoreError::Unavailable)?;
         p.sync_all().map_err(|_| StoreError::Unavailable)
     }
@@ -435,19 +453,18 @@ impl FileSink {
                 if let Err(e) = published {
                     // E10-RT2: the anchor may or may not hold the head (a stored PUT whose
                     // reply was lost). Err must mean "no entry in the log", so the entry is
-                    // taken out, but first kept in `<log>.pending`: if the anchor did store
-                    // it, the next append restores it instead of refusing forever. If the
-                    // pending copy cannot be saved, the entry stays in the log (the next
-                    // append re-publishes it): a lockout is never the outcome.
-                    if self.save_pending(&line).is_ok() {
-                        let _ = f.set_len(len);
-                        let _ = f.sync_all();
-                    }
+                    // always taken out; first it is kept in `<log>.pending`, so that if the
+                    // anchor did store it, the next append restores it instead of refusing
+                    // forever. R2-1: if the pending copy cannot be saved (something planted
+                    // at that name), the entry is still taken out: fail closed.
+                    let _ = self.save_pending(&line);
+                    let _ = f.set_len(len);
+                    let _ = f.sync_all();
                     return Err(e);
                 }
             }
             // A pending entry from an earlier failed publish is now superseded.
-            let _ = fs::remove_file(self.pending_path());
+            let _ = remove_plain_pending(&self.pending_path());
             Ok(receipt)
         })
     }
@@ -522,6 +539,82 @@ fn has_python_line_break(line: &[u8]) -> bool {
         || line
             .windows(3)
             .any(|w| w == [0xE2, 0x80, 0xA8] || w == [0xE2, 0x80, 0xA9])
+}
+
+/// Opens `opts` without following a symlink or junction at the final component (Windows:
+/// `FILE_FLAG_OPEN_REPARSE_POINT`, so the handle is the link itself and `check_plain`
+/// refuses it). On Unix, `create_new` (`O_EXCL`) never follows a link, and an opened
+/// handle is checked against `symlink_metadata` by `open_plain_pending`.
+fn no_follow(opts: &mut OpenOptions) -> &mut OpenOptions {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    opts
+}
+
+/// A plain regular file with exactly one link, not a reparse point. Checked on the handle.
+fn check_plain(f: &File) -> Result<(), StoreError> {
+    let md = f.metadata().map_err(|_| StoreError::Unavailable)?;
+    if !md.is_file() || md.file_type().is_symlink() || is_reparse(&md) {
+        return Err(StoreError::Unavailable);
+    }
+    single_link(f)
+}
+
+#[cfg(windows)]
+fn is_reparse(md: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt as _;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    md.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(not(windows))]
+fn is_reparse(_md: &fs::Metadata) -> bool {
+    false
+}
+
+/// Opens an existing pending file for reading, refusing anything but a plain file: the
+/// name itself must not be a link (`symlink_metadata`), and the opened handle must be a
+/// plain single-link file that is the same file as the name.
+fn open_plain_pending(path: &Path) -> Result<File, StoreError> {
+    let lmd = fs::symlink_metadata(path).map_err(|_| StoreError::Unavailable)?;
+    if !lmd.is_file() || lmd.file_type().is_symlink() || is_reparse(&lmd) {
+        return Err(StoreError::Unavailable);
+    }
+    let f = no_follow(OpenOptions::new().read(true))
+        .open(path)
+        .map_err(|_| StoreError::Unavailable)?;
+    check_plain(&f)?;
+    let lmd2 = fs::symlink_metadata(path).map_err(|_| StoreError::Unavailable)?;
+    if !lmd2.is_file() || lmd2.file_type().is_symlink() || is_reparse(&lmd2) {
+        return Err(StoreError::Unavailable);
+    }
+    let same = same_file::Handle::from_path(path)
+        .and_then(|a| {
+            f.try_clone()
+                .and_then(same_file::Handle::from_file)
+                .map(|b| a == b)
+        })
+        .map_err(|_| StoreError::Unavailable)?;
+    if !same {
+        return Err(StoreError::Unavailable);
+    }
+    Ok(f)
+}
+
+/// Removes a stale pending file if there is one. `Ok` when the name is free afterwards;
+/// `Err` (nothing removed) when it holds anything but a plain single-link regular file.
+fn remove_plain_pending(path: &Path) -> Result<(), StoreError> {
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err(StoreError::Unavailable),
+        Ok(_) => {}
+    }
+    drop(open_plain_pending(path)?);
+    fs::remove_file(path).map_err(|_| StoreError::Unavailable)
 }
 
 /// Refuses a file with more than one hard link (E-A2). Checked on the open handle.
