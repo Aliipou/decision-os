@@ -5,6 +5,8 @@
 
 mod approvals;
 mod engine;
+pub mod model;
+pub mod trusted;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -67,34 +69,114 @@ impl GatewaySettings {
     }
 }
 
-/// Builds the proxy: policy engine, signed audit, approvals. `Err` (the log cannot be opened)
-/// means no proxy, so nothing runs without an audit trail.
-pub fn build_proxy(s: GatewaySettings) -> Result<Proxy, String> {
-    let mut sink = FileSink::open(&s.audit, &s.secret).map_err(|e| {
+/// Which path an allowed MCP call takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum GatePath {
+    /// The policy verdict alone, then forward. The default until the flip of
+    /// `design/trusted-path.md` (plan PR 13), which the owner decides (see `ESCALATION.md`).
+    #[default]
+    Legacy,
+    /// Minter (asks the policy itself), kernel decision, then the PEP
+    /// (`trusted::TrustedPath`). Chosen with `--path trusted`.
+    Trusted,
+}
+
+impl GatePath {
+    /// `trusted` or `legacy`; anything else is `None`.
+    pub fn parse(s: &str) -> Option<GatePath> {
+        match s {
+            "trusted" => Some(GatePath::Trusted),
+            "legacy" => Some(GatePath::Legacy),
+            _ => None,
+        }
+    }
+}
+
+/// Opens the signed audit log at `audit` (with its lock file).
+pub fn open_audit(
+    audit: &Path,
+    secret: &[u8; 32],
+    lock: Option<&Path>,
+) -> Result<FileSink, String> {
+    let sink = FileSink::open(audit, secret).map_err(|e| {
         format!(
             "cannot open the audit log {}: {}",
-            s.audit.display(),
+            audit.display(),
             e.code()
         )
     })?;
-    if let Some(lock) = s.lock {
-        sink = sink.with_lock_path(lock);
-    }
-    let (policy, ask_timeout) = match s.policy {
+    Ok(match lock {
+        Some(l) => sink.with_lock_path(l),
+        None => sink,
+    })
+}
+
+/// The policy engine of `s` and its `Ask` timeout.
+fn engine_of(s: &GatewaySettings) -> (Arc<PolicyEngine>, Duration) {
+    let (policy, ask_timeout) = match &s.policy {
         Ok(p) => {
             let t = Duration::from_secs_f64(p.ask_timeout_seconds.clamp(1.0, 86_400.0));
-            (Ok(p), t)
+            (Ok(p.clone()), t)
         }
-        Err(e) => (Err(e), Duration::from_secs(1)),
+        Err(e) => (Err(e.clone()), Duration::from_secs(1)),
     };
-    let mut engine = PolicyEngine::from_loaded(policy, s.client);
-    if let Some(l) = s.learned {
+    let mut engine = PolicyEngine::from_loaded(policy, s.client.clone());
+    if let Some(l) = &s.learned {
         engine = engine.with_learned_file(l);
     }
-    let mut proxy =
-        Proxy::new(Arc::new(engine), &s.server_name).with_audit(Arc::new(CoreAudit::new(sink)));
+    (Arc::new(engine), ask_timeout)
+}
+
+/// The trusted path for `s`: kernel key and persistent spent store in
+/// `<dir of the audit log>/kernel`, the PEP writing to the same signed log, and `engine` as
+/// the policy the minter asks.
+fn trusted_path_of(
+    s: &GatewaySettings,
+    engine: Arc<PolicyEngine>,
+) -> Result<trusted::TrustedPath, String> {
+    let pep_sink = open_audit(&s.audit, &s.secret, s.lock.as_deref())?;
+    trusted::TrustedPath::open(&trusted::kernel_dir(&s.audit), pep_sink, &s.client, engine)
+}
+
+/// Builds the proxy on the default path (see [`build_proxy_with`]).
+pub fn build_proxy(s: GatewaySettings) -> Result<Proxy, String> {
+    build_proxy_with(s, GatePath::default())
+}
+
+/// Builds the proxy: policy engine, signed audit, approvals, and on [`GatePath::Trusted`] the
+/// minter, kernel and PEP. `Err` (the log, the kernel key or the spent store cannot be
+/// opened) means no proxy, so nothing runs without them.
+pub fn build_proxy_with(s: GatewaySettings, path: GatePath) -> Result<Proxy, String> {
+    let sink = open_audit(&s.audit, &s.secret, s.lock.as_deref())?;
+    let (engine, ask_timeout) = engine_of(&s);
+    let mediator = match path {
+        GatePath::Legacy => None,
+        GatePath::Trusted => Some(trusted_path_of(&s, Arc::clone(&engine))?),
+    };
+    let mut proxy = Proxy::new(engine, &s.server_name).with_audit(Arc::new(CoreAudit::new(sink)));
     if let Some(dir) = s.approvals {
         proxy = proxy.with_approvals(Arc::new(FileApprovals::new(dir, ask_timeout)));
     }
+    if let Some(m) = mediator {
+        proxy = proxy.with_mediator(Arc::new(m));
+    }
     Ok(proxy)
+}
+
+/// Builds the model proxy (`decision-os model-proxy`) for `upstream` (`http://host:port[/base]`).
+/// It always runs on the trusted path. `Err` (bad upstream, the log, the kernel key or the
+/// spent store cannot be opened) means no proxy.
+pub fn build_model_proxy(
+    s: GatewaySettings,
+    upstream: &str,
+) -> Result<Arc<model::ModelProxy>, String> {
+    let upstream = model::Upstream::parse(upstream)?;
+    let sink = open_audit(&s.audit, &s.secret, s.lock.as_deref())?;
+    let (engine, _) = engine_of(&s);
+    let path = trusted_path_of(&s, engine)?;
+    Ok(Arc::new(model::ModelProxy {
+        upstream,
+        path,
+        audit: Arc::new(CoreAudit::new(sink)),
+    }))
 }

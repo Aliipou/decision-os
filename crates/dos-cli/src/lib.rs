@@ -32,7 +32,7 @@ use std::process::ExitCode;
 
 use dos_core::sign::SigningKey;
 use dos_decision::GatewayPolicy;
-use dos_gateway::{GatewaySettings, build_proxy, load_policy};
+use dos_gateway::{GatePath, GatewaySettings, build_model_proxy, build_proxy_with, load_policy};
 
 use dos_install::Action;
 
@@ -42,7 +42,7 @@ use home::{Home, create_new_file, default_home, ensure_key, new_secret_hex, read
 
 pub(crate) fn usage() -> ExitCode {
     eprintln!(
-        "usage:\n  decision-os install|uninstall|status [--client <id>]... [--project <dir>] [--home <dir>] [--dry-run] [--force-jsonc]\n  decision-os mcp-proxy --home <dir> --client <id> --server <name> -- <server command...>\n  decision-os proxy --key-file <f> [--policy <toml>] [--audit <log>] [--client <name>] [--server-name <name>] -- <server command...>\n  decision-os keygen <key-file>\n  decision-os approvals [--home <dir>] | approve|deny <id> [--always] [--home <dir>]\n  decision-os ui [--home <dir>] [--port <n>]\n  decision-os audit verify <log> --key <pubkey-hex>... [--anchor-file <p>] [--python-compat] [--no-anchor]"
+        "usage:\n  decision-os install|uninstall|status [--client <id>]... [--project <dir>] [--home <dir>] [--dry-run] [--force-jsonc]\n  decision-os mcp-proxy --home <dir> --client <id> --server <name> [--path legacy|trusted] -- <server command...>\n  decision-os model-proxy --upstream http://<host:port>[/base] [--home <dir>] [--client <id>] [--port <n>]\n  decision-os proxy --key-file <f> [--policy <toml>] [--audit <log>] [--client <name>] [--server-name <name>] -- <server command...>\n  decision-os keygen <key-file>\n  decision-os approvals [--home <dir>] | approve|deny <id> [--always] [--home <dir>]\n  decision-os ui [--home <dir>] [--port <n>]\n  decision-os audit verify <log> --key <pubkey-hex>... [--anchor-file <p>] [--python-compat] [--no-anchor]"
     );
     ExitCode::from(2)
 }
@@ -60,6 +60,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> ExitCode {
         Some("status") => install_cmd::command(Action::Status, args),
         Some("proxy") => proxy(args),
         Some("mcp-proxy") => mcp_proxy(args),
+        Some("model-proxy") => model_proxy(args),
         Some("approvals") => approvals_cmd(None, args),
         Some("approve") => approvals_cmd(Some(true), args),
         Some("deny") => approvals_cmd(Some(false), args),
@@ -104,9 +105,17 @@ fn keygen(path: &Path) -> ExitCode {
     }
 }
 
+/// `--path trusted|legacy` (default legacy until the flip). `None`: an unknown value (a usage error).
+fn gate_path(flags: &[(String, String)]) -> Option<GatePath> {
+    match flag(flags, "--path") {
+        None => Some(GatePath::default()),
+        Some(p) => GatePath::parse(p),
+    }
+}
+
 /// Starts the gateway proxy over this process's stdin and stdout; the exit code is the server's.
-fn serve(s: GatewaySettings, server: &[String]) -> ExitCode {
-    match build_proxy(s) {
+fn serve(s: GatewaySettings, path: GatePath, server: &[String]) -> ExitCode {
+    match build_proxy_with(s, path) {
         Ok(proxy) => {
             let code = proxy.run_stdio(server);
             u8::try_from(code).map_or(ExitCode::from(1), ExitCode::from)
@@ -153,11 +162,16 @@ fn proxy(args: impl Iterator<Item = String>) -> ExitCode {
             "--audit",
             "--client",
             "--server-name",
+            "--path",
         ],
     ) else {
         return usage();
     };
-    let (Some(key_file), false) = (flag(&flags, "--key-file"), server.is_empty()) else {
+    let (Some(key_file), false, Some(path)) = (
+        flag(&flags, "--key-file"),
+        server.is_empty(),
+        gate_path(&flags),
+    ) else {
         return usage();
     };
     let secret = match read_key(Path::new(key_file)) {
@@ -200,18 +214,20 @@ fn proxy(args: impl Iterator<Item = String>) -> ExitCode {
             client: flag(&flags, "--client").unwrap_or("decision-os").to_owned(),
             server_name,
         },
+        path,
         &server,
     )
 }
 
 /// The entry `install` writes: everything comes from the gateway home.
 fn mcp_proxy(args: impl Iterator<Item = String>) -> ExitCode {
-    let Some((flags, server)) = parse_flags(args, &["--home", "--client", "--server"]) else {
+    let Some((flags, server)) = parse_flags(args, &["--home", "--client", "--server", "--path"])
+    else {
         return usage();
     };
-    if server.is_empty() {
+    let (false, Some(path)) = (server.is_empty(), gate_path(&flags)) else {
         return usage();
-    }
+    };
     let Some(home) = flag(&flags, "--home")
         .map(PathBuf::from)
         .or_else(default_home)
@@ -245,8 +261,55 @@ fn mcp_proxy(args: impl Iterator<Item = String>) -> ExitCode {
             client: flag(&flags, "--client").unwrap_or("decision-os").to_owned(),
             server_name: flag(&flags, "--server").unwrap_or("server").to_owned(),
         },
+        path,
         &server,
     )
+}
+
+/// `decision-os model-proxy`: an HTTP relay on 127.0.0.1 in front of a model API. Every
+/// client-executed tool call in a response goes through the trusted path (minter, kernel,
+/// PEP, signed log). Runs until the process is stopped.
+fn model_proxy(args: impl Iterator<Item = String>) -> ExitCode {
+    let Some((flags, rest)) = parse_flags(args, &["--home", "--client", "--upstream", "--port"])
+    else {
+        return usage();
+    };
+    let (true, Some(upstream)) = (rest.is_empty(), flag(&flags, "--upstream")) else {
+        return usage();
+    };
+    let Ok(port) = flag(&flags, "--port").unwrap_or("8788").parse::<u16>() else {
+        return usage();
+    };
+    let Some(home) = flag(&flags, "--home")
+        .map(PathBuf::from)
+        .or_else(default_home)
+        .map(Home)
+    else {
+        eprintln!("decision-os: no home directory (set HOME or pass --home)");
+        return ExitCode::from(2);
+    };
+    let client = flag(&flags, "--client").unwrap_or("decision-os");
+    let proxy = match GatewaySettings::from_home(&home, client, "llm")
+        .and_then(|s| build_model_proxy(s, upstream))
+    {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("decision-os: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let listener = match std::net::TcpListener::bind(("127.0.0.1", port)) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("decision-os: cannot listen on 127.0.0.1:{port}: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    if let Ok(a) = listener.local_addr() {
+        eprintln!("decision-os: model proxy on http://{a} -> {upstream}");
+    }
+    proxy.serve(listener);
+    ExitCode::SUCCESS
 }
 
 /// `decision-os approvals` lists pending approvals; `approve <id>` and `deny <id>` resolve one.

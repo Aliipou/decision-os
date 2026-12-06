@@ -1,0 +1,459 @@
+//! `TrustedPath`: every call goes through `dos_kernel::Minter` (which asks the policy itself
+//! and signs only a policy ALLOW) and then `dos_pep::Pep::execute`, whose effect is the only
+//! way to forward it. A caller, the proxy, or a model proposes; nobody passes in "allowed".
+//! Mode A (in process). Design: `design/trusted-path.md` 2.1, `design/trusted-path-1.md`.
+//!
+//! Files, next to the audit log: `kernel/kernel.key` (decision signing seed, created on
+//! first use, owner-only), `kernel/spent.sqlite` (one-time tokens, `dos-store`).
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use dos_audit::FileSink;
+use dos_core::canon::{Value as Canon, parse_strict, to_jcs};
+use dos_core::sign::{SigningKey, hex_encode};
+use dos_core::store::{
+    AuditReceipt, AuditSink, KeyStore, RevocationSource, Spend, SpentStore, StoreError,
+};
+use dos_core::verdict::Verdict;
+use dos_exec::{
+    CallRequest, DecisionEngine, Forward, MediationRefusal, Mediator, Verdict as Policy,
+};
+use dos_kernel::{Decided, Kernel, Minter, PolicySource, Proposal, Target};
+use dos_pep::{Class, Pep, Request};
+use dos_store::SqliteSpentStore;
+use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
+
+/// The kernel directory for an audit log at `audit`: `<dir of audit>/kernel`.
+pub fn kernel_dir(audit: &Path) -> PathBuf {
+    match audit.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.join("kernel"),
+        _ => PathBuf::from("kernel"),
+    }
+}
+
+/// The kernel signing seed in `dir/kernel.key`, created on first use (never overwritten).
+/// On Unix the directory is created 0700 and a key readable by group or others is refused.
+/// On Windows the file inherits the profile's ACL. Custody moves to mode B later.
+pub fn ensure_kernel_key(dir: &Path) -> Result<[u8; 32], String> {
+    let mut b = std::fs::DirBuilder::new();
+    b.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        b.mode(0o700);
+    }
+    b.create(dir)
+        .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let path = dir.join("kernel.key");
+    if !path.exists() {
+        let hex = dos_ui::home::new_secret_hex()?;
+        dos_ui::home::create_new_file(&path, &hex)
+            .map_err(|e| format!("cannot create {}: {e}", path.display()))?;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?
+            .permissions()
+            .mode();
+        if mode & 0o077 != 0 {
+            return Err(format!(
+                "{} is readable by other users (mode {:o}); refusing to use it",
+                path.display(),
+                mode & 0o777
+            ));
+        }
+    }
+    dos_ui::home::read_key(&path)
+}
+
+/// Trusts exactly the kernel's own verifying key.
+pub struct KernelKeys {
+    kid: String,
+    key: [u8; 32],
+}
+
+impl KeyStore for KernelKeys {
+    fn verifying_key(&self, kid: &str, _now: i64) -> Result<Option<[u8; 32]>, StoreError> {
+        Ok((kid == self.kid).then_some(self.key))
+    }
+}
+
+/// No revocation backend exists before plan PR 2 (`SqliteRevocations`): nothing is revoked
+/// and every epoch is 0. The PEP still asks it on every call (row 21).
+pub struct NoRevocationStore;
+
+impl RevocationSource for NoRevocationStore {
+    fn any_revoked(&self, _ids: &[String], _now: i64) -> Result<bool, StoreError> {
+        Ok(false)
+    }
+    fn min_epoch(&self, _root_kid: &str) -> Result<u64, StoreError> {
+        Ok(0)
+    }
+}
+
+/// The signed log as the PEP's sink. `dos-pep` names the decision key `kid` in its
+/// `intent` entry, but `kid` is a field `dos_audit::FileSink` reserves for its own signing
+/// key and refuses (so every intent was `audit_unavailable`). It is written as
+/// `decision_kid`; nothing else changes. Unparseable input is refused, not passed on.
+pub struct PepSink(FileSink);
+
+impl AuditSink for PepSink {
+    fn append(&self, entry_jcs: &[u8]) -> Result<AuditReceipt, StoreError> {
+        let Canon::Object(fields) =
+            parse_strict(entry_jcs).map_err(|_| StoreError::InvalidInput)?
+        else {
+            return Err(StoreError::InvalidInput);
+        };
+        if fields.iter().any(|(k, _)| k == "decision_kid") {
+            return Err(StoreError::InvalidInput);
+        }
+        let renamed = fields
+            .into_iter()
+            .map(|(k, v)| {
+                (
+                    if k == "kid" {
+                        "decision_kid".to_owned()
+                    } else {
+                        k
+                    },
+                    v,
+                )
+            })
+            .collect();
+        let bytes = to_jcs(&Canon::Object(renamed)).map_err(|_| StoreError::InvalidInput)?;
+        self.0.append(&bytes)
+    }
+}
+
+/// Any spent store, boxed (the persistent sqlite one in production).
+struct BoxedSpent(Box<dyn SpentStore + Send + Sync>);
+
+impl SpentStore for BoxedSpent {
+    fn try_spend(&self, token_id: &str, expires_at_unix_ms: i64) -> Result<Spend, StoreError> {
+        self.0.try_spend(token_id, expires_at_unix_ms)
+    }
+}
+
+/// The gateway policy engine as the minter's policy source. It is asked about the payload
+/// that will be signed (converted back to the arguments that will be forwarded), never
+/// about the caller's copy. Ask becomes DEFER; an engine error is no decision.
+pub struct EnginePolicy(Arc<dyn DecisionEngine>);
+
+impl PolicySource for EnginePolicy {
+    fn decide(
+        &self,
+        p: &Proposal<'_>,
+        hints: &[String],
+        approval: Option<&str>,
+    ) -> Result<Verdict, String> {
+        let (server, tool) = match p.target {
+            Target::Tool { server, tool } => (server, tool),
+            Target::Resource { server, .. } => (server, "resources/read"),
+            Target::ModelTool { name } => ("llm", name),
+        };
+        let req = CallRequest {
+            server: server.to_owned(),
+            tool: tool.to_owned(),
+            arguments: from_canon(&p.payload)?,
+            hints: hints.to_vec(),
+        };
+        match self.0.decide(&req, approval) {
+            Ok(Policy::Allow { .. }) => Ok(Verdict::Allow),
+            Ok(Policy::Deny { .. }) => Ok(Verdict::Deny),
+            Ok(Policy::Ask { .. }) => Ok(Verdict::Defer),
+            Err(e) => Err(format!("decision engine error: {e}")),
+        }
+    }
+}
+
+/// A signed decision, the exact action it is bound to, and the verdicts it was minted
+/// under (the PEP is given the same ones), as the PEP receives them.
+#[derive(Clone, Debug)]
+pub struct Ticket {
+    pub action: Vec<u8>,
+    pub decision: Vec<u8>,
+    pub signature: String,
+    pub token_id: String,
+    pub authority: Verdict,
+    pub evaluators: Vec<Verdict>,
+}
+
+impl Ticket {
+    /// SHA-256 hex of the decision bytes (the `decision_digest` of the PEP's entries).
+    pub fn decision_digest(&self) -> String {
+        hex_encode(&Sha256::digest(&self.decision))
+    }
+}
+
+pub struct TrustedPath {
+    minter: Minter<EnginePolicy>,
+    keys: KernelKeys,
+    revocations: NoRevocationStore,
+    spent: BoxedSpent,
+    audit: PepSink,
+    actor: String,
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(-1, |d| i64::try_from(d.as_millis()).unwrap_or(-1))
+}
+
+fn random16() -> Result<[u8; 16], String> {
+    let mut b = [0u8; 16];
+    getrandom::fill(&mut b).map_err(|e| format!("no randomness: {e}"))?;
+    Ok(b)
+}
+
+fn denied(code: &str, message: impl Into<String>) -> MediationRefusal {
+    MediationRefusal::Denied {
+        code: code.to_owned(),
+        message: message.into(),
+    }
+}
+
+/// serde_json arguments to the canonical value the decision is signed over. Integers
+/// beyond 2^53 - 1, duplicate keys and other non-I-JSON input are refused.
+pub fn to_canon(args: &Map<String, Value>) -> Result<Canon, String> {
+    let bytes = serde_json::to_vec(args).map_err(|e| e.to_string())?;
+    parse_strict(&bytes).map_err(|e| format!("arguments are not exact I-JSON ({e})"))
+}
+
+fn from_canon(v: &Canon) -> Result<Map<String, Value>, String> {
+    let bytes = to_jcs(v).map_err(|e| e.to_string())?;
+    serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+}
+
+impl TrustedPath {
+    /// Opens the kernel key and the persistent spent store (`kernel_dir/spent.sqlite`),
+    /// writing to `audit`. `actor` is the client name; the action's actor is
+    /// `agent:<actor>`. `policy` is the engine the minter asks about every call.
+    pub fn open(
+        kernel_dir: &Path,
+        audit: FileSink,
+        actor: &str,
+        policy: Arc<dyn DecisionEngine>,
+    ) -> Result<TrustedPath, String> {
+        let seed = ensure_kernel_key(kernel_dir)?;
+        let db = kernel_dir.join("spent.sqlite");
+        let spent = SqliteSpentStore::open(&db)
+            .map_err(|e| format!("cannot open the spent store {}: {}", db.display(), e.code()))?;
+        Ok(Self::assemble(seed, Box::new(spent), audit, actor, policy))
+    }
+
+    /// As [`TrustedPath::open`] with another spent store (any error it returns refuses).
+    pub fn open_with_spent_store(
+        kernel_dir: &Path,
+        spent: Box<dyn SpentStore + Send + Sync>,
+        audit: FileSink,
+        actor: &str,
+        policy: Arc<dyn DecisionEngine>,
+    ) -> Result<TrustedPath, String> {
+        let seed = ensure_kernel_key(kernel_dir)?;
+        Ok(Self::assemble(seed, spent, audit, actor, policy))
+    }
+
+    fn assemble(
+        seed: [u8; 32],
+        spent: Box<dyn SpentStore + Send + Sync>,
+        audit: FileSink,
+        actor: &str,
+        policy: Arc<dyn DecisionEngine>,
+    ) -> TrustedPath {
+        let minter = Minter::new(
+            Kernel::new(SigningKey::from_bytes(&seed)),
+            EnginePolicy(policy),
+        );
+        let keys = KernelKeys {
+            kid: minter.kid_hex(),
+            key: minter.verifying_key().to_bytes(),
+        };
+        TrustedPath {
+            minter,
+            keys,
+            revocations: NoRevocationStore,
+            spent: BoxedSpent(spent),
+            audit: PepSink(audit),
+            actor: format!("agent:{actor}"),
+        }
+    }
+
+    /// A refusal before the PEP, written to the log (the call is refused either way).
+    fn audit_refused(&self, code: &str, class: &str, capability: &str, verdict: Option<Verdict>) {
+        let mut f = vec![
+            ("kind".to_owned(), Canon::String("refused".into())),
+            ("code".to_owned(), Canon::String(code.into())),
+            ("class".to_owned(), Canon::String(class.into())),
+            ("stage".to_owned(), Canon::String("kernel".into())),
+            ("capability".to_owned(), Canon::String(capability.into())),
+        ];
+        if let Some(v) = verdict {
+            f.push(("verdict".to_owned(), Canon::String(v.as_str().into())));
+        }
+        let written = to_jcs(&Canon::Object(f))
+            .map_err(|_| StoreError::InvalidInput)
+            .and_then(|b| self.audit.append(&b));
+        if let Err(e) = written {
+            eprintln!(
+                "decision-os: audit write failed for a refusal: {}",
+                e.code()
+            );
+        }
+    }
+
+    /// Proposes a call. The minter asks the policy about exactly these arguments (with the
+    /// human approval `approval`, if the call was released by one) and signs only an ALLOW.
+    /// `Ok` only for a signed decision.
+    pub fn propose(
+        &self,
+        target: Target<'_>,
+        args: &Map<String, Value>,
+        hints: &[String],
+        approval: Option<&str>,
+    ) -> Result<Ticket, MediationRefusal> {
+        let label = match target {
+            Target::Tool { server, tool } => format!("tool:{server}/{tool}"),
+            Target::Resource { server, .. } => format!("resource:{server}"),
+            Target::ModelTool { name } => format!("tool:llm/{name}"),
+        };
+        let fail = |code: &str, why: String| {
+            self.audit_refused(code, "denied", &label, None);
+            denied(code, why)
+        };
+        let payload = to_canon(args).map_err(|e| fail("malformed_action", e))?;
+        let nonce = random16().map_err(|e| fail("no_randomness", e))?;
+        let token = random16().map_err(|e| fail("no_randomness", e))?;
+        let proposal = Proposal {
+            target,
+            actor: &self.actor,
+            purpose: "",
+            labels: &[],
+            payload,
+        };
+        let m = self
+            .minter
+            .mint(&proposal, hints, approval, &[], &nonce, &token, now_ms())
+            .map_err(|e| fail(e.code(), format!("no decision ({})", e.code())))?;
+        match m.decided {
+            Decided::Refused(v) => {
+                let (class, code) = if v == Verdict::Defer {
+                    ("deferred", "verdict_defer")
+                } else {
+                    ("denied", "not_permitting")
+                };
+                self.audit_refused(code, class, m.action.capability(), Some(v));
+                let msg = format!("the composed verdict is {}", v.as_str());
+                Err(if v == Verdict::Defer {
+                    MediationRefusal::Deferred {
+                        code: code.into(),
+                        message: msg,
+                    }
+                } else {
+                    denied(code, msg)
+                })
+            }
+            Decided::Minted(d) => Ok(Ticket {
+                action: m.action.jcs().to_vec(),
+                decision: d.decision,
+                signature: d.signature,
+                token_id: d.token_id,
+                authority: m.authority,
+                evaluators: m.evaluators,
+            }),
+        }
+    }
+
+    /// Runs `effect` through the PEP: verify, bind, expire, spend once, audit intent, run,
+    /// audit outcome. The effect receives the signed payload, never the caller's copy.
+    pub fn execute(&self, t: &Ticket, effect: &mut Forward<'_>) -> Result<Value, MediationRefusal> {
+        let pep = Pep::new(&self.keys, &self.revocations, &self.spent, &self.audit);
+        let req = Request {
+            decision: &t.decision,
+            signature: &t.signature,
+            action: &t.action,
+            token_id: &t.token_id,
+            now_unix_ms: now_ms(),
+            authority: t.authority,
+            evaluators: &t.evaluators,
+        };
+        let ran = pep.execute(&req, |permit| {
+            let args = from_canon(permit.payload())?;
+            effect(&args)
+        });
+        match ran {
+            Ok(done) => done.result.map_err(|e| MediationRefusal::Indeterminate {
+                code: "effect_failed".into(),
+                message: e,
+            }),
+            Err(r) => {
+                let code = r.code.as_str().to_owned();
+                let message = format!("the enforcement point refused the call ({code})");
+                Err(match r.class() {
+                    Class::Denied => MediationRefusal::Denied { code, message },
+                    Class::Deferred => MediationRefusal::Deferred { code, message },
+                    Class::Indeterminate => MediationRefusal::Indeterminate { code, message },
+                })
+            }
+        }
+    }
+
+    /// `propose` then `execute`.
+    pub fn submit(
+        &self,
+        target: Target<'_>,
+        args: &Map<String, Value>,
+        hints: &[String],
+        approval: Option<&str>,
+        effect: &mut Forward<'_>,
+    ) -> Result<Value, MediationRefusal> {
+        let t = self.propose(target, args, hints, approval)?;
+        self.execute(&t, effect)
+    }
+}
+
+impl Mediator for TrustedPath {
+    fn mediate(
+        &self,
+        req: &CallRequest,
+        forward: &mut Forward<'_>,
+    ) -> Result<Value, MediationRefusal> {
+        self.mediate_approved(req, None, forward)
+    }
+
+    /// The proxy's own verdict is not trusted here: the minter asks the policy again about
+    /// the exact arguments it signs, with the approval the call was released with.
+    fn mediate_approved(
+        &self,
+        req: &CallRequest,
+        approval: Option<&str>,
+        forward: &mut Forward<'_>,
+    ) -> Result<Value, MediationRefusal> {
+        let target = if req.tool == "resources/read" {
+            let Some(Value::String(uri)) = req.arguments.get("uri") else {
+                self.audit_refused(
+                    "bad_name",
+                    "denied",
+                    &format!("resource:{}", req.server),
+                    None,
+                );
+                return Err(denied("bad_name", "resources/read needs a string uri"));
+            };
+            Target::Resource {
+                server: &req.server,
+                uri,
+            }
+        } else {
+            Target::Tool {
+                server: &req.server,
+                tool: &req.tool,
+            }
+        };
+        self.submit(target, &req.arguments, &req.hints, approval, forward)
+    }
+}
