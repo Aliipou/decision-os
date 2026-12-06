@@ -108,3 +108,74 @@ Run alone, it passed 5 of 5 on the base and 5 of 5 on this branch. See ESCALATIO
 - A client method newer than the table is refused until the table is extended.
 - Whether to also change the pure functions and vectors (with supersession) is an owner
   question (E17).
+
+## Review round 1: PR #16, self-protection path bypasses (2026-12-06)
+
+The reviewer's tests were copied unchanged as a new file,
+`crates/dos-gateway/tests/redteam_safety_paths.rs` (from origin/review/rt-safety 6ba1e27). Only
+a clippy `allow` header was added, because the gate runs clippy `-D warnings` on all targets.
+Before the fix:
+
+```
+test trailing_space_component ... FAILED
+test verbatim_prefix_new_leaf ... FAILED
+test junction_to_home_with_new_leaf ... FAILED
+test unc_localhost_admin_share ... FAILED
+test result: FAILED. 4 passed; 4 failed
+```
+
+Fix in `crates/dos-gateway/src/selfprotect.rs`. Every candidate path, and every protected
+root, is compared in three spellings:
+- as normalised before;
+- in its Win32 form (`win32_form`): `\\?\`, `\\?\UNC\` and `\\.\` prefixes stripped; an admin
+  share `\\localhost|127.x|::1|%COMPUTERNAME%\X$\rest` mapped to `X:\rest`; trailing dots and
+  spaces stripped per component; `name:stream` read as `name`;
+- link-resolved (`resolved`): the longest existing ancestor is canonicalised and the missing
+  rest re-appended, so a junction, symlink or 8.3 short name followed by a new leaf resolves.
+
+These path-like values are refused (fail closed): any other UNC share, a device or namespace
+path (`\\.\PhysicalDrive0`, `\\?\GLOBALROOT`, `\\?\Volume{..}`), a stream with no file name, a
+component made only of dots and spaces, and a path with more than 128 components. Plain text
+arguments (`...`, `:)`, `note: hello`) are not path-like and stay allowed.
+
+New tests in `crates/dos-gateway/tests/safety_paths_more.rs`:
+- `short_8dot3_name_with_a_missing_leaf_is_denied`: real 8.3 names from `cmd` `%~sI`, with
+  missing leaves;
+- `loopback_and_namespace_spellings_are_denied`: 127.x, `[::1]`, `\\?\UNC\localhost`,
+  COMPUTERNAME, `\\.\`, `\\?\..`, mixed trailing dots and spaces, streams, `..` through a
+  sibling;
+- `unknown_shares_and_device_paths_are_refused`;
+- `ordinary_paths_and_text_stay_allowed`;
+- `symlink_into_home_then_missing_leaf_is_denied` (Unix only, so it did not run here).
+
+The same two files run against the previous `selfprotect.rs` (commit 61f9efe):
+
+```
+redteam_safety_paths: test result: FAILED. 4 passed; 4 failed
+safety_paths_more:    loopback_and_namespace_spellings_are_denied ... FAILED
+                      short_8dot3_name_with_a_missing_leaf_is_denied ... FAILED
+                      unknown_shares_and_device_paths_are_refused ... FAILED
+                      test result: FAILED. 1 passed; 3 failed
+```
+
+After the fix:
+
+```
+redteam_safety_paths: test result: ok. 8 passed; 0 failed
+safety_paths_more:    test result: ok. 4 passed; 0 failed
+```
+
+Gate, with `CARGO_TARGET_DIR=D:\dos-target-shared\gate-safety`:
+
+```
+GATE EXIT=0
+```
+
+In this run the flaky `rt_fail_one_approval_releases_one_call` passed. It is still flaky (E18),
+and a fix is in progress separately.
+
+Remaining limits of this round:
+- Refusing every non-local UNC path also refuses legitimate network-share paths in tool
+  arguments and shell text.
+- Junctions created after a check, between the check and the effect (TOCTOU), are still out of
+  reach: this is a check on argument strings, not on the effect.

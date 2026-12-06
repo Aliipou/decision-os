@@ -13,11 +13,13 @@
 use std::path::{Path, PathBuf};
 
 use dos_decision::path::is_pathlike;
-use dos_decision::{FixedEnv, normalize_path};
+use dos_decision::{FixedEnv, Flavor, normalize_path};
 use serde_json::{Map, Value};
 
 const MAX_LEAF: usize = 8192;
 const MAX_DEPTH: usize = 32;
+/// Most path components resolved through the file system per candidate.
+const MAX_COMPONENTS: usize = 128;
 
 /// Tool-name words that mean "runs a command".
 const SHELL_WORDS: &[&str] = &[
@@ -79,6 +81,11 @@ fn abs_like(s: &str) -> bool {
         || s.starts_with('\\')
         || s.starts_with('~')
         || matches!(s.as_bytes(), [d, b':', ..] if d.is_ascii_alphabetic())
+}
+
+/// `x:/` at the start (a normalised drive path).
+fn drive_start(s: &str) -> bool {
+    matches!(s.as_bytes(), [d, b':', b'/', ..] if d.is_ascii_alphabetic())
 }
 
 fn strip_verbatim(s: &str) -> &str {
@@ -144,10 +151,22 @@ impl SelfProtection {
         me
     }
 
+    /// Adds a protected path in every spelling the checks compare: normalised, its Win32
+    /// form and its link-resolved form.
     fn add_root(&mut self, text: &str) {
         let n = self.norm(text);
-        if !n.is_empty() && !self.roots.contains(&n) {
-            self.roots.push(n);
+        let mut forms = vec![n.clone()];
+        if let Ok(f) = self.win32_form(&n) {
+            if let Some(r) = self.resolved(&f) {
+                forms.push(r);
+            }
+            forms.push(f);
+        }
+        for f in forms {
+            let f = f.trim_end_matches('/').to_owned();
+            if !f.is_empty() && !self.roots.contains(&f) {
+                self.roots.push(f);
+            }
         }
     }
 
@@ -179,13 +198,17 @@ impl SelfProtection {
     }
 
     /// Whether `s`, read as a path (absolute, `~`, `$VAR` or relative to the working
-    /// directory), falls inside a protected root.
+    /// directory), falls inside a protected root. Each candidate is checked as written, in the
+    /// form Win32 would open (namespace prefixes, admin shares, trailing dots and spaces,
+    /// streams) and with links resolved through its longest existing ancestor. A path-like
+    /// value whose Windows form cannot be checked is refused.
     fn path_hit(&self, s: &str) -> Option<String> {
         if s.is_empty() || s.len() > MAX_LEAF || s.contains('\0') {
             return None;
         }
         let mut cands = Vec::new();
-        if is_pathlike(s) || s.starts_with('$') || s.starts_with('%') {
+        let pathlike = is_pathlike(s) || s.starts_with('$') || s.starts_with('%');
+        if pathlike {
             let n = self.norm(s);
             if !abs_like(&n)
                 && let Some(cwd) = &self.cwd
@@ -202,9 +225,153 @@ impl SelfProtection {
             }
             cands.push(self.norm(&format!("./{s}")));
         }
-        cands
+        for c in &cands {
+            if let Some(r) = self.inside(c) {
+                return Some(format!("{s} is inside {r}"));
+            }
+            let form = match self.win32_form(c) {
+                Ok(f) => f,
+                Err(e) if pathlike => return Some(e),
+                Err(_) => continue,
+            };
+            if let Some(r) = self.inside(&form) {
+                return Some(format!("{s} is inside {r}"));
+            }
+            if form.matches('/').count() > MAX_COMPONENTS {
+                if pathlike {
+                    return Some(format!("{s}: too many path components to check, refused"));
+                }
+                continue;
+            }
+            if let Some(r) = self.resolved(&form).and_then(|x| self.inside(&x)) {
+                return Some(format!("{s} resolves inside {r}"));
+            }
+        }
+        None
+    }
+
+    fn is_nt(&self) -> bool {
+        self.env.flavor == Flavor::Nt
+    }
+
+    /// The host names that are this computer.
+    fn is_local_host(&self, host: &str) -> bool {
+        let computer = self
+            .env
+            .vars
             .iter()
-            .find_map(|c| self.inside(c).map(|r| format!("{s} is inside {r}")))
+            .find(|(k, _)| k.eq_ignore_ascii_case("COMPUTERNAME"))
+            .map(|(_, v)| v.to_lowercase());
+        host == "localhost"
+            || host == "::1"
+            || host == "[::1]"
+            || host == "0:0:0:0:0:0:0:1"
+            || host.starts_with("127.")
+            || computer.is_some_and(|c| {
+                !c.is_empty()
+                    && (host == c
+                        || host
+                            .strip_prefix(c.as_str())
+                            .is_some_and(|r| r.starts_with('.')))
+            })
+    }
+
+    /// The path Win32 would open for a normalised path (lower case, `/` on NT), lexically.
+    /// `Err` (a refusal reason) when it cannot be checked: device namespace paths, network
+    /// shares that may alias this computer's disks, a stream with no file name, or a component
+    /// made only of dots and spaces. On POSIX the path is returned unchanged.
+    fn win32_form(&self, n: &str) -> Result<String, String> {
+        if !self.is_nt() {
+            return Ok(n.to_owned());
+        }
+        let refuse = |why: &str| Err(format!("{n}: {why}, refused (self-protection)"));
+        let mut s = n.replace('\\', "/");
+        if let Some(r) = s.strip_prefix("//?/unc/") {
+            s = format!("//{r}");
+        } else if let Some(r) = s.strip_prefix("//?/").or_else(|| s.strip_prefix("//./")) {
+            if !drive_start(r) {
+                return refuse("a device or namespace path cannot be checked");
+            }
+            s = r.to_owned();
+        }
+        if let Some(r) = s.strip_prefix("//") {
+            let mut it = r.splitn(3, '/');
+            let host = it.next().unwrap_or_default();
+            let share = it.next().unwrap_or_default();
+            let rest = it.next().unwrap_or_default();
+            let drive = share
+                .strip_suffix('$')
+                .filter(|d| d.len() == 1 && d.bytes().all(|b| b.is_ascii_alphabetic()));
+            match drive {
+                Some(d) if self.is_local_host(host) => s = format!("{d}:/{rest}"),
+                _ => return refuse("a network share may name this computer's disk"),
+            }
+        }
+        let (prefix, body) = if drive_start(&s) {
+            s.split_at(3)
+        } else if s.starts_with('/') {
+            s.split_at(1)
+        } else {
+            ("", s.as_str())
+        };
+        let mut comps: Vec<String> = Vec::new();
+        for raw in body.split('/') {
+            // `name:stream` and `name::$DATA` open `name`.
+            let comp = match raw.split_once(':') {
+                Some(("", _)) => return refuse("a stream with no file name cannot be checked"),
+                Some((name, _)) => name,
+                None => raw,
+            };
+            if comp.is_empty() || comp == "." {
+                continue;
+            }
+            if comp == ".." {
+                comps.pop();
+                continue;
+            }
+            // Win32 drops trailing dots and spaces from every component.
+            let trimmed = comp.trim_end_matches(['.', ' ']);
+            if trimmed.is_empty() {
+                return refuse("a component made only of dots and spaces cannot be checked");
+            }
+            comps.push(trimmed.to_owned());
+        }
+        Ok(format!("{prefix}{}", comps.join("/")))
+    }
+
+    /// Links resolved: the longest existing ancestor is canonicalised and the missing rest is
+    /// appended, so a junction or symlink followed by a new leaf still resolves through it.
+    fn resolved(&self, form: &str) -> Option<String> {
+        let mut base = PathBuf::from(form);
+        let mut rest: Vec<std::ffi::OsString> = Vec::new();
+        loop {
+            if let Ok(c) = std::fs::canonicalize(&base) {
+                let mut p = c;
+                for r in rest.iter().rev() {
+                    p.push(r);
+                }
+                return Some(self.plain(&p.to_string_lossy()));
+            }
+            let name = base.file_name()?.to_os_string();
+            rest.push(name);
+            if !base.pop() {
+                return None;
+            }
+        }
+    }
+
+    /// A path the OS returned, in the roots' spelling (no `\\?\`, lower case and `/` on NT).
+    fn plain(&self, p: &str) -> String {
+        let p = if let Some(r) = p.strip_prefix("\\\\?\\UNC\\") {
+            format!("\\\\{r}")
+        } else {
+            strip_verbatim(p).to_owned()
+        };
+        if self.is_nt() {
+            p.replace('\\', "/").to_lowercase()
+        } else {
+            p
+        }
     }
 
     fn expand_only(&self, s: &str) -> PathBuf {
