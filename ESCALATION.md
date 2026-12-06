@@ -125,6 +125,12 @@ Open decisions (accepted limits, their tests are `#[ignore]` with this reference
 - **E-A2:** two paths to one log through a hard link get two lock files and can fork the chain (h07). Closing it needs file identity (`unsafe` or a new dependency); `dos-audit` has no `unsafe`. Operators must use one canonical path.
 - **E-A3:** `--python-compat` accepts unsigned oracle logs by design, so without an anchor a keyless forged oracle-format log passes that mode (a04, CLI part). The sink refuses to extend such a log unless `adopt_unanchored(true)` is set, and after the first Rust append all writers must be Rust (the sink verifies everything after the anchor as signed).
 
+**E10 implemented 2026-12-04 (branch `task/e10-audit`, PR into `rust/integrate`).** The owner approved E-A1, E-A2 and E-A3 on 2026-12-02. Design: `design/e10-audit.md`; evidence: `status/e10-audit.md`.
+
+- **E-A1 done:** pluggable `AnchorSink` (file for dev, remote HTTP store, transparency-log client trait, mirrored); production mode refuses a file-only anchor; heads sign a log id. `h04`, `a02b`, `a03b` pass under an external anchor; `h04_file_only_limit_is_documented` pins the file-only limit.
+- **E-A2 done:** lock path from the canonical path, identity checked with `same-file`, a log with more than one hard link refuses every write; no `unsafe`. `h07` passes unchanged; `h07b` pins the refusal.
+- **E-A3 done:** `--python-compat` needs an anchor or a signed import manifest; `decision-os audit migrate` imports an oracle log under a signed manifest. `a04` passes.
+- **Remains:** no built-in TLS (use a loopback TLS sidecar or plug in a transport); the remote store must itself refuse lower seqs (a key holder with write access to it can replay an old signed head); only a mock transparency-log client exists, no real Rekor client was built or run; the Python gateway still uses the file anchor and its own lock. Deployments must set `DOS_AUDIT_MODE=production` and `DOS_AUDIT_ANCHOR_URL`.
 ## E11 (red team of dos-install and dos-decision, 2026-11-28): findings where Rust matches the oracle
 
 Fresh red-team rounds are on branches `review/rt-install` (c1f336d) and `review/rt-decision`
