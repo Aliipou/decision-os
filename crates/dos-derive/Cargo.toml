@@ -1,0 +1,16 @@
+[package]
+name = "dos-derive"
+version = "0.1.0"
+description = "Spike: proof-carrying decisions for Formal Core v2. A reference evaluator emits a derivation; a small trusted checker replays it."
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+proptest = "1.12.0"

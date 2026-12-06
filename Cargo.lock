@@ -262,6 +262,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "dos-derive"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
 name = "dos-exec"
 version = "0.1.0"
 dependencies = [
