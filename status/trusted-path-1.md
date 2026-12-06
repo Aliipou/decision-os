@@ -113,11 +113,18 @@ Clippy (gate flags, `-D warnings`) on dos-kernel, dos-exec, dos-gateway, dos-cli
 
 - `redteam_gateway::rt_fail_one_approval_releases_one_call` (existing test, code unchanged on
   this branch: `git diff origin/rust/integrate -- crates/dos-gateway/src/approvals.rs crates/dos-ui`
-  is empty) failed in 5 of 11 local runs on this machine (9 manual, 2 gate runs):
-  `assertion failed: dos_ui::approvals::resolve(&dir, id, true).is_some()`. The
-  `FileApprovals` waiter treats a momentarily unreadable record as gone and deletes it, so a
-  transient Windows open failure ends the wait. It passed in the gate run. A base-branch
-  comparison could not run (D: was full).
+  is empty) is a timing flake: `assertion failed: dos_ui::approvals::resolve(&dir, id,
+  true).is_some()` at `redteam_gateway.rs:109`. The test sleeps 300 ms and expects both waiter
+  threads to have written their pending record by then; the waiter also treats a momentarily
+  unreadable record as gone. Same conditions, 8 sequential runs each:
+
+  ```
+  origin/rust/integrate (7c82417, clean worktree):  1 FAILED, 7 ok   (same assertion, line 109)
+  task/trusted-path-1 (f87d8cb):                    1 FAILED, 7 ok
+  ```
+
+  Earlier branch runs overlapped other builds and failed more often (5 of 11). One gate run on
+  f87d8cb failed only on this test; see the final gate run below.
 - `PepSink` renames a field the PEP writes; a verifier of PEP entries must read
   `decision_kid`.
 - Observe mode now enforces. A user who relied on observe to run everything will see refusals
