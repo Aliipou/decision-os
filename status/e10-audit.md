@@ -67,3 +67,28 @@ Definition-of-done gate (`powershell -NoProfile -ExecutionPolicy Bypass -File C:
 EXIT=0
 ```
 Earlier gate runs failed for reasons outside the code: the redteam2.rs edit (fixed above), and "No space left on device" on D: (disk freed, re-run).
+
+## Red-team round 2 fixes (R2-1 S1, R2-2 S2), 2026-12-06
+- R2-1: a failed publish now always takes the entry out of the log and returns Err, even when `<log>.pending` cannot be saved (fail closed).
+- R2-2: nothing is written, truncated or followed through `<log>.pending`. An existing entry is removed only if the name is not a link and its handle (opened with `FILE_FLAG_OPEN_REPARSE_POINT` on Windows) is a regular single-link file that is the same file as the name; a directory, symlink, junction or hard link is refused and left alone. The new file uses `create_new` and is checked on its handle. Reading (size-capped) and removal apply the same checks. Design: `design/e10-audit.md`, including the residual (something planted there plus a stored-but-failed publish leaves a refusal that needs an operator).
+- Tests: `crates/dos-audit/tests/redteam_e10_r2_pending.rs` (repros, copied unchanged), `crates/dos-audit/tests/e10_r2_pending_fixes.rs` (6). On this account the symlink test skips (`skipped: this account cannot create symlinks (A required privilege is not held by the client. (os error 1314))`); the junction, directory and hard-link variants ran.
+
+Repros before the fix:
+```
+test planted_pending_directory_makes_a_failed_append_leave_the_entry_in_the_log ... FAILED
+test planted_pending_hardlink_lets_a_failed_publish_overwrite_another_file ... FAILED
+assertion `left == right` failed: append returned Err but the signed entry is in the log  left: 2 right: 1
+assertion `left == right` failed: an unrelated file was truncated and overwritten through .pending
+test result: FAILED. 0 passed; 2 failed
+```
+After (`cargo test -j 1 --offline -p dos-audit --test redteam_e10_r2_pending --test e10_r2_pending_fixes --test e10_rt_fixes --test redteam_e10_audit`):
+```
+e10_r2_pending_fixes:   test result: ok. 6 passed; 0 failed; 0 ignored
+e10_rt_fixes:           test result: ok. 9 passed; 0 failed; 0 ignored
+redteam_e10_audit:      test result: ok. 2 passed; 0 failed; 0 ignored
+redteam_e10_r2_pending: test result: ok. 2 passed; 0 failed; 0 ignored
+```
+Gate (`dos-gate.ps1 -RepoPath C:\Users\admin\dos-wt\e10-audit`, `CARGO_TARGET_DIR=D:\dos-target-shared\rt-e10`, after commit d4b2d27; silent on success):
+```
+EXIT=0
+```
