@@ -6,6 +6,8 @@
 
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
+use std::sync::Arc;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use crate::manifest::HttpGrant;
@@ -244,7 +246,7 @@ pub(crate) fn request(
     t: &Target,
     body: Option<&[u8]>,
     g: &HttpGrant,
-    resolver: &dyn Resolver,
+    resolver: &Arc<dyn Resolver>,
 ) -> Result<Output, BrokerError> {
     check_origin(t, g)?;
     if let Some(b) = body
@@ -252,11 +254,11 @@ pub(crate) fn request(
     {
         return Err(BrokerError::new("too_large", "request body over the grant"));
     }
+    // The deadline covers name resolution too.
+    let deadline = Instant::now() + Duration::from_millis(g.timeout_ms);
     let addrs = match t.host.parse::<Ipv4Addr>() {
         Ok(ip) => vec![IpAddr::V4(ip)],
-        Err(_) => resolver
-            .resolve(&t.host, t.port)
-            .map_err(|_| http_err("name resolution failed"))?,
+        Err(_) => resolve_within(resolver, &t.host, t.port, deadline)?,
     };
     if addrs.is_empty() {
         return Err(outside("host resolves to no address"));
@@ -266,7 +268,6 @@ pub(crate) fn request(
             "a resolved address is in a class the grant does not allow",
         ));
     }
-    let deadline = Instant::now() + Duration::from_millis(g.timeout_ms);
     let mut stream = None;
     for ip in &addrs {
         let left = remaining(deadline)?;
@@ -329,6 +330,33 @@ pub(crate) fn request(
         }
     }
     parse_response(&buf, g.max_response_bytes)
+}
+
+/// Runs the resolver on its own thread and waits at most until `deadline`. The system
+/// resolver has no timeout of its own; a lookup still running at the deadline is abandoned
+/// (its thread finishes on its own) and the call refuses.
+fn resolve_within(
+    resolver: &Arc<dyn Resolver>,
+    host: &str,
+    port: u16,
+    deadline: Instant,
+) -> Result<Vec<IpAddr>, BrokerError> {
+    let left = remaining(deadline)?;
+    let (tx, rx) = mpsc::channel();
+    let r = Arc::clone(resolver);
+    let h = host.to_owned();
+    std::thread::Builder::new()
+        .name("dos-broker-resolve".into())
+        .spawn(move || {
+            let _ = tx.send(r.resolve(&h, port));
+        })
+        .map_err(|_| http_err("cannot start resolver"))?;
+    match rx.recv_timeout(left) {
+        Ok(Ok(addrs)) => Ok(addrs),
+        Ok(Err(_)) => Err(http_err("name resolution failed")),
+        Err(mpsc::RecvTimeoutError::Timeout) => Err(http_err("timeout (name resolution)")),
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err(http_err("name resolution failed")),
+    }
 }
 
 fn parse_response(buf: &[u8], max_body: u64) -> Result<Output, BrokerError> {

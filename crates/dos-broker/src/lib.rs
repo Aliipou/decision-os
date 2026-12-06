@@ -29,7 +29,8 @@ pub use manifest::{
 };
 
 /// Why the broker refused. `code` is stable: `manifest`, `grant`, `unknown_tool`,
-/// `bad_argument`, `bad_path`, `bad_url`, `outside_grant`, `too_large`, `io`, `http`.
+/// `bad_argument`, `bad_path`, `bad_url`, `outside_grant`, `hard_link`, `too_large`, `io`,
+/// `http`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BrokerError {
     pub code: &'static str,
@@ -59,6 +60,12 @@ pub enum Output {
     Read(Vec<u8>),
     /// Sorted entry names of a directory.
     Listing(Vec<String>),
+    /// Sorted UTF-8 entry names of a directory that also holds `skipped` names that are not
+    /// UTF-8; those are left out (never mangled), and counted so the caller knows.
+    PartialListing {
+        names: Vec<String>,
+        skipped: u64,
+    },
     Written {
         bytes: u64,
     },
@@ -201,8 +208,8 @@ impl Broker {
             (Op::List(p), Connector::Fs(c)) => c.list(&p),
             (Op::Write(p, content), Connector::Fs(c)) => c.write(&p, &content),
             (Op::Delete(p), Connector::Fs(c)) => c.delete(&p),
-            (Op::Get(t), Connector::Http(g, r)) => http::request(&t, None, g, r.as_ref()),
-            (Op::Post(t, b), Connector::Http(g, r)) => http::request(&t, Some(&b), g, r.as_ref()),
+            (Op::Get(t), Connector::Http(g, r)) => http::request(&t, None, g, r),
+            (Op::Post(t, b), Connector::Http(g, r)) => http::request(&t, Some(&b), g, r),
             _ => Err(BrokerError::new(
                 "manifest",
                 "effect does not fit the connector",

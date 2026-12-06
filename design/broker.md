@@ -145,6 +145,22 @@ write whose parent does not exist. A write replaces atomically (temp file in the
 directory, then rename) so a reader never sees a partial file, and a write to a name that is
 a link replaces the link, never its target.
 
+Hard links (RT-B1, review of PR #18): cap-std confines path resolution, not inodes, so a hard
+link inside the root can be a second name for a file outside it. After a file is opened
+through the `Dir`, the link count is read from the open handle (unix `nlink`; Windows
+`nNumberOfLinks` from `GetFileInformationByHandle`, through cap-primitives
+`_WindowsByHandle`). A regular file with more than one name, or whose count is unknown, is
+refused (`hard_link`) for read and for overwrite. Delete is allowed: it removes only the
+inside name. Inside files with two inside names are refused too; the broker cannot tell
+where the other name is.
+
+Listing: a name that is not UTF-8 is left out and counted (`PartialListing { names,
+skipped }`), never mangled and never fatal for the rest of the listing.
+
+HTTP name resolution runs on its own thread under the same deadline as the request
+(`timeout_ms`); the system resolver has no timeout of its own, so a lookup still running at
+the deadline is abandoned and the call refuses.
+
 HTTP: scheme other than `http` (https refused until TLS lands, section 6); userinfo in the
 URL; host or port not in the grant (exact match only); IP literal not in the grant; IPv6
 literals and non-canonical IPv4 forms (`127.1`, `2130706433`, `0177.0.0.1`); fragments,

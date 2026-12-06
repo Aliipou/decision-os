@@ -123,3 +123,47 @@ missing test binary after that disk cleanup. The run just before the last one sh
   only answer chunked are refused, not mis-parsed.
 - A broker refusal inside the PEP closure spends the token (fail closed, but the agent
   needs a new decision); `Broker::plan` lets callers catch most of these before asking.
+
+## Review round 1 (PR #18): RT-B1 and two hardening items
+
+Red-team repro copied as a new file `tests/redteam_broker_links.rs` from
+`origin/review/rt-broker`. The only change is adding `clippy::collapsible_if` to its allow list,
+so it passes the gate's `-D warnings`; no assertion was touched. Before the fix:
+
+```
+test hard_link_to_outside_file_must_not_leak_content ... FAILED
+test junction_swap_race_never_reads_outside ... ok
+thread 'hard_link_to_outside_file_must_not_leak_content' panicked at crates\dos-broker\tests\redteam_broker_links.rs:36:5:
+outside file content was read through a hard link: Ok(Read([111, 117, 116, 115, 105, 100, 101, 45, 116, 104, 101, 45, 114, 111, 111, 116]))
+test result: FAILED. 1 passed; 1 failed
+```
+
+Fixes:
+- RT-B1 (S3): `fs.rs` reads the link count from the open handle (unix `nlink`; Windows
+  `number_of_links` through cap-primitives `_WindowsByHandle`, filled by
+  `GetFileInformationByHandle`; new Windows-only dependency `cap-primitives =4.0.3`, already
+  in the tree). A regular file with a count other than 1, or an unknown count, is refused with
+  `hard_link` for read and for overwrite. Delete still removes only the inside name.
+- DNS: `http.rs` runs the resolver on its own thread and waits with `recv_timeout` until the
+  request deadline (`timeout_ms`), then refuses with `http`.
+- Listing: names that are not UTF-8 are left out and counted, as the new variant
+  `Output::PartialListing { names, skipped }`; the listing no longer fails.
+
+New tests in `tests/broker_hardening.rs`: hard link to outside (read and overwrite refused,
+outside sentinel intact, delete removes only the inside name), inside twin links refused, a
+hanging resolver refused in under 2 s with no connection made, a lone-surrogate name skipped
+and counted. After the fix (Windows, `cargo test -p dos-broker -- --nocapture`):
+
+```
+broker_hardening:     test result: ok. 3 passed; 0 failed
+fs_adversarial:       test result: ok. 9 passed; 0 failed   (SKIP: no symlink privilege, as before)
+fs_props:             test result: ok. 1 passed; 0 failed
+http:                 test result: ok. 8 passed; 0 failed
+manifest:             test result: ok. 6 passed; 0 failed
+redteam_broker_links: test result: ok. 2 passed; 0 failed
+token:                test result: ok. 4 passed; 0 failed
+unit:                 test result: ok. 3 passed; 0 failed
+```
+
+Still open: an inside file that has a legitimate second name is now unreadable through the
+broker (fail closed by design). The unix `nlink` path has not run here (Linux CI).

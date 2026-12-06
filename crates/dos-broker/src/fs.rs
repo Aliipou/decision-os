@@ -16,6 +16,39 @@ pub(crate) struct FsConnector {
     max_bytes: u64,
 }
 
+/// Number of names the open file has (hard links), from the handle, never from a path.
+/// `None` when the platform cannot say: callers treat that as "more than one".
+#[cfg(unix)]
+fn link_count(m: &cap_std::fs::Metadata) -> Option<u64> {
+    use cap_std::fs::MetadataExt;
+    Some(m.nlink())
+}
+
+#[cfg(windows)]
+fn link_count(m: &cap_std::fs::Metadata) -> Option<u64> {
+    // cap-std fills this from GetFileInformationByHandle when the metadata comes from an
+    // open file (`File::metadata`).
+    use cap_primitives::fs::_WindowsByHandle;
+    m.number_of_links().map(u64::from)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn link_count(_m: &cap_std::fs::Metadata) -> Option<u64> {
+    None
+}
+
+/// cap-std confines path resolution, not inodes: a hard link inside the root can name a file
+/// outside it. A regular file with more than one name (or an unknown count) is refused.
+fn single_link(m: &cap_std::fs::Metadata) -> Result<(), BrokerError> {
+    match link_count(m) {
+        Some(1) => Ok(()),
+        _ => Err(BrokerError::new(
+            "hard_link",
+            "file has more than one name (hard link); refused",
+        )),
+    }
+}
+
 fn io(op: &str, e: &std::io::Error) -> BrokerError {
     // The kind only: no absolute paths or OS text that could name things outside the root.
     BrokerError::new("io", format!("{op}: {:?}", e.kind()))
@@ -39,6 +72,7 @@ impl FsConnector {
         if !meta.is_file() {
             return Err(BrokerError::new("io", "not a regular file"));
         }
+        single_link(&meta)?;
         if meta.len() > self.max_bytes {
             return Err(BrokerError::new("too_large", "file larger than max_bytes"));
         }
@@ -57,19 +91,23 @@ impl FsConnector {
     pub(crate) fn list(&self, rel: &Path) -> Result<Output, BrokerError> {
         let entries = self.root.read_dir(rel).map_err(|e| io("read_dir", &e))?;
         let mut names = Vec::new();
+        let mut skipped = 0u64;
         for e in entries {
             let e = e.map_err(|e| io("read_dir", &e))?;
             let name = e.file_name();
-            let Some(s) = name.to_str() else {
-                return Err(BrokerError::new(
-                    "io",
-                    "a name in the directory is not UTF-8",
-                ));
-            };
-            names.push(s.to_owned());
+            // A name that is not UTF-8 cannot be returned faithfully (and could not be named
+            // in a later call): it is left out and counted, never mangled.
+            match name.to_str() {
+                Some(s) => names.push(s.to_owned()),
+                None => skipped = skipped.saturating_add(1),
+            }
         }
         names.sort();
-        Ok(Output::Listing(names))
+        if skipped == 0 {
+            Ok(Output::Listing(names))
+        } else {
+            Ok(Output::PartialListing { names, skipped })
+        }
     }
 
     /// Atomic replace: a temp file in the same directory, flushed, then renamed over the
@@ -89,6 +127,13 @@ impl FsConnector {
         };
         match dir.symlink_metadata(name) {
             Ok(m) if m.is_dir() => return Err(BrokerError::new("io", "target is a directory")),
+            Ok(m) if m.is_file() => {
+                // Overwriting a name that shares its file with another name is refused; the
+                // count comes from the open handle.
+                let f = dir.open(name).map_err(|e| io("open target", &e))?;
+                let meta = f.metadata().map_err(|e| io("metadata", &e))?;
+                single_link(&meta)?;
+            }
             Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(io("stat target", &e)),
