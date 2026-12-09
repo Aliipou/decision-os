@@ -2,6 +2,7 @@
 
 use std::net::TcpStream;
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use dos_audit::{VerifyOptions, verify_file_with_anchor_file_locked};
 use dos_core::sign::SigningKey;
@@ -248,6 +249,7 @@ struct HomeKey {
 }
 
 impl KeyStore for HomeKey {
+    // Expiry is not represented, so the clock cannot be enforced here.
     fn verifying_key(&self, kid: &str, _now: i64) -> Result<Option<[u8; 32]>, StoreError> {
         Ok((kid == self.kid).then_some(self.key))
     }
@@ -282,6 +284,18 @@ pub(crate) fn audit_status(home: &Home) -> Value {
     verify_with(&log, &anchor, &home.lock(), &secret)
 }
 
+/// Host clock in unix milliseconds. A clock before the epoch is negative, never substituted
+/// with zero: this argument means "verify now".
+fn unix_now_ms() -> i64 {
+    match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(d) => i64::try_from(d.as_millis()).unwrap_or(i64::MAX),
+        Err(e) => match i64::try_from(e.duration().as_millis()) {
+            Ok(ms) => ms.saturating_neg(),
+            Err(_) => i64::MIN,
+        },
+    }
+}
+
 /// Reads under the gateway's lock (`Home::lock`), so a live append is never seen half written.
 fn verify_with(log: &Path, anchor: &Path, lock: &Path, secret: &[u8; 32]) -> Value {
     let vk = SigningKey::from_bytes(secret).verifying_key();
@@ -291,7 +305,7 @@ fn verify_with(log: &Path, anchor: &Path, lock: &Path, secret: &[u8; 32]) -> Val
     };
     let opts = VerifyOptions {
         keys: &keys,
-        now_unix_ms: 0,
+        now_unix_ms: unix_now_ms(),
         python_compat: false,
         anchor: None,
     };

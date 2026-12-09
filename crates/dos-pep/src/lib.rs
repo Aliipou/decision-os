@@ -119,6 +119,7 @@ impl<'a, K: KeyStore, R: RevocationSource, S: SpentStore, A: AuditSink> Pep<'a, 
     /// pep-durable-clock.md, choice (b)). A `now` past the store's ceiling (wall + 5
     /// min) is refused as `bad_time` before it can raise this instance's mark (RV42-1);
     /// an unreadable mark or ceiling refuses as `spent_store_unavailable`.
+    // `now` must be the host clock.
     fn clock(&self, now: i64) -> Result<i64, Code> {
         if !check::in_range(now) {
             return Ok(now); // refused as bad_time; must not poison the high-water mark
