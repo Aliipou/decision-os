@@ -99,7 +99,7 @@ impl Splitter {
             if blank {
                 let lines = std::mem::take(&mut self.lines);
                 self.pending = 0;
-                out.push(parse(lines, false));
+                out.push(parse(lines, false)?);
             }
         }
         self.partial.extend_from_slice(rest);
@@ -118,16 +118,16 @@ impl Splitter {
         Ok(if lines.is_empty() {
             None
         } else {
-            Some(parse(lines, true))
+            Some(parse(lines, true)?)
         })
     }
 }
 
-fn parse(lines: Vec<Vec<u8>>, at_eof: bool) -> Event {
+fn parse(lines: Vec<Vec<u8>>, at_eof: bool) -> Result<Event, Refusal> {
     let mut name = None;
     let mut data: Vec<String> = Vec::new();
     for line in &lines {
-        let text = String::from_utf8_lossy(line);
+        let text = std::str::from_utf8(line).map_err(|_| malformed("the stream is not UTF-8"))?;
         let text = text.trim_end_matches(['\r', '\n']);
         if let Some(rest) = text.strip_prefix("event:") {
             name = Some(rest.trim().to_owned());
@@ -142,7 +142,7 @@ fn parse(lines: Vec<Vec<u8>>, at_eof: bool) -> Event {
         }
         raw.extend_from_slice(b"\n\n");
     }
-    Event {
+    Ok(Event {
         raw,
         name,
         data: if data.is_empty() {
@@ -150,7 +150,7 @@ fn parse(lines: Vec<Vec<u8>>, at_eof: bool) -> Event {
         } else {
             Some(data.join("\n"))
         },
-    }
+    })
 }
 
 /// `sse(data, event)`: one event as the oracle writes it.
@@ -202,5 +202,16 @@ mod tests {
         assert!(s.push(b"data: {}\r").unwrap().is_empty());
         assert_eq!(s.push(b"\n\r").unwrap().len(), 0);
         assert_eq!(s.push(b"\n").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn parse_refuses_invalid_utf8_instead_of_replacement() {
+        let err = parse(vec![b"data: \xff".to_vec()], true).unwrap_err();
+        let msg = err.to_string();
+        assert!(!msg.contains('\u{FFFD}'), "{msg}");
+        assert_eq!(err.code(), "malformed_stream");
+        // The character U+FFFD is valid UTF-8 when the client sent it. Only illegal bytes refuse.
+        let kept = parse(vec!["data: \u{FFFD}".as_bytes().to_vec()], true).unwrap();
+        assert_eq!(kept.data.as_deref(), Some("\u{FFFD}"));
     }
 }
