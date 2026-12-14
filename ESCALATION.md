@@ -283,3 +283,13 @@ This changes U-EXPIRY and U-CHAIN, so it needs the owner's approval before any c
   ignore, expiry 2026-12-29) and `scripts/check-oracle-lock-expiry.sh`. To adopt it, point the
   `supply-chain` job in `oracle-sluicegate-ci.yml` at that file and add `--ignore RUSTSEC-2026-0573`
   to its `cargo audit` step.
+
+## E17 (C9, branch c9/fix-approval-race): an existing red-team test is edited
+
+`rt_fail_one_approval_releases_one_call` (RT-GW-02) failed intermittently on
+`rust/integrate`: a fixed 300 ms sleep raced the waiter's write of the `pending` record. The
+fix edits that existing test: it now waits on events it can see (record pending; second
+wait returned or took the record) instead of a sleep, raises the waiter timeout from 5 s to
+60 s, and adds one assertion (`shared == 0`: a second wait for the same id never takes the
+first one's record). No assertion is removed. Editing an existing test needs Ali's OK.
+Details: `design/C9.md`, `status/C9.md`.
