@@ -13,7 +13,9 @@ kit=(.claude docs/agents CLAUDE.md RUST_REWRITE.md .github/CODEOWNERS .github/wo
 append_only=(conformance/vectors findings)
 
 changed() {  # committed changes on this branch plus uncommitted ones
-  { [ -n "$base" ] && git diff --name-status "$base" -- "$@"; git diff --name-status HEAD -- "$@"; } | sort -u
+  # untracked files count too: a new file under .claude/ is a kit change (E4)
+  { [ -n "$base" ] && git diff --name-status "$base" -- "$@"; git diff --name-status HEAD -- "$@";
+    git ls-files --others --exclude-standard -- "$@" | sed 's/^/A\t/'; } | sort -u
 }
 
 if [ -z "$base" ]; then
@@ -37,7 +39,13 @@ fi
 # The oracle is frozen from the moment it is tagged (end of Phase 0).
 # Before the first tag, Phase 0 is importing it. After that, only a branch named
 # oracle-change/* may touch it, and CODEOWNERS makes that PR need Ali's review.
-branch="$(git rev-parse --abbrev-ref HEAD)"
+# In CI the pull_request checkout is a detached merge commit, so the PR's head
+# branch comes from GITHUB_HEAD_REF. Outside CI the exemption is refused, so
+# naming a local branch oracle-change/x cannot silence the check (E3).
+branch=""
+if [ "${GITHUB_ACTIONS:-}" = true ] && [ "${GITHUB_EVENT_NAME:-}" = pull_request ]; then
+  branch="${GITHUB_HEAD_REF:-}"
+fi
 tag="$(git tag --list 'oracle-v*' --sort=-v:refname | head -n 1)"
 if [ -z "$tag" ]; then
   echo "note: no oracle-v* tag yet (Phase 0 bootstrap); oracle/ not checked"
