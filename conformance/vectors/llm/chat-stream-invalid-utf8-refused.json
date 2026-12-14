@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "area": "llm",
+  "name": "chat-stream-invalid-utf8-refused",
+  "input": {
+    "shape": "chat",
+    "stream": true,
+    "body_b64": "ZGF0YTogeyJpZCI6IngiLCJjaG9pY2VzIjpbeyJpbmRleCI6MCwiZGVsdGEiOnsiY29udGVudCI6ImH/YiJ9LCJmaW5pc2hfcmVhc29uIjpudWxsfV19CgpkYXRhOiBbRE9ORV0KCg==",
+    "decisions": {
+      "get_weather": {
+        "allow": true
+      },
+      "delete_repo": {
+        "deny": "repos are not deleted by agents"
+      },
+      "send_email": {
+        "output": {
+          "to": "a@b.c",
+          "password": "[REDACTED]"
+        }
+      },
+      "Bash": {
+        "deny": "guardrail: recursive delete of / or home"
+      },
+      "shell": {
+        "deny": "guardrail: recursive delete of / or home"
+      }
+    }
+  },
+  "expected": {
+    "error": "malformed_stream"
+  },
+  "oracle_expected": {
+    "ok": {
+      "body_b64": "ZGF0YTogeyJpZCI6IngiLCJjaG9pY2VzIjpbeyJpbmRleCI6MCwiZGVsdGEiOnsiY29udGVudCI6ImH/YiJ9LCJmaW5pc2hfcmVhc29uIjpudWxsfV19CgpkYXRhOiBbRE9ORV0KCg==",
+      "calls": []
+    }
+  },
+  "source": "fix/fail-closed-lossy: the oracle decodes SSE lines with errors='replace' and relays the raw bytes; Rust refuses (ESCALATION E-SSE)"
+}
