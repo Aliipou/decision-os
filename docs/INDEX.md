@@ -12,6 +12,7 @@ and `spec/KNOWN_GAPS.md` records the disagreement.
 
 - [Rewrite plan](../RUST_REWRITE.md) and [how work is run](../CLAUDE.md)
 - [Known gaps](../spec/KNOWN_GAPS.md)
+- [Branch and PR inventory, merge order](BRANCH_INVENTORY.md) (snapshot 2026-12-14)
 
 ## Requirements and conformance
 
