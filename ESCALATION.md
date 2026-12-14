@@ -85,3 +85,39 @@ Options (any of them closes it; 1 is the root cause, shared with E1):
 3. `check-protected.sh` fails closed after Phase 0 when the tag is missing (for
    example, when `oracle/` exists and no `oracle-v*` tag is found, exit 1 unless the
    branch is the Phase 0 import).
+
+## E34 (design/tq3-tq9): oracle as reference for decision semantics (TQ3), and one kernel (TQ9)
+
+Undecided. Numbered E34 because open branches already use E8 to E33. Full memo with counts,
+vector lists and risks: `design/TQ3-TQ9-decision.md`.
+
+**TQ3. Should the Python oracle stop being the reference for decision semantics?**
+
+1. Keep oracle parity everywhere (RUST_REWRITE ground rule 6 as written). 7 known vectors
+   (`classify-00-frobnicate`, `evaluate-011`, `-044`, `-046`, `-048`, `-098`, `-105`) keep
+   requiring behaviour the theory rejects.
+2. Oracle stays the reference for formats and crypto (`jcs`, `sign`, `fingerprint`, `audit`,
+   `selftest`); decision semantics (`policy` evaluate, classify, normalize_path, pdp: 239
+   vectors; `meet`/`compose`: 53; the gating part of `llm`) move to Formal Core v2. Old
+   vectors stay as legacy parity for `dos_decision::evaluate`, never edited.
+3. Option 2 at once, before Formal Core v2 generates vectors.
+
+Recommended: 2, in two steps (approve now, downgrade `policy` in the manifests only when a
+spec-generated `decision` area exists), so the live engine is never without a reference.
+Needs E12 and E17 first, and Ali's edit of RUST_REWRITE ground rule 6 and Phase 4.
+
+**TQ9. One kernel: does sluicegate's authgate-kernel absorb dos-authority, or the reverse?**
+
+1. authgate-kernel absorbs dos-authority's newer rules (OWNER-DOMAIN, per-link expiry and
+   DELEGATE, not_before, depth budget, strict and domain-separated verify, JCS, dos-core
+   types): most of 1030 lines ported, plus a wire-format break for the Go port and Python.
+2. dos-authority absorbs sluicegate's consent (88 lines) and sequence (39 lines); call gate
+   is already covered by `dos-pep`'s `Permit`; sluicegate's 213 `tcb/` tests become
+   `authority` vectors and its Kani, Verus and RefinedRust work is re-targeted at
+   `dos_authority::chain`.
+3. Keep two kernels.
+
+Recommended: 2, conditional on the Biscuit (B2) and derivation (B1) spikes. Neither kernel is
+on a live path today; dos-authority is the only one that plugs into `dos_pep::Request::authority`
+without an adapter. Note: dos-core + dos-pep is already 1514 lines (budget 1,500) without
+dos-authority; the budget needs an honest definition either way.
