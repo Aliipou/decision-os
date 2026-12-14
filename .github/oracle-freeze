@@ -1,0 +1,10 @@
+# What scripts/check-protected.sh treats as the frozen oracle. Only Ali changes this
+# file, on main (it is a kit file and code-owned).
+#
+#   tag <name> <tree>       the oracle tag and the git tree of oracle/ it must hold:
+#                           git rev-parse '<name>^{commit}:oracle'
+#   approve <tree> <why>    an oracle/ tree Ali reviewed (git rev-parse '<commit>:oracle'
+#                           of the PR head); an oracle-change PR passes only with it
+#
+# Missing tag, moved tag, missing file or not exactly one tag line: the check fails closed.
+tag oracle-v0 427f61717879acf66f642133a73d11618a5de46b

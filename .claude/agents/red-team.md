@@ -11,7 +11,7 @@ hooks:
       hooks:
         - type: command
           command: 'sh "$CLAUDE_PROJECT_DIR"/.claude/hooks/run.sh guard.py pre --role red-team'
-    - matcher: "Bash"
+    - matcher: "Bash|PowerShell"
       hooks:
         - type: command
           command: 'sh "$CLAUDE_PROJECT_DIR"/.claude/hooks/run.sh guard.py bash --role red-team'

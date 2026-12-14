@@ -22,6 +22,11 @@ Options:
 Recommended: 1 + 3. Option 2 alone makes the oracle and kit protection depend only
 on CI scripts an agent can edit.
 
+Status (2026-12-14, PR "A3-A6"): option 3 is done in `guard.py`, for every role including
+the main session, and the shell hooks now also match the PowerShell tool. The guard reads
+command text only, so a script file or a value built at run time is not seen; option 1
+is still the root fix and still needs Ali.
+
 ## E2 (Phase 0 red team F4): new workflows are not code-owned
 
 `.github/workflows/oracle-*.yml`, `ae-conformance.yml` and later `conformance.yml` are
@@ -33,6 +38,10 @@ is caught by nothing but review. The 13 main suites and the AE job are now requi
 Decision: add `/.github/workflows/` to CODEOWNERS (and to the guard's frozen list) or
 accept review as the only control.
 
+Status (2026-12-14, PR "A3-A6"): `/.github/workflows/` is in CODEOWNERS. Not added to the
+guard's frozen list or the kit list of `check-protected.sh`, because that would stop
+agents from adding any workflow. Open for Ali: decide whether to freeze them too.
+
 ## E3 (Phase 0 red team F7): the `oracle-change/*` exemption is broken both ways
 
 `check-protected.sh` reads the branch with `git rev-parse --abbrev-ref HEAD`. In CI the
@@ -40,11 +49,19 @@ checkout is detached (`HEAD`), so a legitimate oracle fix can never pass; locall
 naming a branch `oracle-change/x` silences the check. A fix reads `GITHUB_HEAD_REF` in
 CI and refuses the exemption outside CI. It is a frozen kit file.
 
+Status (2026-12-14, PR "A3-A6"): the branch exemption is gone. An oracle change passes only
+when the exact `oracle/` tree at HEAD is the tagged one or has an `approve <tree> <why>`
+line in `.github/oracle-freeze`, which Ali commits on main (the file is a kit file and
+code-owned). Remaining gap: CI runs the PR's own copy of the script; root fix is E1 option 1.
+
 ## E4 (verifier note): a new untracked file under `.claude/` passes `check-protected.sh`
 
 It uses `git diff`, which does not see untracked files. Committed files are caught in
 CI, so the gap is local only; the hooks are the local control. Fix if wanted: add
 `git ls-files --others --exclude-standard -- <kit paths>` to the check.
+
+Status: fixed by PR #5; PR "A3-A6" also counts gitignored files under kit paths (for example
+`.claude/settings.local.json`), skipping `__pycache__/`.
 
 ## E5 (sign task): Rust decisions cannot verify against oracle decisions
 
@@ -85,3 +102,8 @@ Options (any of them closes it; 1 is the root cause, shared with E1):
 3. `check-protected.sh` fails closed after Phase 0 when the tag is missing (for
    example, when `oracle/` exists and no `oracle-v*` tag is found, exit 1 unless the
    branch is the Phase 0 import).
+
+Status (2026-12-14, PR "A3-A6"): options 2 and 3 are done. The guard refuses oracle tag
+pushes, deletes and moves. `check-protected.sh` pins the tag name and its `oracle/` tree
+in `.github/oracle-freeze` and fails closed when the file, the tag line or the tag is
+missing, or when the tag was moved. Option 1 still needs Ali.
