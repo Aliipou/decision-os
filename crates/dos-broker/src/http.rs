@@ -7,6 +7,7 @@
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -332,6 +333,20 @@ pub(crate) fn request(
     parse_response(&buf, g.max_response_bytes)
 }
 
+/// Most resolver threads that may be running at once, across all brokers in the process. A
+/// lookup abandoned at its deadline keeps its slot until its thread really ends, so lookups
+/// that hang cannot pile up threads (RT2-1); at the cap a call refuses at once.
+const MAX_RESOLVER_THREADS: usize = 16;
+static RESOLVER_THREADS: AtomicUsize = AtomicUsize::new(0);
+
+/// Gives the slot back when the resolver thread ends (also on panic).
+struct Slot;
+impl Drop for Slot {
+    fn drop(&mut self) {
+        RESOLVER_THREADS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// Runs the resolver on its own thread and waits at most until `deadline`. The system
 /// resolver has no timeout of its own; a lookup still running at the deadline is abandoned
 /// (its thread finishes on its own) and the call refuses.
@@ -342,12 +357,19 @@ fn resolve_within(
     deadline: Instant,
 ) -> Result<Vec<IpAddr>, BrokerError> {
     let left = remaining(deadline)?;
+    RESOLVER_THREADS
+        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+            (n < MAX_RESOLVER_THREADS).then_some(n + 1)
+        })
+        .map_err(|_| http_err("too many name resolutions in flight"))?;
+    let slot = Slot;
     let (tx, rx) = mpsc::channel();
     let r = Arc::clone(resolver);
     let h = host.to_owned();
     std::thread::Builder::new()
         .name("dos-broker-resolve".into())
         .spawn(move || {
+            let _slot = slot;
             let _ = tx.send(r.resolve(&h, port));
         })
         .map_err(|_| http_err("cannot start resolver"))?;
@@ -367,7 +389,21 @@ fn parse_response(buf: &[u8], max_body: u64) -> Result<Output, BrokerError> {
     let head = std::str::from_utf8(buf.get(..end).unwrap_or_default())
         .map_err(|_| http_err("response head is not UTF-8"))?;
     let rest = buf.get(end + 4..).unwrap_or_default();
+    // Every line of the head is visible ASCII, space or tab only: a bare CR or LF (which
+    // another parser would treat as a line end, RT2-2), controls, and obs-fold continuation
+    // lines refuse, so no header can hide inside another.
     let mut lines = head.split("\r\n");
+    for line in head.split("\r\n") {
+        if !line
+            .bytes()
+            .all(|b| b == b'\t' || (0x20..=0x7e).contains(&b))
+        {
+            return Err(http_err("control byte or bare CR/LF in the response head"));
+        }
+        if line.starts_with([' ', '\t']) {
+            return Err(http_err("obsolete line folding in the response head"));
+        }
+    }
     let status_line = lines.next().unwrap_or_default();
     let mut parts = status_line.splitn(3, ' ');
     let version = parts.next().unwrap_or_default();
@@ -387,6 +423,13 @@ fn parse_response(buf: &[u8], max_body: u64) -> Result<Output, BrokerError> {
         let (name, value) = line
             .split_once(':')
             .ok_or_else(|| http_err("bad header line"))?;
+        if name.is_empty()
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+        {
+            return Err(http_err("bad header name"));
+        }
         let value = value.trim();
         if name.eq_ignore_ascii_case("transfer-encoding") {
             return Err(http_err("transfer-encoding is not supported"));

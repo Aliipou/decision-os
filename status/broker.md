@@ -167,3 +167,35 @@ unit:                 test result: ok. 3 passed; 0 failed
 
 Still open: an inside file that has a legitimate second name is now unreadable through the
 broker (fail closed by design). The unix `nlink` path has not run here (Linux CI).
+
+## Review round 2 (RT2)
+
+Red-team round 2 tests: `tests/redteam_broker2_http.rs` (slowloris against the deadline, a
+bare-LF head smuggling chunked framing, hanging resolutions) and `tests/broker_hardening2.rs`.
+Without the fix in `http.rs` (stashed), Windows:
+
+```
+test heads_that_could_hide_a_header_refuse ... FAILED
+test resolver_threads_are_capped_and_freed_when_they_end ... FAILED
+test result: FAILED. 0 passed; 2 failed
+```
+
+Fixes in `http.rs`:
+- RT2-1 (resolver threads): at most 16 resolver threads in the process; a lookup abandoned at
+  its deadline keeps its slot until its thread ends (a drop guard gives it back, also on
+  panic). At the cap a call refuses at once with `http`.
+- RT2-2 (response head): every head line must be visible ASCII, space or tab; a bare CR or
+  LF, controls, DEL, non-ASCII and obs-fold continuation lines refuse; header names must be
+  RFC 9110 tokens (so `Transfer-Encoding : chunked` and an empty name refuse).
+- Slowloris: already bounded by the request deadline; the test stays as a permanent repro.
+
+After the fix (`cargo test -p dos-broker`, Windows gnu 1.96.0): every binary `ok`, including
+`broker_hardening2: 2 passed`, `redteam_broker2_http: 3 passed`. `cargo clippy -p dos-broker
+--all-targets -- -D warnings` and `cargo fmt --check` clean.
+
+CI `test (windows-latest)` failed on 2026-12-06 in `dos-audit` `killnine` round 0, not in
+this crate. Cause: a kill that lands after the first entry is written but before the first
+anchor publish leaves a non-empty log with no anchor, which `FileSink` refuses (by design,
+`adopt_unanchored` off). Slow runner disks make round 0 hit that window; the same test passes
+on later runs of the same base. The fix (write-ahead `<log>.pending`, anchor reconciliation)
+belongs to `task/e10-audit`, not to this branch.
