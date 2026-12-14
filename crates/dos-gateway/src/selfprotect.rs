@@ -12,6 +12,7 @@
 
 use std::path::{Path, PathBuf};
 
+use dos_decision::glob::glob_ci;
 use dos_decision::path::is_pathlike;
 use dos_decision::{FixedEnv, Flavor, normalize_path};
 use serde_json::{Map, Value};
@@ -86,6 +87,14 @@ fn abs_like(s: &str) -> bool {
 /// `x:/` at the start (a normalised drive path).
 fn drive_start(s: &str) -> bool {
     matches!(s.as_bytes(), [d, b':', b'/', ..] if d.is_ascii_alphabetic())
+}
+
+/// The lower-case drive letter of `X:` at the start, whatever follows.
+fn drive_prefix(s: &str) -> Option<u8> {
+    match s.as_bytes() {
+        [d, b':', ..] if d.is_ascii_alphabetic() => Some(d.to_ascii_lowercase()),
+        _ => None,
+    }
 }
 
 fn strip_verbatim(s: &str) -> &str {
@@ -207,7 +216,16 @@ impl SelfProtection {
             return None;
         }
         let mut cands = Vec::new();
-        let pathlike = is_pathlike(s) || s.starts_with('$') || s.starts_with('%');
+        let pathlike = is_pathlike(s)
+            || s.starts_with(['$', '%', '\\', '/'])
+            || (self.is_nt() && drive_prefix(s).is_some());
+        // Three or more leading separators (any mix of `/` and `\`): Win32 and the
+        // normaliser may disagree on what that names.
+        if self.is_nt() && s.chars().take_while(|c| *c == '/' || *c == '\\').count() >= 3 {
+            return Some(format!(
+                "{s}: a path starting with three or more separators cannot be checked, refused"
+            ));
+        }
         if pathlike {
             let n = self.norm(s);
             if !abs_like(&n)
@@ -247,7 +265,48 @@ impl SelfProtection {
                 return Some(format!("{s} resolves inside {r}"));
             }
         }
+        if !self.is_nt() && s.contains('\\') {
+            return self.nt_spelling_hit(s);
+        }
         None
+    }
+
+    /// On POSIX a backslash is an ordinary file-name byte, but the same text names another
+    /// file once a Windows-side reader opens it (a Windows MCP server behind the gateway, a
+    /// WSL or Wine bridge, an SMB mount). A value whose Win32 reading (namespace prefixes,
+    /// admin shares, trailing dots and spaces, streams) lands inside a protected root is
+    /// refused, and so is one whose Win32 reading cannot be checked while its text names a
+    /// protected root or dot-directory.
+    fn nt_spelling_hit(&self, s: &str) -> Option<String> {
+        // Separators first, so the POSIX normaliser (which keeps case) reads it, not the NT one.
+        let n = self.norm(&s.replace('\\', "/"));
+        match self.win32_lexical(&n) {
+            Ok(f) => {
+                let mut cands = vec![f.clone()];
+                if !abs_like(&f)
+                    && let Some(cwd) = &self.cwd
+                {
+                    cands.push(self.norm(&format!("{cwd}/{f}")));
+                }
+                for c in &cands {
+                    if let Some(r) = self.inside(c) {
+                        return Some(format!("{s}, read as a Windows path, is inside {r}"));
+                    }
+                    if c.matches('/').count() <= MAX_COMPONENTS
+                        && let Some(r) = self.resolved(c).and_then(|x| self.inside(&x))
+                    {
+                        return Some(format!("{s}, read as a Windows path, resolves inside {r}"));
+                    }
+                }
+                None
+            }
+            Err(e) => {
+                let low = n.to_lowercase();
+                let names_root = self.roots.iter().any(|r| low.contains(&r.to_lowercase()))
+                    || self.dir_names.iter().any(|d| low.contains(d.as_str()));
+                names_root.then_some(e)
+            }
+        }
     }
 
     fn is_nt(&self) -> bool {
@@ -284,6 +343,11 @@ impl SelfProtection {
         if !self.is_nt() {
             return Ok(n.to_owned());
         }
+        self.win32_lexical(n)
+    }
+
+    /// The Win32 reading of `n` on any host (see `win32_form`).
+    fn win32_lexical(&self, n: &str) -> Result<String, String> {
         let refuse = |why: &str| Err(format!("{n}: {why}, refused (self-protection)"));
         let mut s = n.replace('\\', "/");
         if let Some(r) = s.strip_prefix("//?/unc/") {
@@ -305,6 +369,23 @@ impl SelfProtection {
             match drive {
                 Some(d) if self.is_local_host(host) => s = format!("{d}:/{rest}"),
                 _ => return refuse("a network share may name this computer's disk"),
+            }
+        }
+        // `X:name` (no separator after the colon) is relative to drive X's current directory,
+        // never a stream. Only this process's own drive has a known current directory.
+        if let Some(d) = drive_prefix(&s)
+            && s.as_bytes().get(2) != Some(&b'/')
+        {
+            let cwd = self
+                .cwd
+                .as_deref()
+                .map(|c| self.norm(c))
+                .filter(|c| drive_prefix(c) == Some(d));
+            match cwd {
+                Some(c) => s = format!("{c}/{}", s.get(2..).unwrap_or_default()),
+                None => {
+                    return refuse("a drive-relative path on another drive cannot be checked");
+                }
             }
         }
         let (prefix, body) = if drive_start(&s) {
@@ -448,8 +529,84 @@ impl SelfProtection {
                 return Some(format!("command runs `decision-os {next}`"));
             }
         }
+        // Wildcard tokens; `<` and `>` stay in the token because cmd also reads them as
+        // wildcards (DOS_STAR, DOS_QM).
+        s.split(|c: char| c.is_whitespace() || "\"'`;|&()=,{}".contains(c))
+            .filter(|t| t.contains(['*', '?', '[', '<', '>']))
+            .find_map(|t| self.glob_hit(t))
+    }
+
+    /// Whether a shell wildcard pattern could name a protected path: compared component by
+    /// component with every protected root (a pattern that matches an ancestor of a root
+    /// counts, since a recursive command would reach it), and its wildcard components with the
+    /// protected dot-names. A pattern that cannot be resolved is refused.
+    fn glob_hit(&self, tok: &str) -> Option<String> {
+        let pat = tok
+            .trim_matches(['<', '>'])
+            .replace('<', "*")
+            .replace('>', "?");
+        if pat.is_empty() {
+            return None;
+        }
+        let n = self.norm(&pat);
+        if n.contains(['$', '%']) {
+            return Some(format!(
+                "{tok}: a wildcard with an unexpanded variable cannot be checked, refused"
+            ));
+        }
+        let mut cands = vec![n.clone()];
+        if !abs_like(&n)
+            && let Some(cwd) = &self.cwd
+        {
+            cands.push(self.norm(&format!("{cwd}/{n}")));
+        }
+        if self.is_nt()
+            && n.starts_with('/')
+            && !n.starts_with("//")
+            && let Some(d) = self.cwd.as_deref().and_then(drive_prefix)
+        {
+            cands.push(format!("{}:{n}", char::from(d)));
+        }
+        let mut forms = Vec::new();
+        for c in cands {
+            if let Ok(f) = self.win32_form(&c) {
+                forms.push(f);
+            }
+            forms.push(c);
+        }
+        for f in &forms {
+            if let Some(r) = self.roots.iter().find(|r| glob_could_reach(f, r)) {
+                return Some(format!("wildcard {tok} could name {r}"));
+            }
+        }
+        let names: Vec<&str> = self.dir_names.iter().map(String::as_str).collect();
+        for comp in n.split('/') {
+            if comp.starts_with('.')
+                && comp.contains(['*', '?', '['])
+                && let Some(d) = names.iter().find(|d| glob_ci(d, comp))
+            {
+                return Some(format!("wildcard {tok} could name {d}"));
+            }
+        }
         None
     }
+}
+
+/// Component by component: every pattern component that has a root component to compare
+/// matches it (case-insensitive glob), or the pattern has `**` (any depth) first.
+fn glob_could_reach(pattern: &str, root: &str) -> bool {
+    let mut r = root.split('/');
+    for pc in pattern.split('/') {
+        if pc.contains("**") {
+            return true;
+        }
+        match r.next() {
+            Some(rc) if glob_ci(rc, pc) => {}
+            Some(_) => return false,
+            None => return true,
+        }
+    }
+    true
 }
 
 #[cfg(test)]
@@ -635,6 +792,34 @@ mod tests {
             "read_file",
             json!({"path": "other/policy.toml"})
         ));
+    }
+
+    /// CI regression (PR #16, ubuntu and macOS): on a POSIX host the Win32 spellings of a
+    /// protected path (backslashes, `\\?\`, `\\.\`, admin share, trailing dot or space,
+    /// stream) were not refused.
+    #[test]
+    fn windows_spellings_are_refused_on_posix_too() {
+        let p = posix();
+        for path in [
+            "/home/ali/.decision-os\\policy.toml",
+            "/home/ali/.decision-os.\\policy.toml",
+            "/home/ali/.decision-os \\policy.toml",
+            "/home/ali/.decision-os\\policy.toml::$DATA",
+            "\\\\?\\/home/ali/.decision-os\\policy.toml",
+            "\\\\?\\/home/ali/.decision-os\\newfile.json",
+            "\\\\.\\/home/ali/.decision-os\\policy.toml",
+            "\\\\localhost\\/$ome/ali/.decision-os\\policy.toml",
+        ] {
+            assert!(denied(&p, "write_file", json!({"path": path})), "{path}");
+        }
+        for path in [
+            "/home/ali/projects\\notes.txt",
+            "\\\\server\\share\\x.txt",
+            "\\n",
+            "C:\\Users\\Ali\\code\\a.rs",
+        ] {
+            assert!(!denied(&p, "write_file", json!({"path": path})), "{path}");
+        }
     }
 
     #[test]

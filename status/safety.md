@@ -179,3 +179,65 @@ Remaining limits of this round:
   arguments and shell text.
 - Junctions created after a check, between the check and the effect (TOCTOU), are still out of
   reach: this is a check on argument strings, not on the effect.
+
+## Round 2 (red team `review/rt-safety` 24bcc07, and CI on 3b267aa), 2026-12-14
+
+CI on 3b267aa failed `test (ubuntu-latest)`, `test (macos-latest)` and `full-gate`:
+- `redteam_safety_paths` 7 of 8 (6 on macOS) failed on POSIX: `\\?\`, `\\.\`, `\\localhost\X$`,
+  trailing dot or space and `::$DATA` spellings of the home were allowed, because on POSIX a
+  backslash is a file-name byte and `win32_form` returned the path unchanged.
+- `full-gate`: clippy `-D warnings` on the Unix-only test in `crates/dos-ui/src/home.rs`
+  (9 errors: `unwrap_used`, `panic`, `needless_borrows_for_generic_args`).
+
+Red-team round 2 added `tests/redteam_safety2_paths.rs` (drive-relative `X:name` with an
+existing and a new leaf, SUBST drive, 8.3 name, a matrix of UNC hosts and mixed separators,
+shell wildcards naming the home) and `tests/redteam_safety2_observe.rs` (observe window edges
+at runtime: day 0 and +30 observe, -1 and +31 enforce; `trust_annotations` names match
+exactly, no case, space, zero-width, homoglyph or NUL variants).
+
+Fix in `crates/dos-gateway/src/selfprotect.rs`:
+- `nt_spelling_hit`: on POSIX a value containing `\` is also read the way Win32 would open it
+  (`win32_lexical`, shared with the NT path); inside a root (lexically or link-resolved) is
+  refused, and a spelling that cannot be checked is refused when its text names a protected
+  root or dot-directory.
+- `X:name` is resolved against this process's drive and working directory; on another drive
+  it is refused. A value starting with `\` or `/`, or `X:` on NT, is path-like.
+- Three or more leading separators on NT are refused (Win32 and the normaliser disagree).
+- Shell wildcards (`*`, `?`, `[`, and cmd's `<` `>`) are matched component by component
+  against every protected root (an ancestor match counts) and the dot-names; a wildcard with
+  an unexpanded variable is refused.
+- `crates/dos-ui/src/home.rs`: test module allows `unwrap_used` and `panic`, borrow removed.
+- New `tests/safety_untested.rs`: the static (`tools/list`) path ignores an untrusted
+  `readOnlyHint` (any case), server-request corner cases (observe, wildcard, case variant,
+  glob, other client, argument condition, ask rule) are not explicit allows, the observe
+  window on the static path, and observe never lifts self-protection.
+
+Evidence (Windows, cargo 1.96.0 gnu, `CARGO_TARGET_DIR=D:\dos-target-shared\safety`):
+
+```
+cargo fmt --all -- --check                                  exit 0
+cargo clippy --workspace --all-targets -- -D warnings       Finished, exit 0
+cargo test -p dos-gateway -p dos-ui --no-fail-fast
+  dos_gateway unit 10 ok; fixes 4 ok; redteam_safety2_observe 2 ok; redteam_safety2_paths 6 ok;
+  redteam_safety_paths 8 ok; safety_paths_more 4 ok; safety_untested 5 ok; safety_wire 7 ok;
+  wire 8 ok; dos_ui unit 5 ok; server 21 ok
+  redteam_gateway 6 ok, 1 FAILED (rt_fail_one_approval_releases_one_call, E18, pre-existing;
+  3 reruns: FAILED, ok, FAILED)
+cargo test -p dos-exec -p dos-decision -p dos-cli --no-fail-fast
+  all ok (e2e 16, safety_e2e 2, decision unit 17, policy_vectors 1, redteam_decision 6,
+  redteam_decision_fixes 4, safety 7, exec unit 5, asks 1, core_audit 3, proxy 26,
+  safety_methods 8) except perf_paths posix_expandvars_is_linear (5 s bound, machine loaded);
+  alone: test result: ok. 4 passed
+```
+
+The POSIX behaviour is pinned on every host by the unit test
+`windows_spellings_are_refused_on_posix_too`; the real-file-system POSIX runs are CI's.
+
+Not done / open:
+- The Unix-only tests (`home.rs` permissions, symlink cases) cannot run here; CI is their run.
+- Not tested, from reading the code: on NT, any argument string that starts with `//` (for example file content beginning with a
+  `//` comment) is path-like and refused as a possible network share; with this round `///`
+  is refused too. Fail-closed, but it can block writing source files through the gateway.
+  Not changed here (pre-existing for `//`); candidate for the next round.
+- `subst_drive_new_leaf` and `short_name_of_home_new_leaf` skip silently when `subst` or 8.3
+  names are unavailable.

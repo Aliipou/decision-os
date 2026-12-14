@@ -150,6 +150,7 @@ pub fn ensure_key(home: &Home) -> Result<[u8; 32], String> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
 
@@ -185,7 +186,7 @@ mod tests {
         assert!(prepare(&home).unwrap_err().contains("writable by group"));
         std::fs::set_permissions(&home.0, std::fs::Permissions::from_mode(0o700)).unwrap();
         std::fs::write(home.policy(), "").unwrap();
-        std::fs::set_permissions(&home.policy(), std::fs::Permissions::from_mode(0o666)).unwrap();
+        std::fs::set_permissions(home.policy(), std::fs::Permissions::from_mode(0o666)).unwrap();
         assert!(prepare(&home).unwrap_err().contains("policy.toml"));
         let _ = std::fs::remove_dir_all(&root);
     }

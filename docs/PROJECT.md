@@ -197,7 +197,9 @@ but the Lean model of composition still does not state it.
   directions with default deny (server `sampling/createMessage` and `elicitation/create` need an
   explicit allow rule), and observe mode only with `observe_until` (at most 30 days) and
   `ENFORCEMENT OFF` on every audit entry. Table numbers in section 3 predate it and were not
-  re-measured. Not yet red-teamed or verified.
+  re-measured. Red-teamed twice (round 1: four path-spelling bypasses; round 2: drive-relative
+  `X:name`, mixed-separator UNC, shell wildcards, and the Win32 spellings on POSIX hosts that
+  CI found); every repro is a permanent test and passes. Not yet verified.
 - **Merged into `rust/integrate` (local, not pushed):** `fix/pep-gateway`, `task/owner-domain`
   (with its Lean theorem), `task/strict`. `review/rt-pep` is inside `fix/pep-gateway`.
 - **Not done:** the `executor` and `mcp` vectors; `dos-py` (Phase 4); the signed release

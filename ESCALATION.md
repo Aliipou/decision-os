@@ -326,6 +326,14 @@ Open: the Unix-only permission test could not run on the Windows development mac
 the first run); unknown-method drops replace silent relay, so a client using a method newer
 than the table (a future MCP revision) is refused until the table is extended.
 
+Update 2026-12-14: two red-team rounds on self-protection are closed (status/safety.md). New
+behaviour the owner should know about: on POSIX hosts a value with `\` is also checked as a
+Windows path (a Windows server or SMB mount behind the gateway would read it that way); on NT
+`X:name` on another drive, three or more leading separators and shell wildcards that could
+match the home are refused. All fail closed, so some legitimate arguments are refused. The
+supply-chain checks on PR #16 still fail on the oracle-lock wasmtime advisories (E9, fixed by
+PRs #4 and #6, not here).
+
 ## E18 (task/safety): a pre-existing red-team test is timing-flaky on Windows, so the gate cannot pass
 
 Raised 2026-12-06. `crates/dos-gateway/tests/redteam_gateway.rs`
