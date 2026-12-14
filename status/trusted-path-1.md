@@ -144,3 +144,66 @@ Clippy (gate flags, `-D warnings`) on dos-kernel, dos-exec, dos-gateway, dos-cli
   `decision_kid`.
 - Observe mode now enforces. A user who relied on observe to run everything will see refusals
   (the reason text says observe does not lift it).
+
+## Red-team round 1 fixes (review/rt-tp1, 37d51c3)
+
+The red-team's tests, run unchanged from `origin/review/rt-tp1` against the pre-fix code
+(src stashed), Windows gnu 1.96.0:
+
+```
+test rt_tp1_01_an_approval_id_nobody_issued_does_not_release_an_ask ... FAILED
+test rt_tp1_02_an_approval_id_is_single_use ... FAILED
+test rt_tp1_03_an_approved_call_with_a_float_argument_is_not_refused ... FAILED
+test result: FAILED. 0 passed; 3 failed
+test rt_tp1_04_a_variant_of_the_completions_path_is_still_gated ... FAILED
+test result: FAILED. 0 passed; 1 failed
+```
+
+Fixes:
+- RT-TP1-01 (forged approval id): the id's form proves nothing. `EnginePolicy` asks the engine
+  without the id first; only a DEFER with an id that has an `approved` record in the gateway's
+  own approval store (`ApprovalLedger`: same server and tool, younger than the ask timeout plus
+  60 s) is asked again with the id. Without an approval store no id lifts an Ask. The model
+  proposes; only a human-resolved record can permit.
+- RT-TP1-02 (reuse): the id is spent once, atomically, in the persistent spent store
+  (`approval:<id>`, kept 25 h) after the mint and before the ticket leaves; a second use is
+  `approval_spent`, a store error is `Indeterminate`. The record is then removed. On the
+  trusted path `FileApprovals` keeps an approved record for the minter.
+- RT-TP1-03 (float argument): the id binds `call_fingerprint`, SHA-256 of the JCS of
+  `{client, server, tool, args}` with args round-tripped through strict I-JSON, the same
+  function for issue and check. Arguments that are not exact I-JSON cannot be bound: Deny.
+  The test was adapted by the implementer: it now records the human approval its comment
+  describes (store + `resolve(.., true)`); the assertion is unchanged.
+- RT-TP1-04 (model route): `normalise_route` (percent-decode, lowercase, drop `;params` and
+  empty segments, refuse dot segments, controls, non-ASCII, backslash). A route that is not a
+  known model API shape is refused (`404`, never forwarded); the upstream gets the normalised
+  path. Every 2xx body is gated, not only `200`.
+- Spent store: expired entries are purged (10 min margin) at open and every 1024 proposals.
+
+New permanent tests: `redteam_tp1_approval.rs` (3), `redteam_tp1_model_route.rs` (1),
+`tp1_fixes.rs` (8). After the fix, `cargo test -p dos-gateway -p dos-kernel -p dos-ui
+--no-fail-fast`: every binary `ok` (redteam_tp1_approval 3, redteam_tp1_model_route 1,
+tp1_fixes 8, trusted 10, trusted_wire 4, wire 8, redteam_gateway 7, kernel 9, minter 4,
+dos-ui server 21). `cargo clippy -p dos-gateway -p dos-kernel -p dos-ui --all-targets -- -D
+warnings` clean.
+
+CI `test (windows-latest)` failed on 2026-12-06 in `dos-audit` `killnine` round 0, not in a
+crate this branch touches: a kill after the first log entry but before the first anchor
+publish leaves a non-empty log with no anchor, which `FileSink` refuses by design. Fixed by
+`task/e10-audit` (write-ahead `<log>.pending`); the same test passes on later runs of the same
+base.
+
+Still open: no verifier round on these fixes yet; approval records are unsigned files, so
+anyone who can write `<home>/approvals` can approve (same trust as the legacy path).
+
+### The approval-timing flake (open risk above), fixed
+
+`rt_fail_one_approval_releases_one_call` failed once more in this round (same assertion,
+`redteam_gateway.rs:109`). Cause: on Windows a record file can be held for a moment by another
+process (a virus scanner, a concurrent reader), so `write_atomic`'s rename failed with a
+sharing error and `write_pending` returned an error (the wait became `Unavailable` and left no
+record), or the waiter read nothing and treated the record as gone. Fixes: `dos-ui` retries a
+rename that fails with a sharing error for up to 2 s and uses one temp name per write; the
+waiter stops on a missing record only when the file is really gone (`NotFound`) and otherwise
+keeps polling until the deadline (only `approved` ever releases a call). After the fix, 12
+sequential runs of the test binary: 12 `ok`. Full suites and clippy as above: all `ok`, clean.

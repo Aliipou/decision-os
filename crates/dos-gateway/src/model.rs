@@ -169,8 +169,13 @@ impl ModelProxy {
             Ok(r) => r,
             Err((code, why)) => {
                 let msg = serde_json::json!({"error": {"type": "decision_os", "code": code, "message": why}});
+                let status = match code {
+                    "bad_request" => "400 Bad Request",
+                    "unsupported_route" => "404 Not Found",
+                    _ => "502 Bad Gateway",
+                };
                 (
-                    "502 Bad Gateway".into(),
+                    status.into(),
                     vec![("content-type".into(), "application/json".into())],
                     msg.to_string().into_bytes(),
                 )
@@ -211,13 +216,27 @@ impl ModelProxy {
         if headers.iter().any(|(k, _)| k == "transfer-encoding") {
             return Err(bad("transfer-encoding is not supported"));
         }
+        // Fail closed on the route: a recognised model API shape is gated, anything else is
+        // refused here and never reaches the upstream. The upstream gets the normalised path,
+        // so it sees exactly the route that was gated.
+        let (path, query) = normalise_route(target).map_err(bad)?;
+        let Some(shape) = Shape::detect(&path) else {
+            return Err((
+                "unsupported_route",
+                format!("{path} is not a model API route Decision OS can gate"),
+            ));
+        };
+        let forwarded = match query {
+            Some(q) => format!("{path}?{q}"),
+            None => path.clone(),
+        };
         // Upstream: HTTP/1.0 so the reply is never chunked; identity encoding only.
         let up_err = |e: std::io::Error| ("upstream_unreachable", e.to_string());
         let mut up = TcpStream::connect(&self.upstream.authority).map_err(up_err)?;
         up.set_read_timeout(Some(Duration::from_secs(600)))
             .map_err(up_err)?;
         let mut req = format!(
-            "{method} {}{target} HTTP/1.0\r\nhost: {}\r\n",
+            "{method} {}{forwarded} HTTP/1.0\r\nhost: {}\r\n",
             self.upstream.base, self.upstream.authority
         );
         for (k, v) in headers.iter().filter(|(k, _)| !HOP.contains(&k.as_str())) {
@@ -248,20 +267,25 @@ impl ModelProxy {
                 .find(|(k, _)| k == n)
                 .map(|(_, v)| v.as_str())
         };
-        let path = target.split('?').next().unwrap_or(target);
         let out_headers: Vec<(String, String)> = rheaders
             .iter()
             .filter(|(k, _)| !HOP.contains(&k.as_str()) && k != "content-encoding")
             .cloned()
             .collect();
-        let Some(shape) = Shape::detect(path).filter(|_| status.starts_with("200")) else {
+        let code = status
+            .get(..3)
+            .filter(|d| d.bytes().all(|b| b.is_ascii_digit()))
+            .ok_or(("unparseable_body", "bad status line".to_owned()))?;
+        // Every success body is gated. An error status (no completion in it for a client to
+        // run) is relayed unchanged.
+        if !code.starts_with('2') {
             let passthrough: Vec<(String, String)> = rheaders
                 .iter()
                 .filter(|(k, _)| !HOP.contains(&k.as_str()))
                 .cloned()
                 .collect();
             return Ok((status, passthrough, rbody));
-        };
+        }
         let refuse = |r: dos_llm::Refusal| (r.code(), r.to_string());
         dos_llm::check_encoding(get("content-encoding")).map_err(refuse)?;
         let mut gate = TrustedGate::new(&self.path, self.audit.as_ref());
@@ -276,6 +300,53 @@ impl ModelProxy {
     }
 }
 
+/// The route of a request target, normalised before it is matched or forwarded: query and
+/// fragment split off, percent-decoding, ASCII lowercase, `;params` dropped from every
+/// segment, empty segments (duplicate or trailing slashes) dropped. Refused: bad
+/// percent-encoding, non-ASCII or control characters, `.` or `..` segments.
+pub fn normalise_route(target: &str) -> Result<(String, Option<String>), &'static str> {
+    let target = target.split('#').next().unwrap_or_default();
+    let (raw, query) = match target.split_once('?') {
+        Some((p, q)) => (p, Some(q.to_owned())),
+        None => (target, None),
+    };
+    let bytes = raw.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while let Some(&b) = bytes.get(i) {
+        if b == b'%' {
+            let hex = bytes
+                .get(i + 1..i + 3)
+                .and_then(|h| std::str::from_utf8(h).ok())
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+                .ok_or("bad percent-encoding in the path")?;
+            decoded.push(hex);
+            i += 3;
+        } else {
+            decoded.push(b);
+            i += 1;
+        }
+    }
+    if decoded
+        .iter()
+        .any(|b| !b.is_ascii() || b.is_ascii_control() || *b == b'\\')
+    {
+        return Err("the path has non-ASCII or control characters");
+    }
+    let lower = String::from_utf8(decoded)
+        .map_err(|_| "the path is not UTF-8")?
+        .to_ascii_lowercase();
+    let mut segments = Vec::new();
+    for seg in lower.split('/') {
+        let seg = seg.split(';').next().unwrap_or_default();
+        match seg {
+            "" => {}
+            "." | ".." => return Err("dot segments in the path"),
+            s => segments.push(s),
+        }
+    }
+    Ok((format!("/{}", segments.join("/")), query))
+}
 fn parse_headers<'a>(
     lines: impl Iterator<Item = &'a str>,
 ) -> Result<Vec<(String, String)>, String> {

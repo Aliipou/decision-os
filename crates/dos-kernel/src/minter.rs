@@ -76,6 +76,11 @@ impl<P: PolicySource> Minter<P> {
         &self.policy
     }
 
+    /// For the owner to configure its policy source (never reachable by a proposer).
+    pub fn policy_mut(&mut self) -> &mut P {
+        &mut self.policy
+    }
+
     /// Builds the action for `proposal`, asks the policy about it, and signs a decision
     /// only when `compose_with(policy, [policy, extra...])` is ALLOW. `extra` can only
     /// restrict (the meet never rises above the policy's answer).

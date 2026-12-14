@@ -102,23 +102,34 @@ pub fn to_py(v: &Value) -> PyValue {
     }
 }
 
-/// Hex of the first 8 bytes of a digest of "this exact call".
-fn call_tag(req: &CallRequest) -> String {
-    let mut h = Sha256::new();
-    for part in [req.server.as_str(), req.tool.as_str()] {
-        h.update(part.as_bytes());
-        h.update([0u8]);
-    }
-    h.update(Value::Object(req.arguments.clone()).to_string().as_bytes());
-    let d = h.finalize();
-    d.iter().take(8).map(|b| format!("{b:02x}")).collect()
+/// The fingerprint an approval is bound to: SHA-256 over the JCS form of
+/// `{"client", "server", "tool", "args"}` with `args` round-tripped through strict I-JSON
+/// (so `1.0` and `1` are the same call, as they are in the signed payload), first 16 bytes
+/// as hex. The one function used both to issue an approval id and to check it.
+/// `None` when the arguments are not exact I-JSON: such a call cannot be approved.
+pub fn call_fingerprint(client: &str, req: &CallRequest) -> Option<String> {
+    use dos_core::canon::{Value as Canon, parse_strict, to_jcs};
+    let raw = serde_json::to_vec(&req.arguments).ok()?;
+    let args = parse_strict(&raw).ok()?;
+    let s = |v: &str| Canon::String(v.to_owned());
+    let call = Canon::Object(vec![
+        ("client".to_owned(), s(client)),
+        ("server".to_owned(), s(&req.server)),
+        ("tool".to_owned(), s(&req.tool)),
+        ("args".to_owned(), args),
+    ]);
+    let bytes = to_jcs(&call).ok()?;
+    let d = Sha256::digest(&bytes);
+    Some(d.iter().take(16).map(|b| format!("{b:02x}")).collect())
 }
 
-/// A fresh id for one pending `Ask`: `ask-<call tag>-<nonce>`. The tag binds it to the exact
-/// call; the nonce (process id, counter, clock, hashed) makes every pending Ask its own
-/// record, so one human approval releases exactly one call (RT-GW-02).
-fn new_approval_id(req: &CallRequest) -> String {
+/// A fresh id for one pending `Ask`: `ask-<call fingerprint>-<nonce>`. The fingerprint binds
+/// it to the exact call and client; the nonce (process id, counter, clock, hashed) makes
+/// every pending Ask its own record, so one human approval releases exactly one call
+/// (RT-GW-02). `None`: the call cannot be bound (see [`call_fingerprint`]).
+fn new_approval_id(client: &str, req: &CallRequest) -> Option<String> {
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let tag = call_fingerprint(client, req)?;
     let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -127,24 +138,28 @@ fn new_approval_id(req: &CallRequest) -> String {
     h.update(std::process::id().to_le_bytes());
     h.update(n.to_le_bytes());
     h.update(nanos.to_le_bytes());
-    h.update(call_tag(req).as_bytes());
+    h.update(tag.as_bytes());
     let nonce: String = h
         .finalize()
         .iter()
         .take(8)
         .map(|b| format!("{b:02x}"))
         .collect();
-    format!("ask-{}-{nonce}", call_tag(req))
+    Some(format!("ask-{tag}-{nonce}"))
 }
 
-/// Whether `id` is an approval id issued for this exact call.
-fn approval_matches(req: &CallRequest, id: &str) -> bool {
-    let Some(rest) = id.strip_prefix(&format!("ask-{}-", call_tag(req))) else {
+/// Whether `id` has the form of an approval id for this exact call. The form alone proves
+/// nothing about a human: the trusted path also requires the approval record
+/// (`trusted::ApprovalLedger`) and spends the id once.
+pub fn approval_matches(client: &str, req: &CallRequest, id: &str) -> bool {
+    let Some(tag) = call_fingerprint(client, req) else {
+        return false;
+    };
+    let Some(rest) = id.strip_prefix(&format!("ask-{tag}-")) else {
         return false;
     };
     rest.len() == 16 && rest.bytes().all(|b| b.is_ascii_hexdigit())
 }
-
 impl DecisionEngine for PolicyEngine {
     fn decide(&self, req: &CallRequest, approval: Option<&str>) -> Result<Verdict, EngineError> {
         if let Some(reason) = &self.broken {
@@ -190,14 +205,22 @@ impl DecisionEngine for PolicyEngine {
             Decision::Deny => Verdict::Deny { reason: m.reason },
             Decision::Ask => {
                 // An approval only counts for the exact call it was issued for.
-                if approval.is_some_and(|a| approval_matches(req, a)) {
+                if approval.is_some_and(|a| approval_matches(&self.client, req, a)) {
                     Verdict::Allow {
                         reason: format!("approved by you ({})", m.reason),
                     }
                 } else {
-                    Verdict::Ask {
-                        reason: m.reason,
-                        approval_id: new_approval_id(req),
+                    match new_approval_id(&self.client, req) {
+                        Some(approval_id) => Verdict::Ask {
+                            reason: m.reason,
+                            approval_id,
+                        },
+                        None => Verdict::Deny {
+                            reason: format!(
+                                "needs approval, but the arguments are not exact JSON and cannot be bound to one ({})",
+                                m.reason
+                            ),
+                        },
                     }
                 }
             }

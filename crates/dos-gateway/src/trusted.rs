@@ -8,7 +8,8 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dos_audit::FileSink;
 use dos_core::canon::{Value as Canon, parse_strict, to_jcs};
@@ -139,10 +140,66 @@ impl SpentStore for BoxedSpent {
     }
 }
 
+/// The sqlite store shared between the PEP (spend) and the purge of expired entries.
+struct SharedSqlite(Arc<SqliteSpentStore>);
+
+impl SpentStore for SharedSqlite {
+    fn try_spend(&self, token_id: &str, expires_at_unix_ms: i64) -> Result<Spend, StoreError> {
+        self.0.try_spend(token_id, expires_at_unix_ms)
+    }
+}
+
+/// Purge only entries expired this long ago, so a process whose clock runs behind never
+/// sees a token it would still accept disappear (clock skew margin).
+pub const PURGE_MARGIN_MS: i64 = 10 * 60 * 1000;
+/// Purge once at open and then every this many proposals (bounded growth).
+const PURGE_EVERY: u64 = 1024;
+/// How long a spent approval id is remembered: longer than any approval stays valid
+/// (the ask timeout is clamped to 86 400 s, plus the ledger slack).
+pub const APPROVAL_SPEND_MS: i64 = (86_400 + 3_600) * 1000;
+/// Slack added to the ask timeout for an approved record (human answer, then the mint).
+pub const APPROVAL_SLACK: Duration = Duration::from_secs(60);
+
+/// The gateway's own approval store (`<home>/approvals`). An approval counts only if its
+/// record is here, a human resolved it as approved, it names the same server and tool, and
+/// it is younger than `ttl`. The id itself binds the canonical call and the client
+/// (`engine::call_fingerprint`), which the engine checks.
+pub struct ApprovalLedger {
+    pub dir: PathBuf,
+    pub ttl: Duration,
+}
+
+impl ApprovalLedger {
+    fn approved(&self, req: &CallRequest, id: &str) -> bool {
+        let Some(rec) = dos_ui::approvals::approved(&self.dir, id) else {
+            return false;
+        };
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let fresh = rec.created_unix <= now.saturating_add(60)
+            && now <= rec.created_unix.saturating_add(self.ttl.as_secs());
+        fresh && rec.server == req.server && rec.tool == req.tool
+    }
+}
+
 /// The gateway policy engine as the minter's policy source. It is asked about the payload
 /// that will be signed (converted back to the arguments that will be forwarded), never
-/// about the caller's copy. Ask becomes DEFER; an engine error is no decision.
-pub struct EnginePolicy(Arc<dyn DecisionEngine>);
+/// about the caller's copy. Ask becomes DEFER; an engine error is no decision. An approval
+/// id lifts an Ask only through the [`ApprovalLedger`]; without one, no approval counts.
+pub struct EnginePolicy {
+    engine: Arc<dyn DecisionEngine>,
+    ledger: Option<ApprovalLedger>,
+}
+
+fn verdict_of(v: Result<Policy, dos_exec::EngineError>) -> Result<Verdict, String> {
+    match v {
+        Ok(Policy::Allow { .. }) => Ok(Verdict::Allow),
+        Ok(Policy::Deny { .. }) => Ok(Verdict::Deny),
+        Ok(Policy::Ask { .. }) => Ok(Verdict::Defer),
+        Err(e) => Err(format!("decision engine error: {e}")),
+    }
+}
 
 impl PolicySource for EnginePolicy {
     fn decide(
@@ -162,15 +219,18 @@ impl PolicySource for EnginePolicy {
             arguments: from_canon(&p.payload)?,
             hints: hints.to_vec(),
         };
-        match self.0.decide(&req, approval) {
-            Ok(Policy::Allow { .. }) => Ok(Verdict::Allow),
-            Ok(Policy::Deny { .. }) => Ok(Verdict::Deny),
-            Ok(Policy::Ask { .. }) => Ok(Verdict::Defer),
-            Err(e) => Err(format!("decision engine error: {e}")),
+        // The policy's answer without any approval first.
+        let plain = verdict_of(self.engine.decide(&req, None))?;
+        let (Verdict::Defer, Some(id), Some(ledger)) = (plain, approval, &self.ledger) else {
+            return Ok(plain);
+        };
+        if !ledger.approved(&req, id) {
+            return Ok(Verdict::Defer);
         }
+        // The engine checks that the id is bound to this canonical call and client.
+        verdict_of(self.engine.decide(&req, Some(id)))
     }
 }
-
 /// A signed decision, the exact action it is bound to, and the verdicts it was minted
 /// under (the PEP is given the same ones), as the PEP receives them.
 #[derive(Clone, Debug)]
@@ -195,6 +255,9 @@ pub struct TrustedPath {
     keys: KernelKeys,
     revocations: NoRevocationStore,
     spent: BoxedSpent,
+    /// The sqlite store again, for purging expired entries (`None` for another store).
+    sqlite: Option<Arc<SqliteSpentStore>>,
+    proposals: AtomicU64,
     audit: PepSink,
     actor: String,
 }
@@ -244,7 +307,36 @@ impl TrustedPath {
         let db = kernel_dir.join("spent.sqlite");
         let spent = SqliteSpentStore::open(&db)
             .map_err(|e| format!("cannot open the spent store {}: {}", db.display(), e.code()))?;
-        Ok(Self::assemble(seed, Box::new(spent), audit, actor, policy))
+        let spent = Arc::new(spent);
+        let mut tp = Self::assemble(
+            seed,
+            Box::new(SharedSqlite(Arc::clone(&spent))),
+            audit,
+            actor,
+            policy,
+        );
+        tp.sqlite = Some(spent);
+        tp.purge_expired();
+        Ok(tp)
+    }
+
+    /// Accept human approvals from `dir` (the gateway's approval store), valid for `ttl`
+    /// after the record was written. Without this, no approval id lifts an Ask.
+    pub fn with_approvals(mut self, dir: impl Into<PathBuf>, ttl: Duration) -> Self {
+        self.minter.policy_mut().ledger = Some(ApprovalLedger {
+            dir: dir.into(),
+            ttl,
+        });
+        self
+    }
+
+    /// Deletes spent entries that expired more than [`PURGE_MARGIN_MS`] ago; never an
+    /// unexpired one. Housekeeping only: an error is logged, nothing is refused.
+    pub fn purge_expired(&self) {
+        let Some(db) = &self.sqlite else { return };
+        if let Err(e) = db.purge_expired(now_ms().saturating_sub(PURGE_MARGIN_MS)) {
+            eprintln!("decision-os: spent store purge failed: {}", e.code());
+        }
     }
 
     /// As [`TrustedPath::open`] with another spent store (any error it returns refuses).
@@ -268,7 +360,10 @@ impl TrustedPath {
     ) -> TrustedPath {
         let minter = Minter::new(
             Kernel::new(SigningKey::from_bytes(&seed)),
-            EnginePolicy(policy),
+            EnginePolicy {
+                engine: policy,
+                ledger: None,
+            },
         );
         let keys = KernelKeys {
             kid: minter.kid_hex(),
@@ -279,6 +374,8 @@ impl TrustedPath {
             keys,
             revocations: NoRevocationStore,
             spent: BoxedSpent(spent),
+            sqlite: None,
+            proposals: AtomicU64::new(0),
             audit: PepSink(audit),
             actor: format!("agent:{actor}"),
         }
@@ -326,6 +423,9 @@ impl TrustedPath {
             self.audit_refused(code, "denied", &label, None);
             denied(code, why)
         };
+        if self.proposals.fetch_add(1, Ordering::Relaxed) % PURGE_EVERY == PURGE_EVERY - 1 {
+            self.purge_expired();
+        }
         let payload = to_canon(args).map_err(|e| fail("malformed_action", e))?;
         let nonce = random16().map_err(|e| fail("no_randomness", e))?;
         let token = random16().map_err(|e| fail("no_randomness", e))?;
@@ -358,14 +458,51 @@ impl TrustedPath {
                     denied(code, msg)
                 })
             }
-            Decided::Minted(d) => Ok(Ticket {
-                action: m.action.jcs().to_vec(),
-                decision: d.decision,
-                signature: d.signature,
-                token_id: d.token_id,
-                authority: m.authority,
-                evaluators: m.evaluators,
-            }),
+            Decided::Minted(d) => {
+                if let Some(id) = approval {
+                    self.spend_approval(id, m.action.capability())?;
+                }
+                Ok(Ticket {
+                    action: m.action.jcs().to_vec(),
+                    decision: d.decision,
+                    signature: d.signature,
+                    token_id: d.token_id,
+                    authority: m.authority,
+                    evaluators: m.evaluators,
+                })
+            }
+        }
+    }
+
+    /// Spends a human approval id once, atomically, in the persistent spent store, before
+    /// the decision it released leaves the minter. A second use, or any store error, refuses.
+    fn spend_approval(&self, id: &str, capability: &str) -> Result<(), MediationRefusal> {
+        let key = format!("approval:{id}");
+        match self
+            .spent
+            .try_spend(&key, now_ms().saturating_add(APPROVAL_SPEND_MS))
+        {
+            Ok(Spend::First) => {
+                if let Some(l) = &self.minter.policy().ledger {
+                    dos_ui::approvals::remove(&l.dir, id);
+                }
+                Ok(())
+            }
+            Ok(Spend::AlreadySpent) => {
+                self.audit_refused("approval_spent", "denied", capability, None);
+                Err(denied("approval_spent", "this approval was already used"))
+            }
+            Err(StoreError::InvalidInput) => {
+                self.audit_refused("bad_approval_id", "denied", capability, None);
+                Err(denied("bad_approval_id", "the approval id is not valid"))
+            }
+            Err(StoreError::Unavailable) => {
+                self.audit_refused("spent_store_unavailable", "indeterminate", capability, None);
+                Err(MediationRefusal::Indeterminate {
+                    code: "spent_store_unavailable".into(),
+                    message: "the approval could not be recorded as used".into(),
+                })
+            }
         }
     }
 

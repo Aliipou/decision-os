@@ -17,7 +17,7 @@ use dos_decision::{GatewayPolicy, parse_policy};
 use dos_exec::{CoreAudit, Proxy};
 
 pub use approvals::FileApprovals;
-pub use engine::{PolicyEngine, to_py};
+pub use engine::{PolicyEngine, approval_matches, call_fingerprint, to_py};
 
 /// Everything a gateway proxy needs.
 pub struct GatewaySettings {
@@ -151,11 +151,26 @@ pub fn build_proxy_with(s: GatewaySettings, path: GatePath) -> Result<Proxy, Str
     let (engine, ask_timeout) = engine_of(&s);
     let mediator = match path {
         GatePath::Legacy => None,
-        GatePath::Trusted => Some(trusted_path_of(&s, Arc::clone(&engine))?),
+        GatePath::Trusted => {
+            let tp = trusted_path_of(&s, Arc::clone(&engine))?;
+            // The minter accepts only approvals from this gateway's own store.
+            Some(match &s.approvals {
+                Some(dir) => tp.with_approvals(dir, ask_timeout + trusted::APPROVAL_SLACK),
+                None => tp,
+            })
+        }
     };
     let mut proxy = Proxy::new(engine, &s.server_name).with_audit(Arc::new(CoreAudit::new(sink)));
     if let Some(dir) = s.approvals {
-        proxy = proxy.with_approvals(Arc::new(FileApprovals::new(dir, ask_timeout)));
+        let fa = FileApprovals::new(dir, ask_timeout);
+        // On the trusted path the minter checks the approved record, spends its id once and
+        // removes it; on the legacy path the proxy removes it as before.
+        let fa = if mediator.is_some() {
+            fa.keeping_approved()
+        } else {
+            fa
+        };
+        proxy = proxy.with_approvals(Arc::new(fa));
     }
     if let Some(m) = mediator {
         proxy = proxy.with_mediator(Arc::new(m));
