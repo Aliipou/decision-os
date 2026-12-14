@@ -283,3 +283,29 @@ This changes U-EXPIRY and U-CHAIN, so it needs the owner's approval before any c
   ignore, expiry 2026-12-29) and `scripts/check-oracle-lock-expiry.sh`. To adopt it, point the
   `supply-chain` job in `oracle-sluicegate-ci.yml` at that file and add `--ignore RUSTSEC-2026-0573`
   to its `cargo audit` step.
+
+## E17 (PR #6 CI, 2026-12-14): Windows race in the oracle's cross-process file lock
+
+`tests/gateway/test_engine.py::test_audit_chain_holds_across_processes` failed once on
+`Gateway on windows-latest` (run 49290387461, attempt 1) and passed on rerun (attempt 2). Other
+branches pass it; PR #6 does not touch Python. It is a flake, not a regression, but the cause is a
+real bug in `oracle/decision-os-min/decision_os_min/gateway/locking.py`, `file_lock`:
+
+```python
+fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+if os.name == "nt":
+    if os.fstat(fd).st_size == 0:
+        os.write(fd, b"\0")   # line 48: PermissionError [Errno 13]
+```
+
+Two processes open a new lock file. B sees size 0; A then writes its byte and locks byte 0; B's
+`os.write` lands on a byte another process has locked, and Windows refuses it with
+ERROR_LOCK_VIOLATION (Python: `PermissionError` errno 13). The child gateway dies in
+`Gateway.__init__` (`spent.lock`) and the test sees a non-zero exit. Both steps were reproduced
+locally (Python 3.13, Windows 10): a forced interleaving gives that exact error, and a lock on
+byte 0 of an empty file still excludes a second process, so the padding write is unnecessary
+("msvcrt needs at least one byte" is wrong: `LockFile` may lock past end of file).
+
+Fix (one line, oracle only): delete the `st_size == 0` / `os.write` padding and keep the `lseek(0)`.
+Agents may not edit `oracle/`, so this needs an `oracle-change/*` PR and your review. Until then
+the race can fail any Windows run that starts several gateways at once on a fresh home.
