@@ -1,0 +1,21 @@
+{
+  "v": 1,
+  "area": "executor",
+  "name": "kid-mismatch",
+  "input": {
+    "op": "execute",
+    "decision": "{\"v\":1,\"kid\":\"b2c14397b60c043fe51bca9a4a975c52\",\"verdict\":\"ALLOW\",\"action_ref\":\"n1\",\"action_binding\":\"35d03363a776a36f3ae8c0ca7d90178f51f48bd876d733a7081c4e3b70b45a15\",\"issued_at_ms\":1000,\"capability\":\"tool:send\",\"token_id\":\"tok-1\",\"token_expires_at_ms\":10000}",
+    "action": "{\"actor\":\"alice\",\"tool\":\"send\",\"action_purpose\":\"support\",\"data_labels\":[\"b\",\"a\"],\"nonce\":\"n1\",\"payload\":{\"to\":\"x\",\"amt\":5}}",
+    "token_id": "tok-1",
+    "now_unix_ms": 5000,
+    "key": "other"
+  },
+  "expected": {
+    "error": "kid_mismatch"
+  },
+  "oracle_expected": {
+    "error": "bad_signature"
+  },
+  "divergence": "Both refuse and neither runs the effect; the oracle reports it as bad_signature: the oracle pins one public key; here it is a different key, so the signature does not verify.",
+  "source": "expected: design/pep.md refusal table (Rust codes); run against oracle decision_os_min/execute.py Executor by conformance/gen/executor_from_oracle.py"
+}

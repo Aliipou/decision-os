@@ -1,0 +1,20 @@
+{
+  "v": 1,
+  "area": "executor",
+  "name": "ambiguous-action",
+  "input": {
+    "op": "execute",
+    "decision": "{\"v\":1,\"kid\":\"b2c14397b60c043fe51bca9a4a975c52\",\"verdict\":\"ALLOW\",\"action_ref\":\"n1\",\"action_binding\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"issued_at_ms\":1000,\"capability\":\"tool:send\",\"token_id\":\"tok-1\",\"token_expires_at_ms\":10000}",
+    "action": "{\"tool\":\"send\",\"capability\":\"tool:other\"}",
+    "token_id": "tok-1",
+    "now_unix_ms": 5000
+  },
+  "expected": {
+    "error": "ambiguous_action"
+  },
+  "oracle_expected": {
+    "error": "binding_mismatch"
+  },
+  "divergence": "Both refuse and neither runs the effect; the oracle reports it as binding_mismatch: the oracle fingerprint does not reject capability != tool; the Rust fingerprint refuses it first.",
+  "source": "expected: design/pep.md refusal table (Rust codes); run against oracle decision_os_min/execute.py Executor by conformance/gen/executor_from_oracle.py"
+}

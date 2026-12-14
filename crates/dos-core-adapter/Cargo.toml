@@ -13,6 +13,7 @@ workspace = true
 [dependencies]
 dos-conformance = { path = "../dos-conformance" }
 dos-core = { path = "../dos-core" }
+dos-pep = { path = "../dos-pep" }
 dos-audit = { path = "../dos-audit" }
 dos-decision = { path = "../dos-decision" }
 dos-llm = { path = "../dos-llm" }

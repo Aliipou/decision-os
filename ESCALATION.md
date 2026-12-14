@@ -283,3 +283,26 @@ This changes U-EXPIRY and U-CHAIN, so it needs the owner's approval before any c
   ignore, expiry 2026-12-29) and `scripts/check-oracle-lock-expiry.sh`. To adopt it, point the
   `supply-chain` job in `oracle-sluicegate-ci.yml` at that file and add `--ignore RUSTSEC-2026-0573`
   to its `cargo audit` step.
+
+## E-EXEC (executor vectors, branch infra/effect-mediation-ready): the oracle PEP runs 8 effects that the Rust PEP refuses
+
+The new `executor` area (37 vectors, `conformance/vectors/executor/`) is run against the
+oracle's own PEP (`decision_os_min/execute.py` `Executor.execute`) through
+`conformance/adapters/oracle-decision-os-min/executor_area.py`. The oracle agrees with
+`expected` on 16. It differs on 21, each recorded as `oracle_expected` with a `divergence`
+reason by `conformance/gen/executor_from_oracle.py`:
+
+- **The oracle runs the effect, the Rust PEP refuses (8):** `bad-kid`, `bad-version`,
+  `not-yet-valid`, `token-mismatch`, `revoked`, `revocation-unavailable`, `stale-epoch`,
+  `live-limit-obligation`. Each is a check the oracle PEP does not have (kid, version,
+  not-before, presented token, revocation, key epoch, a live verdict's obligation, E14).
+- **Both refuse, different reason (12):** for example `malformed-action` and
+  `malformed-decision`, where the oracle raises and writes no audit entry (the second is
+  KNOWN_GAPS DM-1), and the key-store cases, where the oracle has one pinned key.
+- **Both run the effect (1):** `effect-panicked` (Python has no panic separate from an
+  exception).
+
+In no case does the oracle refuse while the Rust PEP runs the effect. These are security
+cases where the two disagree, so CLAUDE.md sends them here. Recommendation: accept all 21
+as designed divergences (the Rust checks come from design/pep.md and earlier owner
+decisions). Nothing is merged; the vectors record both answers.

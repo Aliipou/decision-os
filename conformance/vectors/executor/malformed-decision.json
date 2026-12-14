@@ -1,0 +1,21 @@
+{
+  "v": 1,
+  "area": "executor",
+  "name": "malformed-decision",
+  "input": {
+    "op": "execute",
+    "decision": "[]",
+    "action": "{\"actor\":\"alice\",\"tool\":\"send\",\"action_purpose\":\"support\",\"data_labels\":[\"b\",\"a\"],\"nonce\":\"n1\",\"payload\":{\"to\":\"x\",\"amt\":5}}",
+    "token_id": "tok-1",
+    "now_unix_ms": 5000
+  },
+  "expected": {
+    "error": "malformed_decision"
+  },
+  "oracle_expected": {
+    "error": "uncaught:AttributeError"
+  },
+  "divergence": "Both refuse and neither runs the effect; the oracle reports it as uncaught:AttributeError: the oracle raises on a non-object decision and writes no audit entry (KNOWN_GAPS DM-1, non-dict decision).",
+  "gap": "CS-1",
+  "source": "expected: design/pep.md refusal table (Rust codes); run against oracle decision_os_min/execute.py Executor by conformance/gen/executor_from_oracle.py"
+}
