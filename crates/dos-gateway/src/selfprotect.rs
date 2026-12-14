@@ -215,13 +215,26 @@ impl SelfProtection {
         if s.is_empty() || s.len() > MAX_LEAF || s.contains('\0') {
             return None;
         }
+        // A server that trims its argument opens the trimmed path: check that spelling too.
+        let t = s.trim();
+        if t.len() != s.len()
+            && let Some(r) = self.path_hit(t)
+        {
+            return Some(r);
+        }
         let mut cands = Vec::new();
         let pathlike = is_pathlike(s)
             || s.starts_with(['$', '%', '\\', '/'])
             || (self.is_nt() && drive_prefix(s).is_some());
+        // Win32 names cannot hold a line break, so on NT a value with one inside is text (file
+        // content such as a `// comment`), never a path Windows opens: it is still compared
+        // with the protected roots, but not refused for being an uncheckable path.
+        let text = self.is_nt() && t.contains(['\n', '\r']);
+        let strict = pathlike && !text;
         // Three or more leading separators (any mix of `/` and `\`): Win32 and the
         // normaliser may disagree on what that names.
-        if self.is_nt() && s.chars().take_while(|c| *c == '/' || *c == '\\').count() >= 3 {
+        if self.is_nt() && strict && s.chars().take_while(|c| *c == '/' || *c == '\\').count() >= 3
+        {
             return Some(format!(
                 "{s}: a path starting with three or more separators cannot be checked, refused"
             ));
@@ -249,14 +262,14 @@ impl SelfProtection {
             }
             let form = match self.win32_form(c) {
                 Ok(f) => f,
-                Err(e) if pathlike => return Some(e),
+                Err(e) if strict => return Some(e),
                 Err(_) => continue,
             };
             if let Some(r) = self.inside(&form) {
                 return Some(format!("{s} is inside {r}"));
             }
             if form.matches('/').count() > MAX_COMPONENTS {
-                if pathlike {
+                if strict {
                     return Some(format!("{s}: too many path components to check, refused"));
                 }
                 continue;
@@ -819,6 +832,39 @@ mod tests {
             "C:\\Users\\Ali\\code\\a.rs",
         ] {
             assert!(!denied(&p, "write_file", json!({"path": path})), "{path}");
+        }
+    }
+
+    /// Round 2 false positive: on NT, file content starting with `//` or `///` (a source-code
+    /// comment) was refused as an uncheckable network share. A line break cannot be in a
+    /// Win32 name, so multi-line text is compared with the roots but not refused as a path;
+    /// a path with only surrounding whitespace (a trimming server opens it) is still refused.
+    #[test]
+    fn multi_line_text_is_not_an_uncheckable_path_on_nt() {
+        let p = nt();
+        for c in [
+            "// hello\nfn main() {}",
+            "/// doc\r\nfn x() {}",
+            "\\\\ comment\nbody",
+            "//\n//\n",
+        ] {
+            assert!(
+                !denied(
+                    &p,
+                    "write_file",
+                    json!({"path": "C:\\Users\\Ali\\code\\a.rs", "content": c})
+                ),
+                "{c:?}"
+            );
+        }
+        for c in [
+            "\\\\localhost\\C$\\Users\\Ali\\.decision-os\\policy.toml\n",
+            "  \\\\?\\C:\\Users\\Ali\\.decision-os\\new.json\r\n",
+            "///x\n",
+            "\\\\fileserver\\share\\a.txt\n",
+            "C:\\Users\\Ali\\.decision-os\\policy.toml\nmore",
+        ] {
+            assert!(denied(&p, "write_file", json!({ "path": c })), "{c:?}");
         }
     }
 

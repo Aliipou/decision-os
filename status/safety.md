@@ -235,9 +235,12 @@ The POSIX behaviour is pinned on every host by the unit test
 
 Not done / open:
 - The Unix-only tests (`home.rs` permissions, symlink cases) cannot run here; CI is their run.
-- Not tested, from reading the code: on NT, any argument string that starts with `//` (for example file content beginning with a
-  `//` comment) is path-like and refused as a possible network share; with this round `///`
-  is refused too. Fail-closed, but it can block writing source files through the gateway.
-  Not changed here (pre-existing for `//`); candidate for the next round.
+- Found after the first push (probe output): on NT, file content starting with a `//` or
+  `///` comment was refused (`"// hello\nfn main() {}" -> a network share may name this
+  computer's disk, refused`). Fixed: a line break cannot be in a Win32 name, so on NT a value
+  with one inside (after trimming) is still compared with the roots but not refused as an
+  uncheckable path; a value with only surrounding whitespace is checked trimmed (a trimming
+  server would open it). Test `multi_line_text_is_not_an_uncheckable_path_on_nt`:
+  `test result: ok. 11 passed` (dos-gateway lib).
 - `subst_drive_new_leaf` and `short_name_of_home_new_leaf` skip silently when `subst` or 8.3
   names are unavailable.
