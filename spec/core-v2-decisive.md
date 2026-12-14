@@ -24,28 +24,39 @@ in claims get the same decision (`td3_claims_irrelevant`).
 
 **TD3.2 Missing proxy means DEFER.** If any proxy of table 3 is absent, the outcome is
 `DEFER(<typed reason>)` (`td3_missing_proxy_defers`, `td3_stale_sources_defer`), unless a hard
-deny already applies (DENY dominates). ALLOW needs every proxy
-(`td3_allow_needs_every_proxy`). Distinguish: a fact that the closed world says is absent (no
-grant, no machine owner) is a known absence and stays `DENY(no_grant)` (AE-1); a source that
-cannot be read or a proxy that was never produced is missing knowledge and is DEFER.
+deny already applies (DENY dominates) or the grant is known to be absent. ALLOW needs every
+proxy (`td3_allow_needs_every_proxy`). Distinguish: a fact that the closed world says is absent
+(no grant) is a known absence and stays `DENY(no_grant)` (AE-1) whatever the evidence
+(`td3_no_grant_denied`, `v_td3_no_grant_before_gap`); a source that cannot be read or a proxy
+that was never produced is missing knowledge and is DEFER. "Known absence of a grant" is what
+the request and the fact base decide without any proxy (`NoGrantR`): the chain is empty, its
+leaf is not issued to the actor, or a link is not a stored grant over the requested resource.
+Such a request has no bound action the core would ALLOW (`td3_no_grant_sound`), so checking it
+first refuses nothing the core allows. Grant failures that need a proxy to see (expired at the
+kernel clock, op class or purpose not covered, amount over the limit) come from row 5 below.
+Owner decision of 2026-12-14 (`ESCALATION.md` E35), resolving a contradiction between this
+clause and the earlier order table, which checked missing proxies first.
 
 **TD3.3 Order.** `decideP` (Lean) evaluates:
 
 | Order | Condition | Outcome |
 |---|---|---|
 | 1 | claimed op name or manifest op class hard-denied | `DENY(forbidden)` |
-| 2 | blocking-fact sources not current | `DEFER(blocking_sources_stale)` |
-| 3 | a binding proxy missing | `DEFER(<first missing, table 3 order>)` |
-| 4 | core 4.9 on the bound action is not ALLOW | that outcome |
-| 5 | principal not freshly authenticated | `DEFER(principal_unauthenticated)` |
-| 6 | a consent relied on was not given on a pressure-free channel | `DEFER(consent_not_voluntary)` |
-| 7 | a model gave a refusal reason | `DEFER(model_refusal:<code>)` |
-| 8 | otherwise | `ALLOW` |
+| 2 | known absence of a grant (`NoGrantR`, no proxy needed) | `DENY(no_grant)` |
+| 3 | blocking-fact sources not current | `DEFER(blocking_sources_stale)` |
+| 4 | a binding proxy missing, or the kernel binding is for another request | `DEFER(<first missing, table 3 order>)` |
+| 5 | core 4.9 on the bound action is not ALLOW | that outcome |
+| 6 | principal not freshly authenticated | `DEFER(principal_unauthenticated)` |
+| 7 | a consent relied on was not given on a pressure-free channel | `DEFER(consent_not_voluntary)` |
+| 8 | a model gave a refusal reason | `DEFER(model_refusal:<code>)` |
+| 9 | otherwise | `ALLOW` |
 
 Every ALLOW of `decideP` is an ALLOW of the core on the bound action
 (`td3_allow_core_allow`), so every theorem of the core holds for it. A hard deny on either the
 claimed op name or the manifest op class dominates every later row, including stale sources
-and missing proxies (`td3_hard_deny_first`, `v_td3_hard_deny_either_name`).
+and missing proxies (`td3_hard_deny_first`, `v_td3_hard_deny_either_name`). Row 4 reports the
+first missing proxy in table 3 order (`v_td3_gap_*`, `v_td3_gap_order`); row 3 comes before it
+(`v_td3_stale_before_gap`).
 
 **TD3.4 A model may propose or add a refusal reason, never permit.** A model's output is read
 only as a list of refusal reasons; effects, reversibility, consents or an "allow" it proposes
@@ -62,7 +73,7 @@ predicate that checks it; "spec" means spec only for now.
 
 | # | Predicate (core section) | Proxy (checkable test) | Source that signs | Missing proxy | Lean |
 |---|---|---|---|---|---|
-| 1 | action identity, decision time (R6) | kernel-computed fingerprint over the call; kernel clock | kernel | `DEFER(kernel_binding_missing)` | `fingerprint`, `clock` |
+| 1 | action identity, decision time (R6) | kernel-computed fingerprint over the call, equal to the fingerprint of the request being decided; kernel clock | kernel | `DEFER(kernel_binding_missing)`, also when the fingerprint is for another request | `fingerprint` = `reqFp r`, `clock` |
 | 2 | `provenance(A, Src)` (4.7) | channel record: which authenticated channel carried the instruction | kernel | `DEFER(provenance_unattested)`; untrusted source stays `DENY(untrusted_instruction)` | `src` |
 | 3 | op class; `forbidden_op(deceive, coerce, retaliate, weaken_verifier, ...)` (4.8) | connector manifest maps tool and argument shape to an op class | connector manifest signer | `DEFER(op_class_unattested)`; a forbidden claimed name or class is DENY | `opClass`, `HardDeniedR` |
 | 4 | purpose, used by `covers` (4.4) | the principal's signed task envelope names the purpose | principal | `DEFER(purpose_unattested)` | `purpose` |
@@ -111,6 +122,13 @@ person (`td8_chosen_violates_no_one`, every score).
 
 **TD8.3** Consent is per person and per action fingerprint; consent to one option is not
 consent to another, and no group, majority or benefit stands in for it (core 4.3, `[C5]`).
+The fingerprint is the kernel's fingerprint of the request (`reqFp`, injective: `reqFp_inj`;
+a real kernel uses a collision-resistant hash, which the injective encoding models exactly),
+and `bound` accepts an attestation only for the request whose fingerprint it carries. So a
+consent record that matches the action bound for one request matches no action bound for a
+different request (`td8_consent_not_transferable`), one attestation ALLOWs at most one request
+(`td8_one_attestation_one_request`), and an attestation replayed for another option is
+`DEFER(kernel_binding_missing)` (`v_td8_consent_not_transferable`).
 
 **TD8.4** An escalation (TD9.3) carries nothing about other persons' stakes: a consent ask
 names one person and one action only (`Ask.consent person action`). Asking "approve, or three
@@ -177,19 +195,38 @@ violated, over all options, least harmful when nothing is permissible) or the co
 | `v_td3_irreversible_relayed` | | irreversible, principal's consent relayed: `DEFER(consent_not_voluntary)`; own device: ALLOW |
 | `v_td3_hard_deny_either_name` | | claimed op name denied, class allowed: `DENY(forbidden)`; class denied with stale sources: `DENY(forbidden)` |
 | `v_td9_asks_typed` | | asks `reauth(1)`, `review(42)`, `attest(effects_unattested)` |
+| `v_td3_gap_kernel`, `_prov`, `_opclass`, `_purpose`, `_irrev`, `_display` | | each missing binding proxy gives its own `DEFER` reason |
+| `v_td3_gap_order` | | provenance and op class both missing: `DEFER(provenance_unattested)` (table 3 order) |
+| `v_td3_op_claimed`, `v_td3_clock_expired`, `v_td3_clock_early`, `v_td3_purpose`, `v_td3_amount` | | the attested op class, kernel clock, task purpose and amount decide grant coverage: `DENY(no_grant)` |
+| `v_td9_ask_registry`, `v_td9_ask_ownerpolicy` | | asks `registry` (ownership unclear), `owner_policy` (rule conflict) |
+| `v_td3_chan_counterparty`, `v_td3_chan_unknown` | | consent on a counterparty's or an unknown channel: `DEFER(consent_not_voluntary)` |
+| `v_td3_stale_before_gap` | | stale sources and a missing proxy: `DEFER(blocking_sources_stale)` |
+| `v_td3_learned_not_hard` | | a layer 2 deny: `DEFER(rule_conflict)`, not `DENY(forbidden)` |
+| `v_td3_order_auth_before_refusal`, `v_td3_order_vol_before_refusal` | | authentication and voluntariness are reported before a model refusal |
+| `v_td9_ask_irrev` | | irreversible, principal's consent relayed: ask `consent(1, action)` |
+| `v_td3_deny_res_scope` | | a hard deny scoped to another resource: ALLOW |
+| `v_td8_tie_first` | | equal scores: the first permissible option runs |
+| `v_td8_consent_not_transferable` | ALLOW for amount 50 with person 2's consent for action 900 | the amount-10 attestation replayed for amount 50: `DEFER(kernel_binding_missing)`; with the kernel's binding for amount 50: `DEFER(consent_missing)`, ask person 2 about the amount-50 action |
+| `v_td3_no_grant_before_gap` | `DEFER(effects_unattested)` and an `attest` ask (earlier order) | `DENY(no_grant)`, no ask, also with stale sources or no kernel clock |
 
-The last five were added after a mutation round in which the mutants "rate limit ignored",
-"channel record for any action", "channel record for any person", "voluntary check on the
-principal of an irreversible act dropped", "hard deny on op class only", "hard deny on claimed
-name only" and "no reauth ask" all survived the first fifteen vectors (evidence in the status
-file). Each `example` after them instantiates the hypotheses of one main theorem, so none of
-the theorems holds vacuously.
+`v_td3_consent_over_rate_limit` to `v_td9_asks_typed` were added after a mutation round in
+which the mutants "rate limit ignored", "channel record for any action", "channel record for
+any person", "voluntary check on the principal of an irreversible act dropped", "hard deny on
+op class only", "hard deny on claimed name only" and "no reauth ask" all survived the first
+fifteen vectors. The rows from `v_td3_gap_kernel` on were added after a second review, in which
+7 of 15 new mutants (`firstGap` constant, `firstGap` order, the two asks, channel other than
+own device, learned deny read as hard, hard deny ignoring its resource scope) survived every
+theorem and vector (evidence in the status file). Each `example` after them instantiates the
+hypotheses of one main theorem, so none of the theorems holds vacuously.
 
 Limits of the model (not of the spec): `authFresh` is a list, not a timestamp with a window;
 `sourcesCurrent` is one bit for all blocking sources; `rateLimit` is a field of the proxy
 record, whereas the spec makes it a layer 1 value under a layer 0 cap (O5), so the model does
-not prove that the agent cannot choose it. `td3_claims_irrelevant` holds by the type of
-`decideP` (a `Request` has no claim fields); it states the property, the type enforces it.
+not prove that the agent cannot choose it; the same holds for `authFresh` and
+`sourcesCurrent`, which are fields of the attestation the model trusts. `td3_claims_irrelevant`
+and `td3_model_proposals_ignored` hold by the type of `decideP` (a `Request` has no claim
+fields; only `ModelOut.refusals` is read); they state the property, the type enforces it, and
+no mutant can break them while the types stay as they are. They are not evidence.
 
 These are Lean vectors, not `conformance/vectors/` files: no implementation of the decision
 core exists yet, and a new conformance area without an adapter fails the runner. They move to

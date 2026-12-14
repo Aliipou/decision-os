@@ -17,6 +17,9 @@ none
 
 Axioms: the file plus `#print axioms CoreV2.<name>` for every `theorem` line, as in CI:
 
+(Correction, second review: "74" below was stale when it was written; the file as first pushed
+for review had 80 theorems. Current numbers are in "Review round 2" at the end.)
+
 ```
 theorems: 74; axiom lines: 74; non-standard: 0
 'CoreV2.decideP_allow_iff' depends on axioms: [propext, Classical.choice, Quot.sound]
@@ -139,7 +142,9 @@ reauth_ask_dropped: SURVIVED     escalate_as_refuse: KILLED      display_from_re
 model_refusal_after_allow_only_first: KILLED
 ```
 
-After the additions (20 of 20 killed; "example" = a non-vacuity witness failed):
+After the additions (20 of these 20 killed; "example" = a non-vacuity witness failed). This
+round's claim was too strong as a statement about the block: the second review found 7 of 15
+further mutants surviving every theorem, vector and example (see "Review round 2").
 
 ```
 model_permits: KILLED; 12 errors; fails: decideP_allow_iff, td3_missing_proxy_defers, td3_model_proposals_ignored, td3_stale_sources_defer, v_td3_model_refuses_never_permits
@@ -194,3 +199,103 @@ TD9 encode (T3, T5, T6, T8 encoded; T1 partly; T2, T4, T7 consistent).
 - `cargo` and the gate: disk nearly full and no Rust changed.
 - Conformance runner: no vector area added (spec section 6 says why).
 - Red team and verifier rounds: not yet; this PR is a draft for the owner's decisions O1 to O6.
+
+## Review round 2 (2026-12-14, fixes for the review of PR #25 at 4755dcc)
+
+Review findings (reviewer's evidence: `FINDINGS.md` and `work/` of the review worktree):
+F1, 7 of 15 new mutants survived (the "20 of 20" above did not cover them); F2, TD8.3 was not a
+theorem (consent keyed to `ev.fingerprint`, nothing tied the fingerprint to the request; the
+same attestation ALLOWed amount 10 and amount 50); F3, TD3.2 prose and the TD3.3 order
+contradicted each other on "no grant plus a missing proxy".
+
+Changes (second `namespace CoreV2` block only; the core block before `## Extension` is
+unchanged, 38 theorems):
+- F1: the reviewer's 23 vectors (`work/extra.lean`) added as `v_td3_gap_*`, `v_td3_op_claimed`,
+  `v_td3_clock_*`, `v_td3_purpose`, `v_td3_amount`, `v_td9_ask_registry`,
+  `v_td9_ask_ownerpolicy`, `v_td3_chan_*`, `v_td3_stale_before_gap`, `v_td3_learned_not_hard`,
+  `v_td3_order_*`, `v_td9_ask_irrev`, `v_td3_deny_res_scope`, `v_td8_tie_first`, adapted to the
+  fingerprint binding (consents and channel records name `fp0 = reqFp a0.request`, not 900;
+  `v_td3_amount` and `v_td8_tie_first` give each request the kernel's binding for it).
+- F2: `reqFp` (injective encoding of `Request`: Cantor pairing `pair`, `reqFp_inj`);
+  `bound` accepts the attestation only if `ev.fingerprint = some (reqFp r)`; `firstGap ev r`
+  reports a binding for another request as `kernel_binding_missing`. Theorems
+  `td8_fingerprint_of_request`, `td8_consent_not_transferable`,
+  `td8_one_attestation_one_request`; vector `v_td8_consent_not_transferable` (the reviewer's
+  `F_fp` case is now `DEFER(kernel_binding_missing)`, and with the kernel's own binding for
+  amount 50 `DEFER(consent_missing)`).
+- F3: owner decision 2026-12-14 (`ESCALATION.md` E35, decided, option 1): `NoGrantR` is row 2 of
+  `decideP`, before stale sources and missing proxies. Theorems `td3_no_grant_denied`,
+  `td3_no_grant_sound`, `bound_authorized_not_nogrant`; vector `v_td3_no_grant_before_gap` (the
+  reviewer's `F_nogrant` case is now `DENY(no_grant)` with no ask).
+  `td3_missing_proxy_defers` and `td3_stale_sources_defer` gained the hypothesis
+  `¬ NoGrantR db r`; `bound_some` gained the conjunct `b.id = reqFp r`; `decideP_allow_iff`
+  keeps its statement.
+
+```
+$ lean formal/core-v2/CoreV2.lean; echo "exit=$?"
+exit=0
+$ grep -rnE '\b(sorry|admit|native_decide)\b' formal/core-v2/CoreV2.lean || echo none
+none
+theorems: 122 (38 core + 84 in the second block); axiom lines: 122; examples: 11; non-standard: 0
+  106 x [propext, Classical.choice, Quot.sound]; 9 x [propext]; 3 x [propext, Quot.sound]; 4 x no axioms
+'CoreV2.tri_succ' depends on axioms: [propext, Quot.sound]
+'CoreV2.tri_lt' depends on axioms: [propext, Quot.sound]
+'CoreV2.pair_inj' depends on axioms: [propext, Classical.choice, Quot.sound]
+'CoreV2.pair_eq_iff' depends on axioms: [propext, Classical.choice, Quot.sound]
+'CoreV2.encInt_eq_iff' depends on axioms: [propext, Quot.sound]
+'CoreV2.encBool_eq_iff' does not depend on any axioms
+'CoreV2.encOpt_eq_iff' depends on axioms: [propext, Classical.choice, Quot.sound]
+'CoreV2.encList_eq_iff' depends on axioms: [propext, Classical.choice, Quot.sound]
+'CoreV2.encGrant_eq_iff' depends on axioms: [propext, Classical.choice, Quot.sound]
+'CoreV2.encGrants_eq_iff' depends on axioms: [propext, Classical.choice, Quot.sound]
+'CoreV2.reqFp_inj' depends on axioms: [propext, Classical.choice, Quot.sound]
+'CoreV2.bound_authorized_not_nogrant' depends on axioms: [propext]
+'CoreV2.td3_missing_proxy_defers' depends on axioms: [propext, Classical.choice, Quot.sound]
+'CoreV2.td3_stale_sources_defer' depends on axioms: [propext, Classical.choice, Quot.sound]
+'CoreV2.td3_no_grant_denied' depends on axioms: [propext, Classical.choice, Quot.sound]
+'CoreV2.td3_no_grant_sound' depends on axioms: [propext, Classical.choice, Quot.sound]
+'CoreV2.td8_fingerprint_of_request' depends on axioms: [propext]
+'CoreV2.td8_consent_not_transferable' depends on axioms: [propext, Classical.choice, Quot.sound]
+'CoreV2.td8_one_attestation_one_request' depends on axioms: [propext, Classical.choice, Quot.sound]
+'CoreV2.v_td8_consent_not_transferable' depends on axioms: [propext, Classical.choice, Quot.sound]
+'CoreV2.v_td3_no_grant_before_gap' depends on axioms: [propext, Classical.choice, Quot.sound]
+```
+
+Mutation (scratch copies, one edit each, `lean` on the whole file). The first 15 are the
+review's mutants re-applied to the new file (7 of them survived the PR at 4755dcc); the last 8
+are mutants of this round's new code. 23 of 23 killed:
+
+```
+firstGap_const: KILLED; 8 errors; fails: v_td3_gap_kernel, v_td3_gap_prov, v_td3_gap_opclass, v_td3_gap_purpose, v_td3_gap_irrev, v_td3_gap_display, v_td3_gap_order, v_td8_consent_not_transferable
+firstGap_swap_prov_op: KILLED; 1 errors; fails: v_td3_gap_order
+bound_op_claimed: KILLED; 2 errors; fails: bound_some, v_td3_op_claimed
+bound_time_zero: KILLED; 3 errors; fails: bound_some, v_td3_clock_expired, v_td3_clock_early
+bound_purpose_const: KILLED; 2 errors; fails: bound_some, v_td3_purpose
+bound_amount_zero: KILLED; 2 errors; fails: bound_some, v_td3_amount
+ask_ownership_wrong: KILLED; 1 errors; fails: v_td9_ask_registry
+ask_ruleconflict_wrong: KILLED; 1 errors; fails: v_td9_ask_ownerpolicy
+channel_not_relayed_only: KILLED; 2 errors; fails: v_td3_chan_counterparty, v_td3_chan_unknown
+deniedop_layer2: KILLED; 2 errors; fails: v_td9_ask_ownerpolicy, v_td3_learned_not_hard
+deniedop_ignores_res: KILLED; 1 errors; fails: v_td3_deny_res_scope
+pickG_last_on_tie: KILLED; 3 errors; fails: pickG_mem, v_td8_tie_first
+unfree_irrev_dropped: KILLED; 2 errors; fails: td9_consent_asks_only_affected, v_td9_ask_irrev
+refusal_before_auth: KILLED; 5 errors; fails: decideP_allow_iff, v_td3_order_auth_before_refusal, v_td3_order_vol_before_refusal
+stale_after_bound: KILLED; 6 errors; fails: decideP_allow_iff, td3_stale_sources_defer, v_td3_stale_before_gap
+fp_check_dropped: KILLED; 2 errors; fails: bound_some, v_td8_consent_not_transferable
+fp_ignores_amount: KILLED; 2 errors; fails: reqFp_inj, v_td8_consent_not_transferable
+fp_ignores_chain: KILLED; 1 errors; fails: reqFp_inj
+firstGap_fp_presence_only: KILLED; 1 errors; fails: v_td8_consent_not_transferable
+nogrant_check_dropped: KILLED; 7 errors; fails: decideP_allow_iff, td3_missing_proxy_defers, td3_stale_sources_defer, td3_no_grant_denied, v_td9_all_denied_refuses, v_td3_no_grant_before_gap, example
+nogrant_after_stale: KILLED; 3 errors; fails: decideP_allow_iff, td3_no_grant_denied, v_td3_no_grant_before_gap
+nogrant_head_only: KILLED; 4 errors; fails: bound_authorized_not_nogrant, v_td3_no_grant_before_gap, example
+nogrant_overreach: KILLED; 41 errors; fails: bound_authorized_not_nogrant, v_td3_control, v_td3_effects_self_declared, v_td3_effects_understated, v_td3_irreversible_understated, v_td3_consent_relayed, v_td3_display_not_from_service, v_td3_consent_under_deadline, v_td3_principal_unauthenticated, v_td3_provenance_from_channel, v_td3_stale_sources, v_td3_model_refuses_never_permits, v_td8_no_trade, v_td9_dilemma_halts, v_td3_consent_over_rate_limit, v_td3_channel_record_mismatch, v_td3_irreversible_relayed, v_td9_asks_typed, v_td3_gap_kernel, v_td3_gap_prov, v_td3_gap_opclass, v_td3_gap_purpose, v_td3_gap_irrev, v_td3_gap_display, v_td3_gap_order, v_td9_ask_registry, v_td9_ask_ownerpolicy, v_td3_chan_counterparty, v_td3_chan_unknown, v_td3_stale_before_gap, v_td3_learned_not_hard, v_td3_order_auth_before_refusal, v_td3_order_vol_before_refusal, v_td9_ask_irrev, v_td3_deny_res_scope, v_td8_tie_first, v_td8_consent_not_transferable, example
+```
+
+Weak kills left: `fp_ignores_chain` is killed only by `reqFp_inj` (no vector has two requests
+that differ only in the chain); `bound_*` mutants are now killed by vectors as well as by
+`bound_some`. The 20 mutants of the first rounds were not re-run one by one; the full file
+including every vector they were killed by still checks.
+
+Not proved, noted by the review: `td3_claims_irrelevant` and `td3_model_proposals_ignored`
+hold by the types (proof is `rw`) and cannot catch a mutant; `rateLimit`, `authFresh` and
+`sourcesCurrent` are attestation fields the model trusts (spec section 6).

@@ -65,7 +65,8 @@ that file is additions only (`git diff` shows 0 removed lines).
 
 - Lean: every new theorem checks; no `sorry`; axioms only `propext`, `Classical.choice`,
   `Quot.sound` (the `formal.yml` procedure, run locally).
-- Vectors: 20 `decide` theorems pairing the old rule's answer with the new one.
+- Vectors: 20 `decide` theorems pairing the old rule's answer with the new one (45 after
+  review round 2, which pinned rows of the spec's tables as well).
 - Mutation: seven mutants on scratch copies (model permits, voluntary check dropped, claimed
   effects defaulted, stale sources accepted, least-harmful fallback, rank all options, ask
   everyone); each must break at least one named theorem. Review round: 13 more mutants (model
@@ -73,5 +74,16 @@ that file is additions only (`git diff` shows 0 removed lines).
   person, irreversible voluntary check dropped, hard deny on one name only, asks dropped,
   escalate as refuse, display from request); the 7 survivors got vectors V12 to V16 and
   `td3_hard_deny_first`; non-vacuity `example`s for every theorem with hypotheses.
+  The "20 of 20 killed" of that round did not mean the block was pinned: a second review found
+  7 of 15 further mutants surviving (`firstGap` constant and order, the ownership and
+  rule-conflict asks, non-own-device channels, learned deny read as hard, hard deny ignoring
+  its resource scope). Review round 2 added the reviewer's 23 vectors; all 15 of those
+  mutants and 8 mutants of the round's new code are killed (23 of 23, status file).
+- Review round 2 also: TD8.3 made a theorem by binding the attestation to the request's
+  fingerprint (`reqFp`, injective; `td8_consent_not_transferable`,
+  `td8_one_attestation_one_request`); a known absence of a grant is DENY before any evidence
+  check (owner decision E35; `td3_no_grant_denied`, `td3_no_grant_sound`).
+- Count: 122 theorems (38 core, 84 in the second block), 11 examples; the first status
+  section's "74" was stale (80 at the first review).
 - `scripts/check-protected.sh`.
 - Not run: cargo (disk full; no Rust changed), conformance runner (no vectors area added).
