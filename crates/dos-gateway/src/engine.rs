@@ -1,11 +1,22 @@
 //! `PolicyEngine`: the gateway policy (`dos-decision`) as the executor's `DecisionEngine`.
 
 use dos_decision::{
-    Call, Decision, FixedEnv, Flavor, GatewayPolicy, Mode, Value as PyValue, evaluate,
+    Call, CivilDate, Decision, FixedEnv, Flavor, GatewayPolicy, Mode, Source, Value as PyValue,
+    check_observe_window, evaluate,
 };
 use dos_exec::{CallRequest, DecisionEngine, EngineError, StaticVerdict, Verdict};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+
+use crate::selfprotect::SelfProtection;
+
+/// Today (UTC) from the host clock.
+pub fn today() -> CivilDate {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
+    CivilDate::from_unix_secs(secs)
+}
 
 pub struct PolicyEngine {
     policy: GatewayPolicy,
@@ -14,6 +25,7 @@ pub struct PolicyEngine {
     learned_file: Option<std::path::PathBuf>,
     /// Why the policy could not be loaded; every decision is then `Deny`.
     broken: Option<String>,
+    protection: Option<SelfProtection>,
 }
 
 impl PolicyEngine {
@@ -24,6 +36,10 @@ impl PolicyEngine {
         } else {
             Flavor::Posix
         };
+        // Observe mode suspends enforcement, so it needs a live window (design/safety.md).
+        let broken = check_observe_window(&policy, today())
+            .err()
+            .map(|e| format!("policy error (fail-closed): {e}"));
         PolicyEngine {
             policy,
             client: client.into(),
@@ -32,8 +48,16 @@ impl PolicyEngine {
                 vars: std::env::vars().collect(),
             },
             learned_file: None,
-            broken: None,
+            broken,
+            protection: None,
         }
+    }
+
+    /// Turns on self-protection for these paths (the gateway home, client configs, ...).
+    pub fn with_protection(mut self, paths: &[std::path::PathBuf]) -> Self {
+        let env = self.env.clone();
+        self.protection = Some(SelfProtection::new(paths, env));
+        self
     }
 
     /// An engine for a policy that could not be loaded: denies every call, and the audit
@@ -81,8 +105,10 @@ impl PolicyEngine {
         }
     }
 
+    /// Observe is on only while its window is open; once `observe_until` passes the engine
+    /// enforces again, the safe direction.
     fn observing(&self) -> bool {
-        self.policy.mode == Mode::Observe
+        self.policy.mode == Mode::Observe && check_observe_window(&self.policy, today()).is_ok()
     }
 }
 
@@ -152,18 +178,29 @@ impl DecisionEngine for PolicyEngine {
                 reason: reason.clone(),
             });
         }
+        if let Some(why) = self
+            .protection
+            .as_ref()
+            .and_then(|p| p.check(&req.tool, &req.arguments))
+        {
+            return Ok(Verdict::Deny {
+                reason: format!("self-protection (not overridable): {why}"),
+            });
+        }
         let (learned, degraded) = match self.learned() {
             Ok(l) => (l, None),
             Err(e) => (Vec::new(), Some(e)),
         };
         let args = to_py(&Value::Object(req.arguments.clone()));
+        // A server's readOnlyHint is its own claim: it counts only under trust_annotations.
+        let hints = self.policy.admitted_hints(&req.server, &req.hints);
         let call = Call {
             client: &self.client,
             server: &req.server,
             tool: &req.tool,
             model: None,
             args: Some(&args),
-            hints: &req.hints,
+            hints: &hints,
         };
         let m = evaluate(&self.policy, &call, &learned, &self.env);
         if let Some(e) = &degraded {
@@ -213,13 +250,14 @@ impl DecisionEngine for PolicyEngine {
             Ok(l) => (l, false),
             Err(_) => (Vec::new(), true),
         };
+        let hints = self.policy.admitted_hints(server, hints);
         let call = Call {
             client: &self.client,
             server,
             tool,
             model: None,
             args: None,
-            hints,
+            hints: &hints,
         };
         let m = evaluate(&self.policy, &call, &learned, &self.env);
         if self.observing() && !degraded {
@@ -235,6 +273,40 @@ impl DecisionEngine for PolicyEngine {
 
     fn hide_denied_tools(&self) -> bool {
         self.policy.hide_denied_tools && !self.observing()
+    }
+
+    fn allows_server_request(&self, server: &str, method: &str) -> bool {
+        if self.broken.is_some() {
+            return false;
+        }
+        let call = Call {
+            client: &self.client,
+            server,
+            tool: method,
+            model: None,
+            args: None,
+            hints: &[],
+        };
+        // Only a policy rule that names this method exactly counts: no profile, learned
+        // choice, observe mode or wildcard rule (`tool = "*"`) grants it.
+        let first = self
+            .policy
+            .rules
+            .iter()
+            .find(|r| dos_decision::rule_matches(r, &call, &self.env));
+        let m = evaluate(&self.policy, &call, &[], &self.env);
+        m.source == Source::Policy
+            && m.decision == Decision::Allow
+            && first.is_some_and(|r| r.tool == method)
+    }
+
+    fn enforcement_off(&self) -> Option<String> {
+        if !self.observing() {
+            return None;
+        }
+        self.policy
+            .observe_until
+            .map(|d| format!("observe mode until {d}"))
     }
 }
 

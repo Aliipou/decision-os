@@ -190,6 +190,16 @@ but the Lean model of composition still does not state it.
   that blocks the merge is E9: the supply-chain job in the frozen oracle's CI fails on
   RUSTSEC-2026-0573. A time-boxed ignore under `conformance/oracle-locks/` is prepared but not
   wired in, because it weakens a security gate and the owner decides that.
+- **`task/safety` (E17, PR into `rust/integrate`, 2026-12-05):** four theory-audit fixes that
+  diverge from the oracle on purpose: a server's `readOnlyHint` no longer loosens a decision
+  (new policy key `trust_annotations`), a non-overridable self-protection check on the gateway
+  home and client configs (`docs/SELF-PROTECTION.md`), a closed MCP method table in both
+  directions with default deny (server `sampling/createMessage` and `elicitation/create` need an
+  explicit allow rule), and observe mode only with `observe_until` (at most 30 days) and
+  `ENFORCEMENT OFF` on every audit entry. Table numbers in section 3 predate it and were not
+  re-measured. Red-teamed twice (round 1: four path-spelling bypasses; round 2: drive-relative
+  `X:name`, mixed-separator UNC, shell wildcards, and the Win32 spellings on POSIX hosts that
+  CI found); every repro is a permanent test and passes. Not yet verified.
 - **Merged into `rust/integrate` (local, not pushed):** `fix/pep-gateway`, `task/owner-domain`
   (with its Lean theorem), `task/strict`. `review/rt-pep` is inside `fix/pep-gateway`.
 - **Not done:** the `executor` and `mcp` vectors; `dos-py` (Phase 4); the signed release

@@ -30,7 +30,82 @@ use std::time::{Duration, Instant};
 pub const BLOCK_HINT: &str = "The user can review this in the Decision OS dashboard (`decision-os ui`) \
 or change ~/.decision-os/policy.toml.";
 
-const GATED: [&str; 2] = ["tools/call", "resources/read"];
+/// Which way a JSON-RPC message travels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    ClientToServer,
+    ServerToClient,
+}
+
+/// What the proxy does with a method (design/safety.md, "Method table").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MethodClass {
+    /// Protocol plumbing with no effect: relayed.
+    Relay,
+    /// The decision engine decides (the method name is the tool name); audited.
+    Gate,
+    /// A server asking the client to act: denied unless a policy rule explicitly allows it.
+    ExplicitOnly,
+    /// Not in the table: dropped and audited (an error reply if it had an id).
+    Drop,
+}
+
+const C2S_RELAY: &[&str] = &[
+    "initialize",
+    "ping",
+    "tools/list",
+    "resources/list",
+    "resources/templates/list",
+    "prompts/list",
+    "notifications/initialized",
+    "notifications/cancelled",
+    "notifications/progress",
+    "notifications/roots/list_changed",
+];
+const C2S_GATE: &[&str] = &[
+    "tools/call",
+    "resources/read",
+    "prompts/get",
+    "resources/subscribe",
+    "resources/unsubscribe",
+    "completion/complete",
+    "logging/setLevel",
+    "tasks/get",
+    "tasks/list",
+    "tasks/result",
+    "tasks/cancel",
+];
+const S2C_RELAY: &[&str] = &[
+    "ping",
+    "roots/list",
+    "notifications/message",
+    "notifications/progress",
+    "notifications/cancelled",
+    "notifications/resources/list_changed",
+    "notifications/resources/updated",
+    "notifications/tools/list_changed",
+    "notifications/prompts/list_changed",
+    "notifications/tasks/status",
+    "notifications/elicitation/complete",
+];
+const S2C_EXPLICIT: &[&str] = &["sampling/createMessage", "elicitation/create"];
+
+/// The class of `method` in `dir`. Exact match only: anything else is [`MethodClass::Drop`].
+pub fn classify_method(dir: Direction, method: &str) -> MethodClass {
+    let (relay, gate, explicit): (&[&str], &[&str], &[&str]) = match dir {
+        Direction::ClientToServer => (C2S_RELAY, C2S_GATE, &[]),
+        Direction::ServerToClient => (S2C_RELAY, &[], S2C_EXPLICIT),
+    };
+    if relay.contains(&method) {
+        MethodClass::Relay
+    } else if gate.contains(&method) {
+        MethodClass::Gate
+    } else if explicit.contains(&method) {
+        MethodClass::ExplicitOnly
+    } else {
+        MethodClass::Drop
+    }
+}
 
 /// Longest client line read (16 MiB). A longer line (no newline within the cap) is dropped,
 /// audited, and the client side is closed: the proxy never buffers more than this per line.
@@ -54,7 +129,7 @@ fn method(m: &Value) -> Option<&str> {
 }
 
 fn is_gated(m: &Value) -> bool {
-    method(m).is_some_and(|x| GATED.contains(&x))
+    method(m).is_some_and(|x| classify_method(Direction::ClientToServer, x) == MethodClass::Gate)
 }
 
 /// A JSON-RPC request or notification (string `method`) or response (`result` or `error`, no
@@ -354,6 +429,12 @@ fn pump_upstream<R: Read>(inner: &Inner, r: R) {
     inner.set_done();
 }
 
+/// What became of one server message.
+enum Up {
+    Forward(Value),
+    Consumed,
+}
+
 /// What `govern` decided without blocking.
 enum Step {
     Done(Option<Result<Value, Refusal>>),
@@ -475,7 +556,7 @@ impl Inner {
                         self.drop_audited("a batch element that is not a request, notification or response object");
                     } else if is_gated(&m) && has_id(&m) {
                         calls.push(m);
-                    } else if !self.ungated_effect(&m) {
+                    } else if self.admit_relay(&m) {
                         self.track(&m);
                         rest.push(m);
                     }
@@ -493,16 +574,18 @@ impl Inner {
                 }
             }
             Value::Object(_) => {
-                if is_gated(&msg) && has_id(&msg) {
+                if !is_plain_message(&msg) {
+                    self.drop_audited(
+                        "a client message that is not a request, notification or response object",
+                    );
+                } else if is_gated(&msg) && has_id(&msg) {
                     self.submit(msg);
-                } else if !self.ungated_effect(&msg) {
+                } else if self.admit_relay(&msg) {
                     self.track(&msg);
                     let _ = self.to_upstream(raw);
                 }
             }
-            _ => {
-                let _ = self.to_upstream(raw);
-            }
+            _ => self.drop_audited("a client message that is not a JSON object or array"),
         }
     }
 
@@ -526,19 +609,33 @@ impl Inner {
         ));
     }
 
-    /// A gated method without an id would reach the server unchecked; dropped.
-    fn ungated_effect(&self, m: &Value) -> bool {
-        if m.is_object() && is_gated(m) && !has_id(m) {
-            self.audit_drop("a gated call sent without an id");
-            eprintln!(
-                "decision-os: dropped {} sent without an id",
-                method(m).unwrap_or_default()
-            );
-            return true;
+    /// Whether a plain client message that is not a gated call may be relayed: responses and
+    /// the plumbing methods of the table. A gated method without an id would reach the server
+    /// unchecked, and any other method is unknown; both are dropped and audited.
+    fn admit_relay(&self, m: &Value) -> bool {
+        let Some(name) = method(m) else { return true };
+        match classify_method(Direction::ClientToServer, name) {
+            MethodClass::Relay => true,
+            MethodClass::Gate => {
+                self.audit_drop("a gated call sent without an id");
+                eprintln!("decision-os: dropped {name} sent without an id");
+                false
+            }
+            MethodClass::ExplicitOnly | MethodClass::Drop => {
+                self.drop_audited(&format!(
+                    "a client message with a method not in the table ({name:?})"
+                ));
+                if let Some(id) = m.get("id") {
+                    self.send_error(
+                        id,
+                        -32601,
+                        "Decision OS: this method is not allowed through the gateway",
+                    );
+                }
+                false
+            }
         }
-        false
     }
-
     fn track(&self, m: &Value) {
         let Some(o) = m.as_object() else { return };
         match method(m) {
@@ -646,7 +743,7 @@ impl Inner {
         let k = k.to_owned();
         lock(&self.st).waiting.remove(&k);
         let Some(res) = res else { return };
-        let is_resource = method(msg) == Some("resources/read");
+        let is_resource = method(msg) != Some("tools/call");
         match res {
             Ok(mut out) => {
                 if let Some(o) = out.as_object_mut() {
@@ -662,7 +759,7 @@ impl Inner {
                     return; // the client cancelled; MCP says no response is sent
                 }
                 let name = if is_resource {
-                    "resources/read".to_owned()
+                    method(msg).unwrap_or_default().to_owned()
                 } else {
                     msg.get("params")
                         .and_then(|p| p.get("name"))
@@ -695,14 +792,20 @@ impl Inner {
             .and_then(Value::as_object)
             .cloned()
             .unwrap_or_default();
-        let is_resource = method(msg) == Some("resources/read");
-        let (name, arguments) = if is_resource {
+        let is_resource = method(msg) != Some("tools/call");
+        let (name, arguments) = if method(msg) == Some("resources/read") {
             let mut a = Map::new();
             a.insert(
                 "uri".into(),
                 params.get("uri").cloned().unwrap_or(Value::Null),
             );
             (Some("resources/read".to_owned()), Value::Object(a))
+        } else if is_resource {
+            // Every other gated method: the method is the tool name, its params the arguments.
+            (
+                method(msg).map(str::to_owned),
+                msg.get("params").cloned().unwrap_or(Value::Null),
+            )
         } else {
             (
                 params
@@ -815,10 +918,15 @@ impl Inner {
         reason: &str,
         executed: bool,
     ) -> Result<(), String> {
+        // Enforcement OFF (observe mode) is stated on every entry, not only in the banner.
+        let reason = match self.engine.enforcement_off() {
+            Some(why) => format!("[ENFORCEMENT OFF: {why}] {reason}"),
+            None => reason.to_owned(),
+        };
         self.audit.record(&AuditEvent {
             tool: cap.to_owned(),
             verdict,
-            reason: reason.to_owned(),
+            reason,
             executed,
         })
     }
@@ -856,16 +964,22 @@ impl Inner {
             )));
         }
         let mut p = params.clone();
-        if is_resource {
-            p.insert(
-                "uri".into(),
-                req.arguments.get("uri").cloned().unwrap_or(Value::Null),
-            );
-        } else {
-            p.insert("arguments".into(), Value::Object(req.arguments.clone()));
+        match method(msg) {
+            Some("resources/read") => {
+                p.insert(
+                    "uri".into(),
+                    req.arguments.get("uri").cloned().unwrap_or(Value::Null),
+                );
+            }
+            Some("tools/call") => {
+                p.insert("arguments".into(), Value::Object(req.arguments.clone()));
+            }
+            _ => {}
         }
         let mut fwd = msg.clone();
-        if let Some(o) = fwd.as_object_mut() {
+        if is_resource && method(msg) != Some("resources/read") {
+            // Forwarded exactly as decided: the original message.
+        } else if let Some(o) = fwd.as_object_mut() {
             o.insert("params".into(), Value::Object(p));
         }
         let bytes = serde_json::to_vec(&fwd).map_err(|e| Refusal::Internal(e.to_string()))?;
@@ -890,32 +1004,141 @@ impl Inner {
 
     // ---------------------------------------------------------------- server -> client
     fn on_upstream(&self, raw: &[u8]) {
-        let Ok(msg) = serde_json::from_slice::<Value>(raw) else {
-            self.to_client(raw);
-            return;
+        // Strict like the client side: a line the client's parser might read differently from
+        // ours must not reach the client (parser differential).
+        let msg = match strict::parse(raw) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("decision-os: dropped a server message that is not strict JSON: {e}");
+                self.audit_drop_server("a server line that is not strict JSON");
+                return;
+            }
         };
-        if let Some(o) = msg.as_object()
-            && !o.contains_key("method")
-            && let Some(id) = o.get("id")
-        {
-            let k = key(id);
-            let (tx, is_list) = {
-                let mut st = lock(&self.st);
-                (st.pending.remove(&k), st.list_ids.remove(&k))
-            };
-            if let Some(tx) = tx {
-                let _ = tx.send(Ok(msg));
-                return;
+        match msg {
+            Value::Array(items) => {
+                if items.is_empty() {
+                    self.audit_drop_server("an empty server batch");
+                }
+                let mut out = Vec::new();
+                for m in items {
+                    match self.upstream_one(m) {
+                        Up::Forward(v) => out.push(v),
+                        Up::Consumed => {}
+                    }
+                }
+                if !out.is_empty() {
+                    self.send_json(&Value::Array(out));
+                }
             }
-            if is_list {
-                let filtered = self.filter_tools(msg);
-                self.send_json(&filtered);
-                return;
+            Value::Object(_) => {
+                // An unmodified single message keeps its exact bytes.
+                let modified = method(&msg).is_none() && self.is_list_reply(&msg);
+                match self.upstream_one(msg) {
+                    Up::Forward(v) if modified => self.send_json(&v),
+                    Up::Forward(_) => self.to_client(raw),
+                    Up::Consumed => {}
+                }
             }
+            _ => self.audit_drop_server("a server message that is not a JSON object or array"),
         }
-        self.to_client(raw);
     }
 
+    fn is_list_reply(&self, m: &Value) -> bool {
+        m.get("id")
+            .is_some_and(|id| lock(&self.st).list_ids.contains(&key(id)))
+    }
+
+    fn audit_drop_server(&self, what: &str) {
+        let cap = format!("{}/(server message)", self.server);
+        if let Err(e) = self.audit(&cap, "DENY", &format!("dropped {what}"), false) {
+            eprintln!("decision-os: audit write failed for a dropped server message: {e}");
+        }
+    }
+
+    /// One message from the server: relay, answer or drop it.
+    fn upstream_one(&self, msg: Value) -> Up {
+        if !is_plain_message(&msg) {
+            eprintln!(
+                "decision-os: dropped a server message that is not a request, notification or response"
+            );
+            self.audit_drop_server(
+                "a server message that is not a request, notification or response",
+            );
+            return Up::Consumed;
+        }
+        if let Some(name) = method(&msg) {
+            return self.upstream_request(msg.clone(), name);
+        }
+        let id = msg.get("id").map(key);
+        let Some(k) = id else {
+            return Up::Forward(msg);
+        };
+        let (tx, is_list) = {
+            let mut st = lock(&self.st);
+            (st.pending.remove(&k), st.list_ids.remove(&k))
+        };
+        if let Some(tx) = tx {
+            let _ = tx.send(Ok(msg));
+            return Up::Consumed;
+        }
+        if is_list {
+            return Up::Forward(self.filter_tools(msg));
+        }
+        Up::Forward(msg)
+    }
+
+    /// A request or notification from the server, by the method table.
+    fn upstream_request(&self, msg: Value, name: &str) -> Up {
+        let cap = format!("{}/{}", self.server, name);
+        let reply_err = |text: &str| {
+            if let Some(id) = msg.get("id") {
+                let e = json!({"jsonrpc": "2.0", "id": id,
+                    "error": {"code": -32601, "message": format!("Decision OS: {text}")}});
+                if let Ok(b) = serde_json::to_vec(&e) {
+                    let _ = self.to_upstream(&b);
+                }
+            }
+        };
+        match classify_method(Direction::ServerToClient, name) {
+            MethodClass::Relay => Up::Forward(msg),
+            MethodClass::ExplicitOnly => {
+                if !has_id(&msg) {
+                    self.audit_drop_server(&format!(
+                        "a server notification {name:?} that must be a request"
+                    ));
+                    return Up::Consumed;
+                }
+                if !self.engine.allows_server_request(&self.server, name) {
+                    let why =
+                        "server-initiated request denied: no policy rule explicitly allows it";
+                    if let Err(e) = self.audit(&cap, "DENY", why, false) {
+                        eprintln!("decision-os: audit write failed for a refusal: {e}");
+                    }
+                    reply_err(why);
+                    return Up::Consumed;
+                }
+                // Audit first: no record, no effect.
+                if let Err(e) = self.audit(
+                    &cap,
+                    "ALLOW",
+                    "server-initiated request allowed by an explicit policy rule",
+                    true,
+                ) {
+                    reply_err(&format!("audit write failed (fail-closed): {e}"));
+                    return Up::Consumed;
+                }
+                Up::Forward(msg)
+            }
+            MethodClass::Gate | MethodClass::Drop => {
+                eprintln!("decision-os: dropped a server message with method {name:?}");
+                self.audit_drop_server(&format!(
+                    "a server message with a method not in the table ({name:?})"
+                ));
+                reply_err("this method is not allowed from a server");
+                Up::Consumed
+            }
+        }
+    }
     fn filter_tools(&self, mut msg: Value) -> Value {
         let Some(tools) = msg
             .get_mut("result")

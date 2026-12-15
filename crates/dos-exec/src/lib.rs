@@ -20,4 +20,4 @@ pub use decision::{
     EngineError, NoAudit, StaticVerdict, Verdict,
 };
 pub use launch::{resolve_argv, slug};
-pub use proxy::{BLOCK_HINT, Proxy, tool_hints};
+pub use proxy::{BLOCK_HINT, Direction, MethodClass, Proxy, classify_method, tool_hints};

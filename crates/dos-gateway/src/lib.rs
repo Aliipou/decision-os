@@ -5,17 +5,18 @@
 
 mod approvals;
 mod engine;
+pub mod selfprotect;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use dos_audit::FileSink;
-use dos_decision::{GatewayPolicy, parse_policy};
+use dos_decision::{GatewayPolicy, check_observe_window, parse_policy};
 use dos_exec::{CoreAudit, Proxy};
 
 pub use approvals::FileApprovals;
-pub use engine::{PolicyEngine, to_py};
+pub use engine::{PolicyEngine, to_py, today};
 
 /// Everything a gateway proxy needs.
 pub struct GatewaySettings {
@@ -32,6 +33,23 @@ pub struct GatewaySettings {
     /// The client name the policy's `client` globs match.
     pub client: String,
     pub server_name: String,
+    /// Paths the agent may never touch through any tool (self-protection): the gateway home
+    /// and the client configs. The files named above are always added.
+    pub protect: Vec<PathBuf>,
+}
+
+impl GatewaySettings {
+    /// The startup banner when enforcement is off (observe mode), else `None`.
+    pub fn banner(&self) -> Option<String> {
+        let p = self.policy.as_ref().ok()?;
+        if p.mode != dos_decision::Mode::Observe || check_observe_window(p, today()).is_err() {
+            return None;
+        }
+        Some(format!(
+            "WARNING: ENFORCEMENT IS OFF (observe mode until {}): calls are allowed and only logged",
+            p.observe_until.map_or_else(String::new, |d| d.to_string())
+        ))
+    }
 }
 
 /// Reads and parses a policy file. A missing file is the default policy unless `required`.
@@ -41,7 +59,9 @@ pub fn load_policy(path: &Path, required: bool) -> Result<GatewayPolicy, String>
     }
     let text =
         std::fs::read_to_string(path).map_err(|e| format!("policy {}: {e}", path.display()))?;
-    parse_policy(&text, &path.display().to_string()).map_err(|e| format!("policy: {e}"))
+    let p = parse_policy(&text, &path.display().to_string()).map_err(|e| format!("policy: {e}"))?;
+    check_observe_window(&p, today()).map_err(|e| format!("policy: {e}"))?;
+    Ok(p)
 }
 
 impl GatewaySettings {
@@ -53,6 +73,7 @@ impl GatewaySettings {
         client: &str,
         server_name: &str,
     ) -> Result<Self, String> {
+        dos_ui::home::prepare(home)?;
         let secret = dos_ui::home::ensure_key(home)?;
         Ok(GatewaySettings {
             secret,
@@ -63,6 +84,7 @@ impl GatewaySettings {
             learned: Some(home.learned()),
             client: client.to_owned(),
             server_name: server_name.to_owned(),
+            protect: vec![home.0.clone()],
         })
     }
 }
@@ -70,6 +92,14 @@ impl GatewaySettings {
 /// Builds the proxy: policy engine, signed audit, approvals. `Err` (the log cannot be opened)
 /// means no proxy, so nothing runs without an audit trail.
 pub fn build_proxy(s: GatewaySettings) -> Result<Proxy, String> {
+    let mut protect = s.protect.clone();
+    protect.push(s.audit.clone());
+    let mut anchor = s.audit.clone().into_os_string();
+    anchor.push(".anchor");
+    protect.push(PathBuf::from(anchor));
+    protect.extend(s.lock.iter().cloned());
+    protect.extend(s.approvals.iter().cloned());
+    protect.extend(s.learned.iter().cloned());
     let mut sink = FileSink::open(&s.audit, &s.secret).map_err(|e| {
         format!(
             "cannot open the audit log {}: {}",
@@ -87,7 +117,7 @@ pub fn build_proxy(s: GatewaySettings) -> Result<Proxy, String> {
         }
         Err(e) => (Err(e), Duration::from_secs(1)),
     };
-    let mut engine = PolicyEngine::from_loaded(policy, s.client);
+    let mut engine = PolicyEngine::from_loaded(policy, s.client).with_protection(&protect);
     if let Some(l) = s.learned {
         engine = engine.with_learned_file(l);
     }
