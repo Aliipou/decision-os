@@ -554,6 +554,14 @@ impl SelfProtection {
     /// counts, since a recursive command would reach it), and its wildcard components with the
     /// protected dot-names. A pattern that cannot be resolved is refused.
     fn glob_hit(&self, tok: &str) -> Option<String> {
+        // On POSIX a backslash is a file-name byte (or a shell escape), but a Windows-side
+        // reader takes it as a separator: check that reading too (it has no backslash left).
+        if !self.is_nt()
+            && tok.contains('\\')
+            && let Some(r) = self.glob_hit(&tok.replace('\\', "/"))
+        {
+            return Some(format!("{r} (read as a Windows path: {tok})"));
+        }
         let pat = tok
             .trim_matches(['<', '>'])
             .replace('<', "*")
@@ -866,6 +874,27 @@ mod tests {
         ] {
             assert!(denied(&p, "write_file", json!({ "path": c })), "{c:?}");
         }
+    }
+
+    /// CI regression (full-gate, ubuntu): on POSIX a wildcard joined to the rest of the path by
+    /// a backslash (`.decision-o*\policy.toml`) was not matched against the home.
+    #[test]
+    fn posix_wildcard_with_a_backslash_separator_is_refused() {
+        let p = posix();
+        for cmd in [
+            "type /home/ali/.decision-o*\\policy.toml",
+            "cat /home/ali/.dec?sion-os\\keys\\audit.key",
+        ] {
+            assert!(
+                denied(&p, "run_command", json!({ "command": cmd })),
+                "{cmd}"
+            );
+        }
+        assert!(!denied(
+            &p,
+            "run_command",
+            json!({"command": "ls /home/ali/projects/*\\x"})
+        ));
     }
 
     #[test]

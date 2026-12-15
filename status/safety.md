@@ -244,3 +244,12 @@ Not done / open:
   `test result: ok. 11 passed` (dos-gateway lib).
 - `subst_drive_new_leaf` and `short_name_of_home_new_leaf` skip silently when `subst` or 8.3
   names are unavailable.
+
+CI on 0ced50d (2026-12-14): `test (ubuntu-latest)` and `full-gate` failed one test,
+`redteam_safety2_paths::shell_glob_names_home` (`type <cwd>/.decision-os-rt2-g*\policy.toml`
+allowed on Linux: the backslash kept the wildcard and `policy.toml` in one component). Fixed:
+on POSIX `glob_hit` also checks the token with `\` read as a separator. New unit test
+`posix_wildcard_with_a_backslash_separator_is_refused`; dos-gateway lib `12 passed`, all
+dos-gateway test binaries ok on Windows, workspace clippy `-D warnings` clean.
+`test (macos-latest)` and `Gateway on macos-latest` were cancelled after 57 minutes with no
+steps run (no runner was assigned); not a code failure.
