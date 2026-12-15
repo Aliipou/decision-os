@@ -113,7 +113,18 @@ impl AnchorSink for FileAnchor {
         tmp.push(".tmp");
         let tmp = PathBuf::from(tmp);
         let write = || -> std::io::Result<()> {
-            let mut f = fs::File::create(&tmp)?;
+            // Never write through whatever sits at the temp name (a planted hard link or
+            // symlink would get another file overwritten): unlink the name, which leaves any
+            // link target alone, then create a fresh file. A directory there makes this fail.
+            match fs::remove_file(&tmp) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+            let mut f = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)?;
             f.write_all(&line)?;
             f.write_all(b"\n")?;
             f.sync_all()?;
