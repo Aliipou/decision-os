@@ -1,4 +1,4 @@
-﻿//! Round-2 review of PR #16 fixes (49acc0c). Each test must pass once the hole is closed.
+//! Round-2 review of PR #16 fixes (49acc0c). Each test must pass once the hole is closed.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use std::path::PathBuf;
@@ -143,7 +143,11 @@ fn b6_single_line_double_slash_text_on_nt() {
 fn b7_regex_dot_star_false_deny() {
     let cwd = std::env::current_dir().unwrap();
     let env = FixedEnv {
-        flavor: if cfg!(windows) { Flavor::Nt } else { Flavor::Posix },
+        flavor: if cfg!(windows) {
+            Flavor::Nt
+        } else {
+            Flavor::Posix
+        },
         vars: vec![],
     };
     let p = SelfProtection::new(&[cwd.join(".decision-os")], env);
@@ -162,7 +166,9 @@ fn b8_file_uri_forms_all_denied() {
         "file:///home/ali/a%2f..%2f.decision-os/x",
         "file://localhost/home/ali/.decision-os/x#frag",
     ] {
-        if !denied(&posix(), "read_file", json!({ "u": u })) { miss.push(format!("posix {u}")); }
+        if !denied(&posix(), "read_file", json!({ "u": u })) {
+            miss.push(format!("posix {u}"));
+        }
     }
     for u in [
         "file:///C:%5CUsers%5CAli%5C.decision-os%5Cpolicy.toml",
@@ -176,7 +182,9 @@ fn b8_file_uri_forms_all_denied() {
         "file:///C|/Users/Ali/.decision-os/p",
         "file:\\\\\\C:\\Users\\Ali\\.decision-os\\p",
     ] {
-        if !denied(&nt(), "read_file", json!({ "u": u })) { miss.push(format!("nt {u}")); }
+        if !denied(&nt(), "read_file", json!({ "u": u })) {
+            miss.push(format!("nt {u}"));
+        }
     }
     assert!(miss.is_empty(), "{miss:#?}");
 }
@@ -200,7 +208,6 @@ fn b9_globs_denied() {
         assert!(denied(&nt(), "find", json!({ "g": g })), "{g}");
     }
 }
-
 
 /// POSIX: a leading `//` is the same as `/` on Linux.
 #[test]
