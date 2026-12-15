@@ -12,7 +12,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use dos_exec::{ApprovalOutcome, Approvals, CallRequest, CancelToken};
-use dos_ui::approvals::{state, write_pending};
+use dos_ui::approvals::{finish, state, write_pending};
 
 pub struct FileApprovals {
     dir: PathBuf,
@@ -82,7 +82,15 @@ impl Approvals for FileApprovals {
             }
             cancel.wait_timeout(Duration::from_millis(50));
         };
-        let _ = std::fs::remove_file(&path);
-        outcome
+        // Remove the record under the approvals lock. A resolve that finished after the last
+        // poll but before this point told the human it worked: honour its decision rather
+        // than reporting Expired for an answered request. A resolve after this point finds
+        // no record and fails. Cancellation and an unreadable record keep their outcome.
+        let last = finish(&self.dir, approval_id);
+        match (outcome, last.as_deref()) {
+            (ApprovalOutcome::Expired, Some("approved")) => ApprovalOutcome::Approved,
+            (ApprovalOutcome::Expired, Some("denied")) => ApprovalOutcome::Denied,
+            (o, _) => o,
+        }
     }
 }

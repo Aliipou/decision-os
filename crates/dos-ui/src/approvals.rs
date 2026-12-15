@@ -7,7 +7,8 @@
 //! resolved record never changes. Ids are checked by [`valid_id`] before any path is built.
 
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
@@ -53,16 +54,97 @@ pub fn record_path(dir: &Path, id: &str) -> Option<PathBuf> {
     valid_id(id).then(|| dir.join(format!("{id}.json")))
 }
 
+/// The directory-wide lock file. Every change to a record (`write_pending`, `resolve`,
+/// `remove`) holds an exclusive OS lock on it, so a check-then-write is atomic across
+/// threads and processes (CLI, dashboard, proxy). The OS drops the lock when the holder
+/// exits, so a crash never leaves the directory locked. The file itself is never deleted
+/// (deleting a lock file would let two holders lock two different files).
+const LOCK_FILE: &str = "approvals.lock";
+/// How long a change waits for the lock before it gives up (fails closed).
+const LOCK_WAIT: Duration = Duration::from_secs(5);
+
+/// Holds the directory lock until dropped (closing the handle releases the lock).
+struct DirLock(#[allow(dead_code)] std::fs::File);
+
+fn lock_dir(dir: &Path) -> std::io::Result<DirLock> {
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join(LOCK_FILE))?;
+    let deadline = Instant::now() + LOCK_WAIT;
+    loop {
+        match f.try_lock() {
+            Ok(()) => return Ok(DirLock(f)),
+            Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "approvals directory is locked",
+                ));
+            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(e),
+        }
+    }
+}
+
+/// A temp name no other writer (thread or process) uses at the same time. With one name per
+/// process, two threads truncated and renamed each other's temp file, so a resolver could
+/// report a decision that another resolver had stored.
+fn temp_path(path: &Path) -> PathBuf {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let mut tmp = path.as_os_str().to_os_string();
+    tmp.push(format!(
+        ".{}.{}.tmp",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    PathBuf::from(tmp)
+}
+
+/// Windows refuses a rename for a moment while another program (a scanner, an indexer, a
+/// reader without delete sharing) has the source or target open: ERROR_ACCESS_DENIED (5) or
+/// ERROR_SHARING_VIOLATION (32). Retry those briefly; anything else, or still failing, is
+/// an error (the caller fails closed).
+fn rename_retrying(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut tries = 0u32;
+    loop {
+        match std::fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(e)
+                if cfg!(windows)
+                    && tries < 50
+                    && (e.kind() == std::io::ErrorKind::PermissionDenied
+                        || e.raw_os_error() == Some(32)) =>
+            {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 fn write_atomic(path: &Path, v: &Value) -> std::io::Result<()> {
     use std::io::Write as _;
-    let mut tmp = path.as_os_str().to_os_string();
-    tmp.push(format!(".{}.tmp", std::process::id()));
-    let tmp = PathBuf::from(tmp);
-    let mut f = std::fs::File::create(&tmp)?;
-    f.write_all(v.to_string().as_bytes())?;
-    f.sync_all()?;
-    drop(f);
-    std::fs::rename(&tmp, path)
+    let tmp = temp_path(path);
+    let res = (|| {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        f.write_all(v.to_string().as_bytes())?;
+        f.sync_all()?;
+        drop(f);
+        rename_retrying(&tmp, path)
+    })();
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res
 }
 
 /// Reads a record: only a regular file (not a FIFO or device someone planted) of at most
@@ -108,8 +190,24 @@ pub fn write_pending(
         "state": "pending",
         "created_unix": created,
     });
+    // Under the lock: a resolver that read the previous record cannot write its decision
+    // over this new pending one.
+    let _lock = lock_dir(dir)?;
     write_atomic(&path, &record)?;
     Ok(path)
+}
+
+/// Ends a wait: removes the record for `id` and returns the state it had at removal
+/// (`None` if it was missing or unreadable). Done under the lock, so a `resolve` either
+/// completes before (and its decision is returned here) or finds no record (and fails):
+/// a resolver is never told "approved" for a call that was already given up.
+pub fn finish(dir: &Path, id: &str) -> Option<String> {
+    let path = record_path(dir, id)?;
+    let lock = lock_dir(dir);
+    let last = state(&path);
+    let _ = std::fs::remove_file(&path);
+    drop(lock);
+    last
 }
 
 /// The `state` of the record at `path`; `None` if it is missing or unreadable.
@@ -153,9 +251,15 @@ pub fn pending(dir: &Path) -> Vec<Pending> {
 }
 
 /// Sets a pending record to approved or denied and returns its `(server, tool)`; `None` if
-/// there is no such pending approval.
+/// there is no such pending approval. The read, the check and the write happen under the
+/// directory lock, so of any number of racing resolvers (threads or processes) at most one
+/// succeeds; if the lock cannot be taken the record is left unchanged (`None`).
 pub fn resolve(dir: &Path, id: &str, approve: bool) -> Option<(String, String)> {
     let path = record_path(dir, id)?;
+    if !dir.is_dir() {
+        return None;
+    }
+    let _lock = lock_dir(dir).ok()?;
     let mut v = read(&path)?;
     if v.get("state").and_then(Value::as_str) != Some("pending") {
         return None;
