@@ -1,0 +1,19 @@
+[package]
+name = "dos-ownership"
+version = "0.1.0"
+description = "Decision OS ownership registry: owner_of(resource) from owner-issued title records, closed world, most specific wins, conflicts refuse, machine look-through to a human. No I/O, no clock."
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+dos-core = { path = "../dos-core" }
+dos-authority = { path = "../dos-authority" }
+
+[dev-dependencies]
+# Same pin as dos-authority and dos-core (offline registry).
+proptest = "1.12.0"

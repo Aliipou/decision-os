@@ -305,6 +305,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "dos-ownership"
+version = "0.1.0"
+dependencies = [
+ "dos-authority",
+ "dos-core",
+ "proptest",
+]
+
+[[package]]
 name = "dos-pep"
 version = "0.1.0"
 dependencies = [
