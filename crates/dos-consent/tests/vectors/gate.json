@@ -1,0 +1,422 @@
+{
+ "area": "consent-v2",
+ "v": 1,
+ "vectors": [
+  {
+   "name": "none",
+   "verdict": "ALLOW",
+   "reason": null,
+   "detail": null,
+   "asks": []
+  },
+  {
+   "name": "needs_unknown",
+   "verdict": "DEFER",
+   "reason": "consent_needs_unknown",
+   "detail": null,
+   "asks": []
+  },
+  {
+   "name": "action_inalienable",
+   "verdict": "DENY",
+   "reason": "inalienable_right",
+   "detail": null,
+   "asks": []
+  },
+  {
+   "name": "record_inalienable",
+   "verdict": "DENY",
+   "reason": "inalienable_right",
+   "detail": null,
+   "asks": []
+  },
+  {
+   "name": "not_terminable",
+   "verdict": "DENY",
+   "reason": "inalienable_right",
+   "detail": null,
+   "asks": []
+  },
+  {
+   "name": "manifest_waives_revocation",
+   "verdict": "DENY",
+   "reason": "inalienable_right",
+   "detail": null,
+   "asks": []
+  },
+  {
+   "name": "sources_stale",
+   "verdict": "DEFER",
+   "reason": "consent_sources_stale",
+   "detail": null,
+   "asks": []
+  },
+  {
+   "name": "sources_error",
+   "verdict": "DEFER",
+   "reason": "consent_sources_stale",
+   "detail": null,
+   "asks": []
+  },
+  {
+   "name": "consent_store_error",
+   "verdict": "DEFER",
+   "reason": "consent_sources_stale",
+   "detail": null,
+   "asks": []
+  },
+  {
+   "name": "no_record",
+   "verdict": "DEFER",
+   "reason": "consent_missing",
+   "detail": null,
+   "asks": [
+    "p2"
+   ]
+  },
+  {
+   "name": "other_request",
+   "verdict": "DEFER",
+   "reason": "consent_missing",
+   "detail": null,
+   "asks": [
+    "p2"
+   ]
+  },
+  {
+   "name": "prose_added",
+   "verdict": "ALLOW",
+   "reason": null,
+   "detail": null,
+   "asks": []
+  },
+  {
+   "name": "payload_changed",
+   "verdict": "DEFER",
+   "reason": "consent_missing",
+   "detail": null,
+   "asks": [
+    "p2"
+   ]
+  },
+  {
+   "name": "rendering_forged",
+   "verdict": "DEFER",
+   "reason": "consent_missing",
+   "detail": "rendering_mismatch",
+   "asks": [
+    "p2"
+   ]
+  },
+  {
+   "name": "person_is_model",
+   "verdict": "DEFER",
+   "reason": "consent_missing",
+   "detail": "principal_not_human",
+   "asks": [
+    "p2"
+   ]
+  },
+  {
+   "name": "person_unknown",
+   "verdict": "DEFER",
+   "reason": "consent_missing",
+   "detail": "unknown_person",
+   "asks": [
+    "p2"
+   ]
+  },
+  {
+   "name": "person_is_actor",
+   "verdict": "DEFER",
+   "reason": "consent_missing",
+   "detail": "person_is_actor",
+   "asks": [
+    "agent-1"
+   ]
+  },
+  {
+   "name": "bad_signature",
+   "verdict": "DEFER",
+   "reason": "consent_missing",
+   "detail": "bad_signature",
+   "asks": [
+    "p2"
+   ]
+  },
+  {
+   "name": "no_capacity",
+   "verdict": "DEFER",
+   "reason": "consent_missing",
+   "detail": "no_capacity",
+   "asks": [
+    "p2"
+   ]
+  },
+  {
+   "name": "capacity_lapsed_now",
+   "verdict": "DEFER",
+   "reason": "consent_missing",
+   "detail": "no_capacity",
+   "asks": [
+    "p2"
+   ]
+  },
+  {
+   "name": "capacity_after_issue",
+   "verdict": "DEFER",
+   "reason": "consent_missing",
+   "detail": "no_capacity",
+   "asks": [
+    "p2"
+   ]
+  },
+  {
+   "name": "manifest_missing",
+   "verdict": "DEFER",
+   "reason": "consent_missing",
+   "detail": "manifest_missing",
+   "asks": [
+    "p2"
+   ]
+  },
+  {
+   "name": "manifest_incomplete",
+   "verdict": "DEFER",
+   "reason": "consent_missing",
+   "detail": "disclosure_incomplete",
+   "asks": [
+    "p2"
+   ]
+  },
+  {
+   "name": "cost_omitted",
+   "verdict": "DEFER",
+   "reason": "consent_missing",
+   "detail": "disclosure_omitted",
+   "asks": [
+    "p2"
+   ]
+  },
+  {
+   "name": "manifest_by_agent",
+   "verdict": "DEFER",
+   "reason": "consent_missing",
+   "detail": "manifest_unsigned",
+   "asks": [
+    "p2"
+   ]
+  },
+  {
+   "name": "manifest_wrong_signer",
+   "verdict": "DEFER",
+   "reason": "consent_missing",
+   "detail": "manifest_unsigned",
+   "asks": [
+    "p2"
+   ]
+  },
+  {
+   "name": "expired",
+   "verdict": "DEFER",
+   "reason": "consent_missing",
+   "detail": "expired",
+   "asks": [
+    "p2"
+   ]
+  },
+  {
+   "name": "not_yet_valid",
+   "verdict": "DEFER",
+   "reason": "consent_missing",
+   "detail": "not_yet_valid",
+   "asks": [
+    "p2"
+   ]
+  },
+  {
+   "name": "act_two_uses",
+   "verdict": "DEFER",
+   "reason": "consent_missing",
+   "detail": "term_invalid",
+   "asks": [
+    "p2"
+   ]
+  },
+  {
+   "name": "act_term_too_long",
+   "verdict": "DEFER",
+   "reason": "consent_missing",
+   "detail": "term_invalid",
+   "asks": [
+    "p2"
+   ]
+  },
+  {
+   "name": "issued_after_since",
+   "verdict": "DEFER",
+   "reason": "consent_missing",
+   "detail": "term_invalid",
+   "asks": [
+    "p2"
+   ]
+  },
+  {
+   "name": "revoked",
+   "verdict": "DEFER",
+   "reason": "consent_missing",
+   "detail": "revoked",
+   "asks": [
+    "p2"
+   ]
+  },
+  {
+   "name": "revocation_backdated",
+   "verdict": "ALLOW",
+   "reason": null,
+   "detail": null,
+   "asks": []
+  },
+  {
+   "name": "revocation_forged",
+   "verdict": "DEFER",
+   "reason": "consent_sources_stale",
+   "detail": null,
+   "asks": []
+  },
+  {
+   "name": "fraud_k",
+   "verdict": "DEFER",
+   "reason": "consent_missing",
+   "detail": "fraud_voided",
+   "asks": [
+    "p2"
+   ]
+  },
+  {
+   "name": "fraud_below_k",
+   "verdict": "ALLOW",
+   "reason": null,
+   "detail": null,
+   "asks": []
+  },
+  {
+   "name": "disavowed_duress_key",
+   "verdict": "DEFER",
+   "reason": "consent_disavowed",
+   "detail": "consent_disavowed",
+   "asks": [
+    "p2"
+   ]
+  },
+  {
+   "name": "disavowed_one",
+   "verdict": "DEFER",
+   "reason": "consent_disavowed",
+   "detail": "consent_disavowed",
+   "asks": [
+    "p2"
+   ]
+  },
+  {
+   "name": "disavowal_later",
+   "verdict": "ALLOW",
+   "reason": null,
+   "detail": null,
+   "asks": []
+  },
+  {
+   "name": "disavowal_forged",
+   "verdict": "DEFER",
+   "reason": "consent_sources_stale",
+   "detail": null,
+   "asks": []
+  },
+  {
+   "name": "used_up",
+   "verdict": "DEFER",
+   "reason": "consent_missing",
+   "detail": "uses_exhausted",
+   "asks": [
+    "p2"
+   ]
+  },
+  {
+   "name": "irreversible_no_principal_consent",
+   "verdict": "DEFER",
+   "reason": "consent_missing",
+   "detail": null,
+   "asks": [
+    "p1"
+   ]
+  },
+  {
+   "name": "irreversible_risk_omitted",
+   "verdict": "DEFER",
+   "reason": "consent_missing",
+   "detail": "disclosure_omitted",
+   "asks": [
+    "p2",
+    "p1"
+   ]
+  },
+  {
+   "name": "principal_only_reversible",
+   "verdict": "ALLOW",
+   "reason": null,
+   "detail": null,
+   "asks": []
+  },
+  {
+   "name": "standing",
+   "verdict": "ALLOW",
+   "reason": null,
+   "detail": null,
+   "asks": []
+  },
+  {
+   "name": "standing_other_nonce",
+   "verdict": "ALLOW",
+   "reason": null,
+   "detail": null,
+   "asks": []
+  },
+  {
+   "name": "standing_irreversible",
+   "verdict": "DEFER",
+   "reason": "consent_missing",
+   "detail": "standing_not_allowed",
+   "asks": [
+    "p2",
+    "p1"
+   ]
+  },
+  {
+   "name": "standing_too_long",
+   "verdict": "DEFER",
+   "reason": "consent_missing",
+   "detail": "term_invalid",
+   "asks": [
+    "p2"
+   ]
+  },
+  {
+   "name": "standing_zero_uses",
+   "verdict": "DEFER",
+   "reason": "consent_missing",
+   "detail": "term_invalid",
+   "asks": [
+    "p2"
+   ]
+  },
+  {
+   "name": "illegible_payload",
+   "verdict": "DEFER",
+   "reason": "consent_missing",
+   "detail": null,
+   "asks": [
+    "p2"
+   ]
+  }
+ ]
+}
