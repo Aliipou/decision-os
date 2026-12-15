@@ -1,0 +1,20 @@
+﻿[package]
+name = "biscuit-fit"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "Apache-2.0"
+description = "Spike: can biscuit-auth model Decision OS authority semantics? Not part of the workspace."
+
+# Own workspace table: this crate is NOT a member of the main workspace, so it cannot
+# affect the main build, Cargo.lock or cargo-deny.
+[workspace]
+
+[dependencies]
+biscuit-auth = "=6.0.0"
+prost = "0.10"
+
+[dev-dependencies]
+p256 = { version = "0.13", features = ["ecdsa"] }
+curve25519-dalek = "4"
+
