@@ -283,3 +283,28 @@ This changes U-EXPIRY and U-CHAIN, so it needs the owner's approval before any c
   ignore, expiry 2026-12-29) and `scripts/check-oracle-lock-expiry.sh`. To adopt it, point the
   `supply-chain` job in `oracle-sluicegate-ci.yml` at that file and add `--ignore RUSTSEC-2026-0573`
   to its `cargo audit` step.
+
+## E-DOCS-1 (ws/docs, 2026-12-15): confirm D1-D5 and the claim rules
+
+The governance documents (`docs/ASSUMPTIONS.md`, `docs/DEVIATIONS.md`, `docs/AXIOM_TABLE.md`,
+`docs/vision/`, `docs/README-draft.md`) rely on these items. Status: PROVISIONAL, lead
+decision 2026-12-15; the owner may override any of them.
+
+1. **D1-D4 are not written in this file.** They are recorded as owner-accepted only in the
+   lead's judge brief of 2026-12-15. Needs: the owner confirms the wording in
+   `docs/DEVIATIONS.md` (or corrects it), so the status column can cite this file.
+2. **D5 = E40** (closed-world default-deny for agent-delegated effects only) and **E36-E42**
+   are used as written in `JUDGE-SYNTHESIS.md`; each implementing workstream records its own
+   E-entry. If the numbering changes at merge, `docs/DEVIATIONS.md` follows.
+3. **Claim rules** (checked by `tests/docs/test_claims.py`): no "complete", "AGI",
+   "aligned" (say "contained"), "fully verified", "provably safe"; consistency is always
+   "relative"; only the decidable fragment is claimed; every enforcement claim links merged
+   evidence or says `planned (A-G)` / `planned (PR #n)`.
+4. **Publication.** `docs/vision/NOTE-TO-AUTHOR.md` is a draft and must not be sent without the
+   owner. The repository is public: the owner decides whether the vision pack (which quotes
+   the book) stays here or moves to a separate repository with its own license.
+5. **README.** `docs/README-draft.md` replaces `README.md` only after the trusted path (PR #17)
+   is merged, because the draft states that the PEP is not yet on the shipped path.
+6. **A0 model** lives on Sluicegate local branch `ws/a0-model` (commit 4291bfe), off
+   `nazariye-azadi`; not pushed. The owner decides whether it goes to `nazariye-azadi` or to
+   a separate theory repository.

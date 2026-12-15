@@ -14,6 +14,12 @@ and `spec/KNOWN_GAPS.md` records the disagreement.
 - [Project guide: rules, parts, benchmarks, state](PROJECT.md)
 - [Known gaps](../spec/KNOWN_GAPS.md)
 
+## Governance layer (ws/docs, drafts)
+
+- [Assumptions register](ASSUMPTIONS.md), [deviations from the book](DEVIATIONS.md), [axiom dependency table and the A0-free core](AXIOM_TABLE.md)
+- [Vision pack](vision/README.md): theory in three parts, positioning, scenarios, amendment RFC, note to the author, position paper, policy brief
+- [Top-level README draft](README-draft.md) (not yet the README). Claims are checked by `tests/docs/test_claims.py`.
+
 ## Rust implementation: audit log (`dos-audit`)
 
 - Design: [design/audit.md](../design/audit.md). Status and open decisions: [status/audit.md](../status/audit.md). Red-team results: [findings/audit.md](../findings/audit.md).

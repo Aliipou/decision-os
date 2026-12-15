@@ -196,6 +196,11 @@ but the Lean model of composition still does not state it.
   binaries (Phase 5); an end-to-end latency benchmark; fuzz targets in CI; any verifier
   round; the `dos-pep` Kani and fuzz targets.
 
+- **Governance documents (ws/docs, local, not merged):** `docs/ASSUMPTIONS.md`,
+  `docs/DEVIATIONS.md`, `docs/AXIOM_TABLE.md`, `docs/vision/`, `docs/README-draft.md`, checked by
+  `tests/docs/test_claims.py` (64 tests). The A0 finite consistency model is on Sluicegate
+  local branch `ws/a0-model` (not pushed). Status: `status/docs.md`.
+
 ## 8. Reproduce every number
 
 | Number | Command |
