@@ -70,6 +70,14 @@ impl GatewaySettings {
 /// Builds the proxy: policy engine, signed audit, approvals. `Err` (the log cannot be opened)
 /// means no proxy, so nothing runs without an audit trail.
 pub fn build_proxy(s: GatewaySettings) -> Result<Proxy, String> {
+    // The client name keys learned choices and approval records: without one an "always"
+    // choice could not be kept to one agent (RT-TIGHTEN-02). Refuse to start.
+    if !dos_ui::approvals::valid_client(&s.client) {
+        return Err(format!(
+            "invalid client name {:?}: give --client a name for this agent (not empty, not *)",
+            s.client
+        ));
+    }
     let mut sink = FileSink::open(&s.audit, &s.secret).map_err(|e| {
         format!(
             "cannot open the audit log {}: {}",

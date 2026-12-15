@@ -81,7 +81,7 @@ pub fn record_for(
     tool: &str,
     choice: &str,
 ) -> std::io::Result<()> {
-    if client.is_empty() || client == "*" {
+    if !crate::approvals::valid_client(client) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "a learned choice is for one named agent",
@@ -90,10 +90,12 @@ pub fn record_for(
     write_choice(path, client, server, tool, choice)
 }
 
-/// Remembers `choice` for a resolved approval: for the agent that asked when the record names
-/// it, else (an older record) with [`record`].
+/// Remembers `choice` for a resolved approval, for the agent that asked. A current-format
+/// record without a valid client is refused (RT-TIGHTEN-02: never an all-agents choice); only a
+/// legacy record (no `format`, written by an older gateway) still uses [`record`]
+/// (ESCALATION.md E17).
 pub fn remember(path: &Path, r: &crate::approvals::Resolved, choice: &str) -> std::io::Result<()> {
-    if r.client.is_empty() {
+    if r.legacy {
         record(path, &r.server, &r.tool, choice)
     } else {
         record_for(path, &r.client, &r.server, &r.tool, choice)

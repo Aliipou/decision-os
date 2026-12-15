@@ -472,7 +472,36 @@ pub fn normalize_path(s: &str, env: &dyn PathEnv) -> String {
 pub fn has_parent_segment(s: &str, env: &dyn PathEnv) -> bool {
     let raw = s.strip_prefix("file://").unwrap_or(s);
     let dotdot = |t: &str| t.split(['/', '\\']).any(|seg| seg == "..");
-    dotdot(raw) || dotdot(&expand(raw, env))
+    if dotdot(raw) || dotdot(&expand(raw, env)) {
+        return true;
+    }
+    // A file URI is percent-decoded before use: `%2e%2e` (any case), `.%2e` and encoded
+    // separators are a `..` segment too.
+    let is_uri = s.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("file:"));
+    is_uri && dotdot(&decode_dots_and_seps(s))
+}
+
+/// Decodes `%2e`, `%2f` and `%5c` (any case); everything else is kept as written.
+fn decode_dots_and_seps(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find('%') {
+        out.push_str(rest.get(..i).unwrap_or(""));
+        let code = rest.get(i + 1..i + 3).map(str::to_ascii_lowercase);
+        match code.as_deref() {
+            Some("2e") => out.push('.'),
+            Some("2f") => out.push('/'),
+            Some("5c") => out.push('\\'),
+            _ => {
+                out.push('%');
+                rest = rest.get(i + 1..).unwrap_or("");
+                continue;
+            }
+        }
+        rest = rest.get(i + 3..).unwrap_or("");
+    }
+    out.push_str(rest);
+    out
 }
 
 /// The variables (and the home directory) `s` refers to that `env` does not define and whose
@@ -486,7 +515,8 @@ pub fn undefined_vars(s: &str, env: &dyn PathEnv) -> Vec<String> {
     }
     impl PathEnv for Recording<'_> {
         fn var(&self, name: &str) -> Option<String> {
-            let v = self.inner.var(name);
+            // A blank value is no value: `~` or `$X` would expand to nothing (RT-TIGHTEN-01).
+            let v = self.inner.var(name).filter(|v| !v.trim().is_empty());
             if v.is_some() {
                 return v;
             }

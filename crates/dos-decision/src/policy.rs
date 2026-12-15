@@ -273,8 +273,14 @@ impl PathConfig {
         flavor: crate::path::Flavor,
         lookup: &dyn Fn(&str) -> Option<String>,
     ) -> crate::path::FixedEnv {
-        let home = self.home.clone().or_else(|| lookup("HOME"));
-        let profile = self.user_profile.clone().or_else(|| lookup("USERPROFILE"));
+        // An empty, blank or relative value from the process is not a home (RT-TIGHTEN-01):
+        // `~` would expand to the root or to the working directory.
+        let usable = |v: Option<String>| v.filter(|s| usable_path_value(s));
+        let home = self.home.clone().or_else(|| usable(lookup("HOME")));
+        let profile = self
+            .user_profile
+            .clone()
+            .or_else(|| usable(lookup("USERPROFILE")));
         let mut vars = self.vars.clone();
         if let Some(h) = home {
             vars.push(("HOME".into(), h));
@@ -284,6 +290,18 @@ impl PathConfig {
         }
         crate::path::FixedEnv { flavor, vars }
     }
+}
+
+/// A value `[paths]` accepts (and the process may supply for `HOME`/`USERPROFILE`): not blank
+/// and absolute (`/x`, `\\server\share`, `C:\x` or `C:/x`). An empty home makes `~` the root,
+/// so a deny rule on `~/secret/*` would stop matching the real home (RT-TIGHTEN-01).
+pub fn usable_path_value(s: &str) -> bool {
+    let mut c = s.chars();
+    let drive = matches!(
+        (c.next(), c.next(), c.next()),
+        (Some(d), Some(':'), Some('/' | '\\')) if d.is_ascii_alphabetic()
+    );
+    !s.trim().is_empty() && (s.starts_with('/') || s.starts_with("\\\\") || drive)
 }
 
 fn var_name_ok(name: &str) -> bool {
@@ -303,6 +321,12 @@ fn parse_paths(v: Option<&T>, source: &str) -> Result<PathConfig, PolicyError> {
     let mut out = PathConfig::default();
     for (k, x) in members {
         match (k.as_str(), x) {
+            ("home" | "user_profile", T::Str(s)) if !usable_path_value(s) => {
+                return Err(PolicyError(format!(
+                    "{source}: paths.{k} must be an absolute path, got {}",
+                    str_repr(s)
+                )));
+            }
             ("home", T::Str(s)) => out.home = Some(s.clone()),
             ("user_profile", T::Str(s)) => out.user_profile = Some(s.clone()),
             ("home" | "user_profile", _) => {
@@ -329,6 +353,12 @@ fn parse_paths(v: Option<&T>, source: &str) -> Result<PathConfig, PolicyError> {
                             )
                         },
                     )?;
+                    expect(usable_path_value(val), || {
+                        format!(
+                            "{source}: paths.vars.{name} must be an absolute path, got {}",
+                            str_repr(val)
+                        )
+                    })?;
                     out.vars.push((name.clone(), val.clone()));
                 }
             }

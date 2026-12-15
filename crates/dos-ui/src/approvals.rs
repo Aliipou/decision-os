@@ -102,7 +102,17 @@ fn read(path: &Path) -> Option<Value> {
     serde_json::from_slice(&bytes).ok()
 }
 
-/// [`write_pending_for`] without a client (the format older gateways wrote).
+/// The `format` a current gateway writes into every record. A record without it is legacy
+/// (written by an older version, no client); only such a record keeps the all-agents path in
+/// [`crate::learned::remember`] (ESCALATION.md E17).
+pub const RECORD_FORMAT: u64 = 2;
+
+/// Whether `client` names one agent: not blank and not `*` (every agent).
+pub fn valid_client(client: &str) -> bool {
+    !client.trim().is_empty() && client != "*"
+}
+
+/// A legacy record (no `format`, no `client`), the shape older gateways wrote.
 pub fn write_pending(
     dir: &Path,
     id: &str,
@@ -110,16 +120,28 @@ pub fn write_pending(
     tool: &str,
     reason: &str,
 ) -> std::io::Result<PathBuf> {
-    write_pending_for(dir, id, "", server, tool, reason)
+    write_record(dir, id, None, server, tool, reason)
 }
 
-/// Writes (replacing any stale record) a `pending` record for `id` asked by `client` and
-/// returns its path. An empty `client` writes no `client` field (task/decide-tighten: the
-/// client is what an "always" choice is remembered for).
+/// Writes (replacing any stale record) a current-format `pending` record for `id` asked by
+/// `client` and returns its path. The client is what an "always" choice is remembered for; a
+/// record whose client is not [`valid_client`] is still written (the one approval can count)
+/// but no "always" choice is ever remembered from it (RT-TIGHTEN-02).
 pub fn write_pending_for(
     dir: &Path,
     id: &str,
     client: &str,
+    server: &str,
+    tool: &str,
+    reason: &str,
+) -> std::io::Result<PathBuf> {
+    write_record(dir, id, Some(client), server, tool, reason)
+}
+
+fn write_record(
+    dir: &Path,
+    id: &str,
+    client: Option<&str>,
     server: &str,
     tool: &str,
     reason: &str,
@@ -139,8 +161,9 @@ pub fn write_pending_for(
         "state": "pending",
         "created_unix": created,
     });
-    if let (false, Some(o)) = (client.is_empty(), record.as_object_mut()) {
-        o.insert("client".into(), json!(client));
+    if let (Some(c), Some(o)) = (client, record.as_object_mut()) {
+        o.insert("format".into(), json!(RECORD_FORMAT));
+        o.insert("client".into(), json!(c));
     }
     write_atomic(&path, &record)?;
     Ok(path)
@@ -197,6 +220,8 @@ pub fn resolve(dir: &Path, id: &str, approve: bool) -> Option<(String, String)> 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Resolved {
     pub client: String,
+    /// The record has no `format`: written by an older gateway (see [`RECORD_FORMAT`]).
+    pub legacy: bool,
     pub server: String,
     pub tool: String,
 }
@@ -210,6 +235,7 @@ pub fn resolve_for(dir: &Path, id: &str, approve: bool) -> Option<Resolved> {
     }
     let field = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
     let (client, server, tool) = (field("client"), field("server"), field("tool"));
+    let legacy = v.get("format").is_none();
     let obj = v.as_object_mut()?;
     obj.insert(
         "state".into(),
@@ -218,6 +244,7 @@ pub fn resolve_for(dir: &Path, id: &str, approve: bool) -> Option<Resolved> {
     write_atomic(&path, &v).ok()?;
     Some(Resolved {
         client,
+        legacy,
         server,
         tool,
     })

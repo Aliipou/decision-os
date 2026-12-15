@@ -27,7 +27,7 @@ pub use eval::{
 pub use path::{FixedEnv, Flavor, PathEnv, has_parent_segment, normalize_path, undefined_vars};
 pub use policy::{
     Decision, GatewayPolicy, GuardrailConfig, Mode, PathConfig, PolicyError, Profile, Rule,
-    parse_policy,
+    parse_policy, usable_path_value,
 };
 pub use py::Value;
 

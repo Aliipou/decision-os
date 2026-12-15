@@ -112,7 +112,7 @@ fn a_pattern_with_an_unset_variable_fails_closed() {
         "deny"
     );
     // listing it makes the policy good
-    let pol = format!("[paths]\nvars = {{ NOT_LISTED = \"x\" }}\n\n{pol}");
+    let pol = format!("[paths]\nvars = {{ NOT_LISTED = \"/x\" }}\n\n{pol}");
     let e = engine(&pol, &|_| Some("/home/u".into()));
     assert_eq!(
         kind(
