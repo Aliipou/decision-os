@@ -85,3 +85,40 @@ Options (any of them closes it; 1 is the root cause, shared with E1):
 3. `check-protected.sh` fails closed after Phase 0 when the tag is missing (for
    example, when `oracle/` exists and no `oracle-v*` tag is found, exit 1 unless the
    branch is the Phase 0 import).
+
+## Owner decisions 2026-12-14
+
+Decided by Ali on 2026-12-14. Recorded as given; each was checked against the options
+already written for that item and none conflicts. E8-E16 are written on `rust/integrate`
+and `design/theory-gap`, E33 on `task/trusted-path-1`; this section is the decision, not
+the implementation.
+
+- **E9:** bump wasmtime 49.0.6 (from 49.0.5) as an oracle change (option 1).
+- **E5:** option 1. The requirement is the same verdict and fingerprint; each
+  implementation verifies its own signatures.
+- **E6:** (1) consent is decided by policy, never taken from the request; (2) the
+  sovereignty flags are dropped; (3) per-session cumulative ceilings are out of scope.
+- **E8:** accept the fail-closed divergence.
+- **E11:** accept the fail-closed divergences.
+- **E12:** accept the fail-closed divergences (this rules out option 3, "do not diverge";
+  supersession versus editing the vectors, and sub-questions (a) and (b), are not decided
+  here).
+- **E10:** the audit anchor lives on a separate host (E-A1); one canonical log path (E-A2);
+  compat mode (`--python-compat`) is for migration only (E-A3).
+- **E15:** `verify_chain` is owned-only.
+- **E16:** adopt `not_before` and a depth counter.
+- **E33:** option 1. The two legacy tests (`crates/dos-gateway/tests/wire.rs`,
+  `crates/dos-cli/tests/e2e.rs`) may be changed so that MCP defaults to the trusted path.
+- **Consent:** a delegator of the actor may not consent for it.
+- **T1:** machines never deceive.
+- **T2:** confiscation only as a typed remedy, by an arbiter.
+- **T3:** block or refuse, never retaliate.
+- **T4:** no ownership of persons.
+- **T5:** individual rights need unanimity.
+- **T6:** no opt-out delegation.
+- **T7:** consent is always revocable; settlement terms apply.
+- **T8:** justice is non-violation.
+
+Not decided here and still open: E1-E4 and E7 (the kit fixes are a separate PR; a
+non-admin agent account is still the root fix), E12's mechanism, E13 follow-ups, E14's Lean
+gap, and the E17/E18 items on the task branches.
