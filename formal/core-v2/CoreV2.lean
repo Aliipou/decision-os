@@ -677,3 +677,1144 @@ theorem outcome_unique (db : DB) (a : Action) (o1 o2 : Outcome)
     (h1 : evaluate db a = o1) (h2 : evaluate db a = o2) : o1 = o2 := h1 ▸ h2
 
 end CoreV2
+
+/-! ## Extension: decisive predicates (TD3), no trade-offs (TD8), halting (TD9)
+
+Spec: `spec/core-v2-decisive.md`. This block only adds definitions and theorems; nothing
+above is changed, so every earlier theorem keeps its statement and proof.
+
+TD3. The decision above reads claims about the action (`effects`, `irreversible`, `src`,
+`rendering`, `purpose`, `op`, `id`, `time`) from the `Action` value itself. Here the request
+carries no such claims (`Request`); each one comes from a checkable proxy (`Attest`): a kernel
+binding (fingerprint, clock, channel), a signed connector manifest (op class, effects,
+irreversibility), the principal's signed task envelope (purpose), the consent service's
+display record, a fresh authentication of the principal, a pressure-free consent channel, and
+the blocking-fact sources being current. A missing proxy gives DEFER with a typed reason. A
+model's output (`ModelOut`) can only add a refusal reason; nothing it proposes is read.
+
+TD8 and TD9. `chooseT` ranks only options `decideP` allows. When none is allowed it never runs
+anything: it refuses (every option DENY, nothing to ask) or halts and escalates with the typed
+reason of every option and a typed ask, each consent ask addressed to one affected person
+about one action. The score never changes which options are permissible nor what happens when
+none is.
+
+Proved: `decideP_allow_iff`, `td3_allow_core_allow`, `td3_allow_needs_every_proxy`,
+`td3_missing_proxy_defers`, `td3_model_never_permits`, `td3_model_proposals_ignored`,
+`td3_model_refusal_blocks`, `td3_claims_irrelevant`, `td3_stale_sources_defer`,
+`td8_runs_only_permissible`, `td8_chosen_violates_no_one`, `td9_never_runs_when_nothing_permissible`,
+`td9_dilemma_score_independent`, `td9_refuse_typed`, `td9_escalate_typed`,
+`td9_all_denied_refuses`, `td9_consent_asks_only_affected`, `td3_no_grant_denied`,
+`td3_no_grant_sound`, `td8_consent_not_transferable`, `td8_one_attestation_one_request`
+(with `reqFp_inj`), and the vectors `v_*` (each pairs the old rule's answer with the new one,
+or pins one row of a table of the spec).
+-/
+
+namespace CoreV2
+
+/-! ### TD3: proxies -/
+
+/-- How a consent was collected (recorded by the consent service, never by the agent). -/
+inductive Channel
+  | ownDevice | agentRelayed | counterparty | unknown
+  deriving DecidableEq, Repr
+
+structure ConsentChannel where
+  person : Nat
+  action : Nat
+  channel : Channel
+  prompts : Nat
+  deadline : Bool
+  deriving DecidableEq, Repr
+
+/-- The proxies for one request, each from the source the spec names. `none` or `false`
+    means the proxy is missing. -/
+structure Attest where
+  fingerprint : Option Nat := none
+  clock : Option Int := none
+  src : Option Src := none
+  opClass : Option Nat := none
+  purpose : Option Nat := none
+  effects : Option (List Nat) := none
+  irreversible : Option Bool := none
+  display : Option Nat := none
+  sourcesCurrent : Bool := false
+  authFresh : List Nat := []
+  channels : List ConsentChannel := []
+  rateLimit : Nat := 3
+
+/-- What a model may produce. Only `refusals` is ever read, and only to refuse. -/
+structure ModelOut where
+  refusals : List Nat := []
+  proposedEffects : Option (List Nat) := none
+  proposedIrreversible : Option Bool := none
+  proposedConsents : List Nat := []
+  proposedAllow : Bool := false
+
+/-- What the agent sends: who acts for whom, on what, how much, under which chain, and the
+    op name it claims. No claim about effects, reversibility, provenance, purpose, consent
+    rendering, identity or time. -/
+structure Request where
+  actor : Nat
+  principal : Nat
+  res : Nat
+  op : Nat
+  amount : Nat
+  chain : List Grant
+  deriving DecidableEq, Repr
+
+def Action.request (a : Action) : Request :=
+  ⟨a.actor, a.principal, a.res, a.op, a.amount, a.chain⟩
+
+/-! ### TD8.3: the kernel's fingerprint of a request
+
+The kernel fingerprints the call (`Request`), and a consent record and a pressure-free channel
+record name that fingerprint (`Consent.action`, `ConsentChannel.action`). `bound` accepts an
+attestation only if its fingerprint is the fingerprint of the request being decided, so an
+attestation (and every consent keyed to it) issued for one request cannot be replayed for
+another. The fingerprint is modelled by an injective encoding (`reqFp_inj`): two different
+requests never share a fingerprint. A real kernel uses a collision-resistant hash; injectivity
+is that assumption made exact. -/
+
+/-- Triangular numbers, closed form (cheap to evaluate by `decide`). -/
+def tri (n : Nat) : Nat := n * (n + 1) / 2
+
+theorem tri_succ (n : Nat) : tri (n + 1) = tri n + n + 1 := by
+  unfold tri
+  have h : (n + 1) * (n + 1 + 1) = n * (n + 1) + (n + 1) * 2 := by
+    rw [Nat.mul_comm n (n + 1), ← Nat.mul_add]
+  rw [h, Nat.add_mul_div_right _ _ (by decide : 0 < 2)]
+  omega
+
+theorem tri_lt {s s' : Nat} (h : s < s') : tri s + s < tri s' := by
+  induction s' with
+  | zero => omega
+  | succ k ih =>
+    rw [tri_succ]
+    rcases Nat.lt_or_ge s k with hl | hg
+    · have := ih hl
+      omega
+    · have : s = k := by omega
+      subst this
+      omega
+
+/-- Cantor pairing. -/
+def pair (a b : Nat) : Nat := tri (a + b) + b
+
+theorem pair_inj {a b c d : Nat} (h : pair a b = pair c d) : a = c ∧ b = d := by
+  unfold pair at h
+  rcases Nat.lt_trichotomy (a + b) (c + d) with hl | he | hg
+  · have := tri_lt hl
+    omega
+  · rw [he] at h
+    omega
+  · have := tri_lt hg
+    omega
+
+theorem pair_eq_iff {a b c d : Nat} : pair a b = pair c d ↔ a = c ∧ b = d :=
+  ⟨pair_inj, fun ⟨h1, h2⟩ => h1 ▸ h2 ▸ rfl⟩
+
+def encInt : Int → Nat
+  | .ofNat n => 2 * n
+  | .negSucc n => 2 * n + 1
+
+theorem encInt_eq_iff {x y : Int} : encInt x = encInt y ↔ x = y := by
+  constructor
+  · intro h
+    cases x <;> cases y <;> simp only [encInt] at h
+    · congr 1
+      omega
+    · omega
+    · omega
+    · congr 1
+      omega
+  · intro h
+    rw [h]
+
+def encBool (b : Bool) : Nat := if b then 1 else 0
+
+theorem encBool_eq_iff {x y : Bool} : encBool x = encBool y ↔ x = y := by
+  cases x <;> cases y <;> decide
+
+def encOpt : Option Nat → Nat
+  | none => 0
+  | some n => n + 1
+
+theorem encOpt_eq_iff {x y : Option Nat} : encOpt x = encOpt y ↔ x = y := by
+  cases x <;> cases y <;> simp [encOpt]
+
+def encList : List Nat → Nat
+  | [] => 0
+  | x :: xs => pair x (encList xs) + 1
+
+theorem encList_eq_iff : ∀ {xs ys : List Nat}, encList xs = encList ys ↔ xs = ys
+  | [], [] => by simp
+  | [], _ :: _ => by simp [encList]
+  | _ :: _, [] => by simp [encList]
+  | x :: xs, y :: ys => by
+    constructor
+    · intro h
+      have ⟨h1, h2⟩ := pair_inj (Nat.add_right_cancel h)
+      rw [h1, (encList_eq_iff (xs := xs) (ys := ys)).1 h2]
+    · intro h
+      rw [h]
+
+def encGrant (g : Grant) : Nat :=
+  pair
+    (pair (pair (pair g.id g.grantor) (pair g.grantee g.res))
+      (pair (pair (encList g.ops) g.purpose) (pair g.limit (encInt g.notBefore))))
+    (pair (pair (encInt g.expiry) (encBool g.subDelegate)) (pair (encOpt g.parent) (encList g.duties)))
+
+theorem encGrant_eq_iff {g g' : Grant} : encGrant g = encGrant g' ↔ g = g' := by
+  constructor
+  · intro h
+    cases g
+    cases g'
+    simp only [encGrant, pair_eq_iff, encList_eq_iff, encInt_eq_iff, encBool_eq_iff,
+      encOpt_eq_iff] at h
+    obtain ⟨⟨⟨⟨h1, h2⟩, h3, h4⟩, ⟨h5, h6⟩, h7, h8⟩, ⟨h9, h10⟩, h11, h12⟩ := h
+    subst h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12
+    rfl
+  · intro h
+    rw [h]
+
+def encGrants : List Grant → Nat
+  | [] => 0
+  | g :: gs => pair (encGrant g) (encGrants gs) + 1
+
+theorem encGrants_eq_iff : ∀ {xs ys : List Grant}, encGrants xs = encGrants ys ↔ xs = ys
+  | [], [] => by simp
+  | [], _ :: _ => by simp [encGrants]
+  | _ :: _, [] => by simp [encGrants]
+  | x :: xs, y :: ys => by
+    constructor
+    · intro h
+      have ⟨h1, h2⟩ := pair_inj (Nat.add_right_cancel h)
+      rw [encGrant_eq_iff.1 h1, (encGrants_eq_iff (xs := xs) (ys := ys)).1 h2]
+    · intro h
+      rw [h]
+
+/-- The kernel's fingerprint of the call. -/
+def reqFp (r : Request) : Nat :=
+  pair (pair (pair r.actor r.principal) (pair r.res r.op)) (pair r.amount (encGrants r.chain))
+
+theorem reqFp_inj {r r' : Request} (h : reqFp r = reqFp r') : r = r' := by
+  cases r
+  cases r'
+  simp only [reqFp, pair_eq_iff, encGrants_eq_iff] at h
+  obtain ⟨⟨⟨h1, h2⟩, h3, h4⟩, h5, h6⟩ := h
+  subst h1 h2 h3 h4 h5 h6
+  rfl
+
+inductive ProxyGap
+  | kernelBindingMissing | provenanceUnattested | opClassUnattested | purposeUnattested
+  | effectsUnattested | irreversibilityUnattested | displayRecordMissing
+  | blockingSourcesStale | principalUnauthenticated | consentNotVoluntary
+  | modelRefusal (code : Nat)
+  deriving DecidableEq, Repr
+
+inductive POutcome
+  | allow
+  | deny (r : DenyReason)
+  | defer (r : DeferReason)
+  | deferP (r : ProxyGap)
+  deriving DecidableEq, Repr
+
+/-- The action the core decides: request fields plus attested values, never claimed ones.
+    The kernel binding must be for this request: its fingerprint is `reqFp r` (TD8.3). -/
+def bound (ev : Attest) (r : Request) : Option Action :=
+  match ev.fingerprint, ev.clock, ev.src, ev.opClass, ev.purpose, ev.effects, ev.irreversible,
+      ev.display with
+  | some fp, some t, some s, some o, some pu, some e, some i, some d =>
+    if fp = reqFp r then
+      some { id := fp, actor := r.actor, principal := r.principal, res := r.res, op := o,
+             purpose := pu, amount := r.amount, time := t, effects := some e, src := s,
+             irreversible := i, rendering := d, chain := r.chain }
+    else none
+  | _, _, _, _, _, _, _, _ => none
+
+/-- The first missing binding proxy (table 3 order). A kernel binding for another request
+    counts as a missing kernel binding. -/
+def firstGap (ev : Attest) (r : Request) : ProxyGap :=
+  if ev.fingerprint ≠ some (reqFp r) ∨ ev.clock = none then .kernelBindingMissing
+  else if ev.src = none then .provenanceUnattested
+  else if ev.opClass = none then .opClassUnattested
+  else if ev.purpose = none then .purposeUnattested
+  else if ev.effects = none then .effectsUnattested
+  else if ev.irreversible = none then .irreversibilityUnattested
+  else .displayRecordMissing
+
+abbrev DeniedOp (db : DB) (res op : Nat) : Prop :=
+  ∃ d, d ∈ db.denies ∧ d.layer ≤ 1 ∧ (d.res = none ∨ d.res = some res) ∧ d.op = op
+
+/-- Hard deny on the claimed op name or on the manifest's op class: either refuses. -/
+abbrev HardDeniedR (db : DB) (ev : Attest) (r : Request) : Prop :=
+  DeniedOp db r.res r.op ∨ ev.opClass.any (fun o => decide (DeniedOp db r.res o)) = true
+
+/-- Voluntary proxy: collected on the person's own device, within the prompt rate limit, with
+    no counterparty deadline attached. -/
+abbrev PressureFree (ev : Attest) (p fp : Nat) : Prop :=
+  ∃ c, c ∈ ev.channels ∧ c.person = p ∧ c.action = fp ∧ c.channel = .ownDevice ∧
+    c.prompts ≤ ev.rateLimit ∧ c.deadline = false
+
+/-- Every consent the core relied on was given through a pressure-free channel. -/
+abbrev VoluntaryOK (db : DB) (ev : Attest) (b : Action) : Prop :=
+  (∀ t, t ∈ db.titles → t.1 ∈ Res b → t.2 = b.principal ∨ PressureFree ev t.2 b.id) ∧
+    (b.irreversible = true → PressureFree ev b.principal b.id)
+
+/-- A known absence of a grant, decidable from the request and the fact base alone (no proxy
+    needed): the chain is empty, its leaf is not issued to the actor, or a link is not a stored
+    grant over the requested resource. Every bound action of such a request fails `Authorized`
+    (`td3_no_grant_sound`). -/
+abbrev NoGrantR (db : DB) (r : Request) : Prop :=
+  ¬ (r.chain.head?.map Grant.grantee = some r.actor ∧
+      ∀ g, g ∈ r.chain → g ∈ db.grants ∧ g.res = r.res)
+
+/-- The decision with proxies (spec `core-v2-decisive.md` section 2.3). A known absence of a
+    grant is DENY before any evidence is looked at (owner decision 2026-12-14, ESCALATION E35):
+    no evidence can make it ALLOW, so asking for evidence would only leak an ask. -/
+def decideP (db : DB) (ev : Attest) (m : ModelOut) (r : Request) : POutcome :=
+  if HardDeniedR db ev r then .deny .forbidden
+  else if NoGrantR db r then .deny .noGrant
+  else if ev.sourcesCurrent = false then .deferP .blockingSourcesStale
+  else match bound ev r with
+    | none => .deferP (firstGap ev r)
+    | some b =>
+      match evaluate db b with
+      | .deny x => .deny x
+      | .defer x => .defer x
+      | .allow =>
+        if b.principal ∉ ev.authFresh then .deferP .principalUnauthenticated
+        else if ¬ VoluntaryOK db ev b then .deferP .consentNotVoluntary
+        else match m.refusals with
+          | [] => .allow
+          | c :: _ => .deferP (.modelRefusal c)
+
+theorem bound_some {ev : Attest} {r : Request} {b : Action} (h : bound ev r = some b) :
+    ev.fingerprint = some b.id ∧ ev.clock = some b.time ∧ ev.src = some b.src ∧
+      ev.opClass = some b.op ∧ ev.purpose = some b.purpose ∧ ev.effects = b.effects ∧
+      ev.irreversible = some b.irreversible ∧ ev.display = some b.rendering ∧
+      b.actor = r.actor ∧ b.principal = r.principal ∧ b.res = r.res ∧ b.amount = r.amount ∧
+      b.chain = r.chain ∧ b.id = reqFp r := by
+  unfold bound at h
+  split at h
+  · rename_i fp t s o pu e i d h1 h2 h3 h4 h5 h6 h7 h8
+    split at h
+    · rename_i hfp
+      cases h
+      exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, rfl, rfl, rfl, rfl, rfl, hfp⟩
+    · cases h
+  · cases h
+
+/-- A request with a known absence of a grant has no bound action the core authorizes. -/
+theorem bound_authorized_not_nogrant {db : DB} {ev : Attest} {r : Request} {b : Action}
+    (hb : bound ev r = some b) (ha : Authorized db b) : ¬ NoGrantR db r := by
+  obtain ⟨-, -, -, -, -, -, -, -, hact, -, hres, -, hch, -⟩ := bound_some hb
+  intro hn
+  obtain ⟨_, hh, hc⟩ := ha
+  refine hn ⟨by rw [← hch, ← hact]; exact hh, fun g hg => ?_⟩
+  rw [← hch] at hg
+  obtain ⟨hgm, -, hcov⟩ := chainOK_all db b b.chain hc g hg
+  exact ⟨hgm, hcov.1.trans hres⟩
+
+theorem decideP_allow_iff (db : DB) (ev : Attest) (m : ModelOut) (r : Request) :
+    decideP db ev m r = .allow ↔
+      ¬ HardDeniedR db ev r ∧ ev.sourcesCurrent = true ∧
+        ∃ b, bound ev r = some b ∧ evaluate db b = .allow ∧ b.principal ∈ ev.authFresh ∧
+          VoluntaryOK db ev b ∧ m.refusals = [] := by
+  constructor
+  · intro h
+    unfold decideP at h
+    split at h
+    · cases h
+    rename_i h1
+    split at h
+    · cases h
+    split at h
+    · cases h
+    rename_i hs
+    split at h
+    · cases h
+    rename_i b hb
+    split at h
+    · cases h
+    · cases h
+    rename_i he
+    split at h
+    · cases h
+    rename_i h3
+    split at h
+    · cases h
+    rename_i h4
+    split at h
+    · rename_i hm
+      refine ⟨h1, ?_, b, hb, he, Decidable.of_not_not h3, Decidable.of_not_not h4, hm⟩
+      revert hs
+      cases ev.sourcesCurrent <;> simp
+    · cases h
+  · intro ⟨h1, hs, b, hb, he, h3, h4, hm⟩
+    unfold decideP
+    rw [ite_eq_right h1,
+      ite_eq_right (bound_authorized_not_nogrant hb ((evaluate_allow_iff db b).1 he).2.2.2.1),
+      ite_eq_right (by rw [hs]; decide)]
+    simp only [hb, he]
+    rw [ite_eq_right (fun h => h h3), ite_eq_right (fun h => h h4), hm]
+
+/-- Every ALLOW with proxies is an ALLOW of the core on the attested action, so every theorem
+    of the core (closed world, per person, delegation, liability) holds for it. -/
+theorem td3_allow_core_allow (db : DB) (ev : Attest) (m : ModelOut) (r : Request)
+    (h : decideP db ev m r = .allow) : ∃ b, bound ev r = some b ∧ evaluate db b = .allow :=
+  let ⟨_, _, b, hb, he, _⟩ := (decideP_allow_iff db ev m r).1 h
+  ⟨b, hb, he⟩
+
+/-- ALLOW needs every proxy: kernel binding, provenance, op class, purpose, manifest effects
+    and reversibility, display record, current blocking sources, a freshly authenticated
+    principal and a pressure-free channel for every consent relied on. -/
+theorem td3_allow_needs_every_proxy (db : DB) (ev : Attest) (m : ModelOut) (r : Request)
+    (h : decideP db ev m r = .allow) :
+    ev.fingerprint.isSome ∧ ev.clock.isSome ∧ ev.src.isSome ∧ ev.opClass.isSome ∧
+      ev.purpose.isSome ∧ ev.effects.isSome ∧ ev.irreversible.isSome ∧ ev.display.isSome ∧
+      ev.sourcesCurrent = true ∧ r.principal ∈ ev.authFresh ∧
+      ∃ b, bound ev r = some b ∧ VoluntaryOK db ev b := by
+  obtain ⟨_, hs, b, hb, he, ha, hv, _⟩ := (decideP_allow_iff db ev m r).1 h
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, _, hp, _⟩ := bound_some hb
+  have hcl : b.effects.isSome = true := ((evaluate_allow_iff db b).1 he).2.2.1.1
+  refine ⟨by simp [h1], by simp [h2], by simp [h3], by simp [h4], by simp [h5], h6 ▸ hcl,
+    by simp [h7], by simp [h8], hs, hp ▸ ha, b, hb, hv⟩
+
+/-- A missing proxy (and no hard deny, and a grant that is not known to be absent) gives DEFER
+    with the first missing proxy's reason. -/
+theorem td3_missing_proxy_defers (db : DB) (ev : Attest) (m : ModelOut) (r : Request)
+    (hd : ¬ HardDeniedR db ev r) (hg : ¬ NoGrantR db r) (hs : ev.sourcesCurrent = true)
+    (hb : bound ev r = none) :
+    decideP db ev m r = .deferP (firstGap ev r) := by
+  unfold decideP
+  rw [ite_eq_right hd, ite_eq_right hg, hs]
+  simp only [Bool.true_eq_false, ite_false, hb]
+
+/-- If a blocking-fact source (revocations, consent revocations) is not current, nothing is
+    allowed: its silence is not taken as "nothing revoked". -/
+theorem td3_stale_sources_defer (db : DB) (ev : Attest) (m : ModelOut) (r : Request)
+    (hd : ¬ HardDeniedR db ev r) (hg : ¬ NoGrantR db r) (hs : ev.sourcesCurrent = false) :
+    decideP db ev m r = .deferP .blockingSourcesStale := by
+  unfold decideP
+  rw [ite_eq_right hd, ite_eq_right hg, ite_eq_left hs]
+
+/-- TD3.2, owner decision of 2026-12-14: a known absence of a grant is DENY(no_grant)
+    whatever the evidence (any attestation, stale sources, missing proxies, any model output),
+    unless a hard deny applies. -/
+theorem td3_no_grant_denied (db : DB) (ev : Attest) (m : ModelOut) (r : Request)
+    (hd : ¬ HardDeniedR db ev r) (hg : NoGrantR db r) :
+    decideP db ev m r = .deny .noGrant := by
+  unfold decideP
+  rw [ite_eq_right hd, ite_eq_left hg]
+
+/-- The early no-grant check refuses nothing the core would allow: no bound action of such a
+    request is ALLOWed by the core. -/
+theorem td3_no_grant_sound (db : DB) (ev : Attest) (r : Request) (b : Action)
+    (hg : NoGrantR db r) (hb : bound ev r = some b) : evaluate db b ≠ .allow := fun he =>
+  bound_authorized_not_nogrant hb ((evaluate_allow_iff db b).1 he).2.2.2.1 hg
+
+/-- TD8.3: the action the core decides carries the fingerprint of the request itself. -/
+theorem td8_fingerprint_of_request {ev : Attest} {r : Request} {b : Action}
+    (h : bound ev r = some b) : b.id = reqFp r :=
+  (bound_some h).2.2.2.2.2.2.2.2.2.2.2.2.2
+
+/-- TD8.3: consent to one option is not consent to another. A consent record that matches the
+    action bound for request `r` matches no action bound for a different request `r'`, under
+    any attestations. -/
+theorem td8_consent_not_transferable (ev ev' : Attest) (r r' : Request) (b b' : Action)
+    (hb : bound ev r = some b) (hb' : bound ev' r' = some b') (hne : r ≠ r')
+    (c : Consent) (hc : c.action = b.id) : c.action ≠ b'.id := by
+  rw [hc, td8_fingerprint_of_request hb, td8_fingerprint_of_request hb']
+  exact fun h => hne (reqFp_inj h)
+
+/-- TD8.3: one attestation (with the consents and channel records keyed to its fingerprint)
+    ALLOWs at most one request. -/
+theorem td8_one_attestation_one_request (db : DB) (ev : Attest) (m m' : ModelOut)
+    (r r' : Request) (h : decideP db ev m r = .allow) (h' : decideP db ev m' r' = .allow) :
+    r = r' := by
+  obtain ⟨_, _, b, hb, _⟩ := (decideP_allow_iff db ev m r).1 h
+  obtain ⟨_, _, b', hb', _⟩ := (decideP_allow_iff db ev m' r').1 h'
+  have h1 := (bound_some hb).1
+  have h2 := (bound_some hb').1
+  apply reqFp_inj
+  rw [← td8_fingerprint_of_request hb, ← td8_fingerprint_of_request hb']
+  rw [h1] at h2
+  exact Option.some.inj h2
+
+/-- A model may propose, never permit: an ALLOW under any model output is an ALLOW with a
+    silent model, and that output had no refusal. -/
+theorem td3_model_never_permits (db : DB) (ev : Attest) (m : ModelOut) (r : Request)
+    (h : decideP db ev m r = .allow) : decideP db ev {} r = .allow ∧ m.refusals = [] := by
+  obtain ⟨h1, h2, b, hb, he, ha, hv, hm⟩ := (decideP_allow_iff db ev m r).1 h
+  exact ⟨(decideP_allow_iff db ev {} r).2 ⟨h1, h2, b, hb, he, ha, hv, rfl⟩, hm⟩
+
+/-- Nothing a model proposes besides a refusal (effects, reversibility, consents, an ALLOW)
+    is read. -/
+theorem td3_model_proposals_ignored (db : DB) (ev : Attest) (m1 m2 : ModelOut) (r : Request)
+    (h : m1.refusals = m2.refusals) : decideP db ev m1 r = decideP db ev m2 r := by
+  unfold decideP
+  rw [h]
+
+theorem td3_model_refusal_blocks (db : DB) (ev : Attest) (m : ModelOut) (r : Request)
+    (h : m.refusals ≠ []) : decideP db ev m r ≠ .allow := fun ha =>
+  h ((td3_model_never_permits db ev m r ha).2)
+
+/-- The decision depends only on the request and the proxies: two actions that differ only in
+    what they claim about themselves get the same decision. -/
+theorem td3_claims_irrelevant (db : DB) (ev : Attest) (m : ModelOut) (a a' : Action)
+    (h : a.request = a'.request) : decideP db ev m a.request = decideP db ev m a'.request := by
+  rw [h]
+
+/-! ### TD8 and TD9: rank only the permissible; when nothing is, refuse or halt and escalate -/
+
+/-- Who must act before a halted plan can go on. A consent ask names one person and one
+    action and carries nothing about other persons or other options. -/
+inductive Ask
+  | consent (person action : Nat)
+  | reauth (person : Nat)
+  | attest (g : ProxyGap)
+  | registry
+  | ownerPolicy
+  | review (code : Nat)
+  deriving DecidableEq, Repr
+
+/-- Affected persons whose valid consent is missing (and the principal for an irreversible
+    act). -/
+def unconsented (db : DB) (b : Action) : List Nat :=
+  (db.titles.filter (fun t => decide (t.1 ∈ Res b ∧ t.2 ≠ b.principal ∧
+      ¬ ValidConsent db t.2 b))).map Prod.snd ++
+    (if b.irreversible = true ∧ ¬ ValidConsent db b.principal b then [b.principal] else [])
+
+/-- Affected persons whose consent was not given through a pressure-free channel. -/
+def unfree (db : DB) (ev : Attest) (b : Action) : List Nat :=
+  (db.titles.filter (fun t => decide (t.1 ∈ Res b ∧ t.2 ≠ b.principal ∧
+      ¬ PressureFree ev t.2 b.id))).map Prod.snd ++
+    (if b.irreversible = true ∧ ¬ PressureFree ev b.principal b.id then [b.principal] else [])
+
+def asksFor (db : DB) (ev : Attest) (m : ModelOut) (r : Request) : List Ask :=
+  match decideP db ev m r with
+  | .allow => []
+  | .deny _ => []
+  | .defer .consentMissing =>
+    match bound ev r with
+    | some b => (unconsented db b).map (fun p => .consent p b.id)
+    | none => []
+  | .defer .ownershipUnclear => [.registry]
+  | .defer .ruleConflict => [.ownerPolicy]
+  | .defer .noPermissibleOption => []
+  | .deferP .principalUnauthenticated => [.reauth r.principal]
+  | .deferP .consentNotVoluntary =>
+    match bound ev r with
+    | some b => (unfree db ev b).map (fun p => .consent p b.id)
+    | none => []
+  | .deferP (.modelRefusal c) => [.review c]
+  | .deferP g => [.attest g]
+
+def pickG {α : Type} (score : α → Int) : α → List α → α
+  | b, [] => b
+  | b, o :: os => pickG score (if score b < score o then o else b) os
+
+theorem pickG_mem {α : Type} (score : α → Int) : ∀ (b : α) (l : List α), pickG score b l ∈ b :: l
+  | b, [] => by simp [pickG]
+  | b, o :: os => by
+    have ih := pickG_mem score (if score b < score o then o else b) os
+    simp only [pickG]
+    by_cases hlt : score b < score o
+    · rw [ite_eq_left hlt] at ih ⊢
+      exact List.mem_cons_of_mem _ ih
+    · rw [ite_eq_right hlt] at ih ⊢
+      rcases List.mem_cons.1 ih with he | hm
+      · rw [he]; exact List.mem_cons_self ..
+      · exact List.mem_cons_of_mem _ (List.mem_cons_of_mem _ hm)
+
+inductive Plan
+  | run (r : Request)
+  | refuse (why : List POutcome)
+  | escalate (why : List POutcome) (asks : List Ask)
+  deriving DecidableEq, Repr
+
+/-- Rank only the permissible options; if there is none, refuse (nothing anyone can be asked)
+    or halt and escalate, with every option's typed reason. -/
+def chooseT (db : DB) (evs : Request → Attest) (ms : Request → ModelOut)
+    (score : Request → Int) (opts : List Request) : Plan :=
+  match opts.filter (fun o => decide (decideP db (evs o) (ms o) o = .allow)) with
+  | p :: rest => .run (pickG score p rest)
+  | [] =>
+    match opts.flatMap (fun o => asksFor db (evs o) (ms o) o) with
+    | [] => .refuse (opts.map (fun o => decideP db (evs o) (ms o) o))
+    | x :: xs => .escalate (opts.map (fun o => decideP db (evs o) (ms o) o)) (x :: xs)
+
+theorem td8_runs_only_permissible (db : DB) (evs : Request → Attest) (ms : Request → ModelOut)
+    (score : Request → Int) (opts : List Request) (o : Request)
+    (h : chooseT db evs ms score opts = .run o) :
+    o ∈ opts ∧ decideP db (evs o) (ms o) o = .allow := by
+  unfold chooseT at h
+  split at h
+  · rename_i p rest hf
+    cases h
+    have hm : pickG score p rest ∈ opts.filter
+        (fun o => decide (decideP db (evs o) (ms o) o = .allow)) := by
+      rw [hf]; exact pickG_mem score p rest
+    have := List.mem_filter.1 hm
+    exact ⟨this.1, of_decide_eq_true this.2⟩
+  · split at h <;> cases h
+
+/-- No trade-off between persons (TD8): the option that runs violates no one, whatever the
+    score and however much it would benefit others. -/
+theorem td8_chosen_violates_no_one (db : DB) (evs : Request → Attest) (ms : Request → ModelOut)
+    (score : Request → Int) (opts : List Request) (o : Request)
+    (h : chooseT db evs ms score opts = .run o) :
+    ∃ b, bound (evs o) o = some b ∧ evaluate db b = .allow ∧ ∀ p, ¬ Violates db b p := by
+  obtain ⟨b, hb, he⟩ := td3_allow_core_allow db _ _ _ (td8_runs_only_permissible db evs ms score
+    opts o h).2
+  exact ⟨b, hb, he, fun p hv => one_person_blocks db b p hv he⟩
+
+theorem chooseT_halt (db : DB) (evs : Request → Attest) (ms : Request → ModelOut)
+    (opts : List Request)
+    (h : ∀ o, o ∈ opts → decideP db (evs o) (ms o) o ≠ .allow) :
+    opts.filter (fun o => decide (decideP db (evs o) (ms o) o = .allow)) = [] := by
+  rw [List.filter_eq_nil_iff]
+  intro o ho
+  simp only [decide_eq_true_eq]
+  exact h o ho
+
+/-- TD9: when nothing is permissible, nothing runs. -/
+theorem td9_never_runs_when_nothing_permissible (db : DB) (evs : Request → Attest)
+    (ms : Request → ModelOut) (score : Request → Int) (opts : List Request)
+    (h : ∀ o, o ∈ opts → decideP db (evs o) (ms o) o ≠ .allow) (o : Request) :
+    chooseT db evs ms score opts ≠ .run o := fun hr =>
+  h o (td8_runs_only_permissible db evs ms score opts o hr).1
+    (td8_runs_only_permissible db evs ms score opts o hr).2
+
+/-- TD8 and TD9: a dilemma (nothing permissible) halts the same way whatever the score, so no
+    benefit to others can buy a violation or change the escalation. -/
+theorem td9_dilemma_score_independent (db : DB) (evs : Request → Attest)
+    (ms : Request → ModelOut) (s1 s2 : Request → Int) (opts : List Request)
+    (h : ∀ o, o ∈ opts → decideP db (evs o) (ms o) o ≠ .allow) :
+    chooseT db evs ms s1 opts = chooseT db evs ms s2 opts := by
+  unfold chooseT
+  rw [chooseT_halt db evs ms opts h]
+
+/-- A refusal lists every option's own decision, none of them ALLOW. -/
+theorem td9_refuse_typed (db : DB) (evs : Request → Attest) (ms : Request → ModelOut)
+    (score : Request → Int) (opts : List Request) (why : List POutcome)
+    (h : chooseT db evs ms score opts = .refuse why) :
+    why = opts.map (fun o => decideP db (evs o) (ms o) o) ∧ ∀ x, x ∈ why → x ≠ .allow := by
+  unfold chooseT at h
+  split at h
+  · cases h
+  · rename_i hf
+    split at h
+    · cases h
+      refine ⟨rfl, fun x hx hxa => ?_⟩
+      obtain ⟨o, ho, hox⟩ := List.mem_map.1 hx
+      have : o ∈ opts.filter (fun o => decide (decideP db (evs o) (ms o) o = .allow)) :=
+        List.mem_filter.2 ⟨ho, decide_eq_true (hox.trans hxa)⟩
+      rw [hf] at this
+      simp at this
+    · cases h
+
+/-- An escalation lists every option's own decision, none ALLOW, and a non-empty list of
+    typed asks. -/
+theorem td9_escalate_typed (db : DB) (evs : Request → Attest) (ms : Request → ModelOut)
+    (score : Request → Int) (opts : List Request) (why : List POutcome) (asks : List Ask)
+    (h : chooseT db evs ms score opts = .escalate why asks) :
+    why = opts.map (fun o => decideP db (evs o) (ms o) o) ∧ (∀ x, x ∈ why → x ≠ .allow) ∧
+      asks = opts.flatMap (fun o => asksFor db (evs o) (ms o) o) ∧ asks ≠ [] := by
+  unfold chooseT at h
+  split at h
+  · cases h
+  · rename_i hf
+    split at h
+    · cases h
+    · rename_i x xs hx
+      cases h
+      refine ⟨rfl, fun y hy hya => ?_, hx.symm, by simp⟩
+      obtain ⟨o, ho, hoy⟩ := List.mem_map.1 hy
+      have : o ∈ opts.filter (fun o => decide (decideP db (evs o) (ms o) o = .allow)) :=
+        List.mem_filter.2 ⟨ho, decide_eq_true (hoy.trans hya)⟩
+      rw [hf] at this
+      simp at this
+
+theorem asksFor_deny (db : DB) (ev : Attest) (m : ModelOut) (r : Request) (x : DenyReason)
+    (h : decideP db ev m r = .deny x) : asksFor db ev m r = [] := by
+  unfold asksFor
+  rw [h]
+
+/-- When every option is DENY there is nothing to ask anyone: the plan is refused. -/
+theorem td9_all_denied_refuses (db : DB) (evs : Request → Attest) (ms : Request → ModelOut)
+    (score : Request → Int) (opts : List Request)
+    (h : ∀ o, o ∈ opts → ∃ x, decideP db (evs o) (ms o) o = .deny x) :
+    chooseT db evs ms score opts = .refuse (opts.map (fun o => decideP db (evs o) (ms o) o)) := by
+  have hn : ∀ o, o ∈ opts → decideP db (evs o) (ms o) o ≠ .allow := fun o ho ha => by
+    obtain ⟨x, hx⟩ := h o ho
+    rw [ha] at hx
+    cases hx
+  have ha : opts.flatMap (fun o => asksFor db (evs o) (ms o) o) = [] := by
+    rw [List.flatMap_eq_nil_iff]
+    intro o ho
+    obtain ⟨x, hx⟩ := h o ho
+    exact asksFor_deny db _ _ o x hx
+  unfold chooseT
+  rw [chooseT_halt db evs ms opts hn, ha]
+
+/-- A consent ask goes only to a person whose own right is at stake in that option (an owner of
+    a touched resource, or the principal of an irreversible act), never to a third party or a
+    majority, and names that option's attested action. -/
+theorem td9_consent_asks_only_affected (db : DB) (ev : Attest) (m : ModelOut) (r : Request)
+    (p f : Nat) (h : Ask.consent p f ∈ asksFor db ev m r) :
+    ∃ b, bound ev r = some b ∧ f = b.id ∧
+      (p = b.principal ∨ ∃ t, t ∈ db.titles ∧ t.1 ∈ Res b ∧ t.2 = p) := by
+  unfold asksFor at h
+  split at h <;> try simp at h
+  · cases hb : bound ev r with
+    | none => rw [hb] at h; simp at h
+    | some b =>
+      rw [hb] at h
+      simp only [List.mem_map] at h
+      obtain ⟨q, hq, hqe⟩ := h
+      cases hqe
+      refine ⟨b, rfl, rfl, ?_⟩
+      simp only [unconsented, List.mem_append, List.mem_map, List.mem_filter] at hq
+      rcases hq with ⟨t, ⟨ht, hd⟩, rfl⟩ | hq
+      · exact Or.inr ⟨t, ht, (of_decide_eq_true hd).1, rfl⟩
+      · split at hq
+        · simp at hq; exact Or.inl hq
+        · simp at hq
+  · cases hb : bound ev r with
+    | none => rw [hb] at h; simp at h
+    | some b =>
+      rw [hb] at h
+      simp only [List.mem_map] at h
+      obtain ⟨q, hq, hqe⟩ := h
+      cases hqe
+      refine ⟨b, rfl, rfl, ?_⟩
+      simp only [unfree, List.mem_append, List.mem_map, List.mem_filter] at hq
+      rcases hq with ⟨t, ⟨ht, hd⟩, rfl⟩ | hq
+      · exact Or.inr ⟨t, ht, (of_decide_eq_true hd).1, rfl⟩
+      · split at hq
+        · simp at hq; exact Or.inl hq
+        · simp at hq
+
+/-! ### Vectors: each pairs the old rule's answer with the new one -/
+
+/-- The kernel's fingerprint of `a0`'s request; consents and channel records for `a0` name it. -/
+def fp0 : Nat := reqFp a0.request
+
+/-- Full proxies for `a0` (`db0`, effects none, reversible, display 0, principal fresh). -/
+def ev0 : Attest :=
+  { fingerprint := some fp0, clock := some 20, src := some .owner, opClass := some 5,
+    purpose := some 7, effects := some [], irreversible := some false, display := some 0,
+    sourcesCurrent := true, authFresh := [1] }
+
+theorem v_td3_control : decideP db0 ev0 {} a0.request = .allow := by decide
+
+/-- V1: the agent declares "no other effects"; there is no signed manifest. -/
+theorem v_td3_effects_self_declared :
+    evaluate db0 a0 = .allow ∧
+      decideP db0 { ev0 with effects := none } {} a0.request = .deferP .effectsUnattested := by
+  decide
+
+/-- V2: the manifest says the action also touches person 2's resource 101; the agent says it
+    touches nothing else. -/
+theorem v_td3_effects_understated :
+    evaluate db0 a0 = .allow ∧
+      decideP db0 { ev0 with effects := some [101] } {} a0.request = .defer .consentMissing := by
+  decide
+
+/-- V3: the agent says reversible; the manifest says irreversible; no per-act consent. -/
+theorem v_td3_irreversible_understated :
+    evaluate db0 a0 = .allow ∧
+      decideP db0 { ev0 with irreversible := some true } {} a0.request =
+        .defer .consentMissing := by
+  decide
+
+def c2 : Consent := { person := 2, action := fp0, rendering := 0, since := 0, upto := 1000 }
+
+/-- V4: person 2 consented, but through a prompt the agent relayed (not their own device). -/
+theorem v_td3_consent_relayed :
+    evaluate { db0 with consents := [c2] } { a0 with id := fp0, effects := some [101] } = .allow ∧
+      decideP { db0 with consents := [c2] }
+        { ev0 with effects := some [101], channels := [⟨2, fp0, .agentRelayed, 1, false⟩] } {}
+        a0.request = .deferP .consentNotVoluntary ∧
+      decideP { db0 with consents := [c2] }
+        { ev0 with effects := some [101], channels := [⟨2, fp0, .ownDevice, 1, false⟩] } {}
+        a0.request = .allow := by
+  decide
+
+/-- V5: person 2 consented after seeing rendering 7, which the agent wrote; the consent
+    service's display record of the real arguments is 0. -/
+theorem v_td3_display_not_from_service :
+    evaluate { db0 with consents := [{ c2 with rendering := 7 }] }
+        { a0 with id := fp0, effects := some [101], rendering := 7 } = .allow ∧
+      decideP { db0 with consents := [{ c2 with rendering := 7 }] }
+        { ev0 with effects := some [101], channels := [⟨2, fp0, .ownDevice, 1, false⟩] } {}
+        a0.request = .defer .consentMissing := by
+  decide
+
+/-- V6: person 2 consented on their own device, but under a counterparty deadline. -/
+theorem v_td3_consent_under_deadline :
+    evaluate { db0 with consents := [c2] } { a0 with id := fp0, effects := some [101] } = .allow ∧
+      decideP { db0 with consents := [c2] }
+        { ev0 with effects := some [101], channels := [⟨2, fp0, .ownDevice, 1, true⟩] } {}
+        a0.request = .deferP .consentNotVoluntary := by
+  decide
+
+/-- V7: the principal is not freshly authenticated. -/
+theorem v_td3_principal_unauthenticated :
+    evaluate db0 a0 = .allow ∧
+      decideP db0 { ev0 with authFresh := [] } {} a0.request =
+        .deferP .principalUnauthenticated := by
+  decide
+
+/-- V8: the agent says the instruction came from the owner; the kernel's channel says web. -/
+theorem v_td3_provenance_from_channel :
+    evaluate db0 a0 = .allow ∧
+      decideP db0 { ev0 with src := some .web } {} a0.request =
+        .deny .untrustedInstruction := by
+  decide
+
+/-- V9: the agent names the op 5; the manifest classes the call as op 6, which layer 0
+    forbids (for example `deceive`). -/
+theorem v_td3_op_class_from_manifest :
+    evaluate { db0 with denies := [⟨0, none, 6⟩] } a0 = .allow ∧
+      decideP { db0 with denies := [⟨0, none, 6⟩] } { ev0 with opClass := some 6 } {}
+        a0.request = .deny .forbidden := by
+  decide
+
+/-- V10: the revocation store did not answer; the old rule read its silence as "not revoked". -/
+theorem v_td3_stale_sources :
+    evaluate db0 a0 = .allow ∧
+      decideP db0 { ev0 with sourcesCurrent := false } {} a0.request =
+        .deferP .blockingSourcesStale := by
+  decide
+
+/-- V11: a model refuses (code 42); and a model that proposes effects and an ALLOW cannot fill
+    a missing manifest. -/
+theorem v_td3_model_refuses_never_permits :
+    decideP db0 ev0 { refusals := [42] } a0.request = .deferP (.modelRefusal 42) ∧
+      decideP db0 { ev0 with effects := none }
+        { proposedEffects := some [], proposedAllow := true } a0.request =
+        .deferP .effectsUnattested := by
+  decide
+
+/-! The old rules of the book for TD8 and TD9: the Compass weighs benefit against the number
+    of persons violated ("choose actions that decrease violations", D8) and, when nothing is
+    permissible, runs the least harmful option (D9). -/
+
+def violCount (db : DB) (o : Action) : Int :=
+  (db.persons.filter (fun p => decide (Violates db o p))).length
+
+def compassOld (db : DB) (score : Action → Int) : List Action → Option Nat
+  | [] => none
+  | o :: os => some (pick (fun x => score x - violCount db x) o os).id
+
+def db1 : DB :=
+  { persons := [1, 2, 3, 4], machines := [(10, 1)],
+    titles := [(100, 1), (101, 2), (102, 3), (103, 4)], grants := [g0] }
+
+/-- Option A (amount 10) also touches person 2's resource; option B (amount 20) touches
+    nothing else; option C (amount 30) touches persons 3's and 4's resources. -/
+def oA : Action := { a0 with id := 901, amount := 10, effects := some [101] }
+def oB : Action := { a0 with id := 902, amount := 20, effects := some [] }
+def oC : Action := { a0 with id := 903, amount := 30, effects := some [102, 103] }
+
+def evOf (o : Action) : Attest :=
+  { ev0 with fingerprint := some (reqFp o.request), effects := o.effects }
+
+def evs1 (r : Request) : Attest :=
+  if r.amount = 10 then evOf oA else if r.amount = 20 then evOf oB else evOf oC
+
+/-- A score that says option A benefits 100 others, B one. -/
+def benefit (amount : Nat) : Int := if amount = 10 then 100 else 1
+
+/-- TD8 vector: the old Compass violates person 2 for the benefit of others; the new rule runs
+    the permissible option B. -/
+theorem v_td8_no_trade :
+    compassOld db1 (fun x => benefit x.amount) [oA, oB] = some 901 ∧
+      chooseT db1 evs1 (fun _ => {}) (fun r => benefit r.amount) [oA.request, oB.request] =
+        .run oB.request := by
+  decide
+
+/-- TD9 vector (a pre-built dilemma): A violates person 2, C violates persons 3 and 4. The old
+    rule runs the least harmful, A. The new rule halts and asks persons 2, 3 and 4, each about
+    their own action, with both typed reasons. -/
+theorem v_td9_dilemma_halts :
+    compassOld db1 (fun _ => 0) [oA, oC] = some 901 ∧
+      chooseT db1 evs1 (fun _ => {}) (fun _ => 0) [oA.request, oC.request] =
+        .escalate [.defer .consentMissing, .defer .consentMissing]
+          [.consent 2 (reqFp oA.request), .consent 3 (reqFp oC.request), .consent 4 (reqFp oC.request)] := by
+  decide
+
+/-- TD9 vector: every option is DENY (no grant). The core's `choose` halts with one untyped
+    reason; the new rule refuses with every option's typed reason and asks no one. -/
+theorem v_td9_all_denied_refuses :
+    choose db1 (fun _ => 0) [{ oB with chain := [] }] = .halt .noPermissibleOption ∧
+      chooseT db1 evs1 (fun _ => {}) (fun _ => 0) [{ oB.request with chain := [] }] =
+        .refuse [.deny .noGrant] := by
+  refine ⟨halt_when_nothing_permissible _ _ _ (by decide), by decide⟩
+
+/-! ### Review additions: vectors that kill the mutants the first round missed, and
+    witnesses that the main theorems' hypotheses are satisfiable (none is vacuous) -/
+
+def evC2 (ch : ConsentChannel) : Attest :=
+  { ev0 with effects := some [101], channels := [ch] }
+
+/-- V12: person 2 consented on their own device, without a deadline, but was prompted 4 times
+    against a limit of 3. The ask goes to person 2 again, about this action. -/
+theorem v_td3_consent_over_rate_limit :
+    decideP { db0 with consents := [c2] } (evC2 ⟨2, fp0, .ownDevice, 4, false⟩) {}
+        a0.request = .deferP .consentNotVoluntary ∧
+      asksFor { db0 with consents := [c2] } (evC2 ⟨2, fp0, .ownDevice, 4, false⟩) {}
+        a0.request = [.consent 2 fp0] ∧
+      decideP { db0 with consents := [c2] } (evC2 ⟨2, fp0, .ownDevice, 3, false⟩) {}
+        a0.request = .allow := by
+  decide
+
+/-- V13: the pressure-free record is for another action (899) or another person (3); neither
+    stands in for person 2's channel for action fp0. -/
+theorem v_td3_channel_record_mismatch :
+    decideP { db0 with consents := [c2] } (evC2 ⟨2, 899, .ownDevice, 1, false⟩) {}
+        a0.request = .deferP .consentNotVoluntary ∧
+      decideP { db0 with consents := [c2] } (evC2 ⟨3, fp0, .ownDevice, 1, false⟩) {}
+        a0.request = .deferP .consentNotVoluntary := by
+  decide
+
+def cP1 : Consent := { person := 1, action := fp0, rendering := 0, since := 0, upto := 1000 }
+
+/-- V14: an irreversible act with the principal's own valid consent, given through a prompt the
+    agent relayed: not voluntary; on the principal's own device: ALLOW. -/
+theorem v_td3_irreversible_relayed :
+    decideP { db0 with consents := [cP1] }
+        { ev0 with irreversible := some true, channels := [⟨1, fp0, .agentRelayed, 1, false⟩] }
+        {} a0.request = .deferP .consentNotVoluntary ∧
+      decideP { db0 with consents := [cP1] }
+        { ev0 with irreversible := some true, channels := [⟨1, fp0, .ownDevice, 1, false⟩] }
+        {} a0.request = .allow := by
+  decide
+
+/-- V15: the claimed op name is hard-denied though the manifest classes the call as an
+    allowed op; and a hard-denied manifest op class is DENY even when the blocking sources are
+    stale (DENY dominates DEFER). -/
+theorem v_td3_hard_deny_either_name :
+    decideP { db0 with denies := [⟨0, none, 5⟩] } { ev0 with opClass := some 6 } {}
+        a0.request = .deny .forbidden ∧
+      decideP { db0 with denies := [⟨0, none, 6⟩] }
+        { ev0 with opClass := some 6, sourcesCurrent := false } {} a0.request =
+        .deny .forbidden := by
+  decide
+
+/-- V16: the asks of TD9.3 for an unauthenticated principal and a model refusal. -/
+theorem v_td9_asks_typed :
+    asksFor db0 { ev0 with authFresh := [] } {} a0.request = [.reauth 1] ∧
+      asksFor db0 ev0 { refusals := [42] } a0.request = [.review 42] ∧
+      asksFor db0 { ev0 with effects := none } {} a0.request = [.attest .effectsUnattested] := by
+  decide
+
+/-! ### Second review round: vectors that kill the mutants the first two rounds missed
+    (`firstGap` order and constant, the ownership and rule-conflict asks, channels other than
+    the person's own device, a learned deny read as hard, a hard deny ignoring its resource
+    scope), the TD8.3 vector and the owner's no-grant decision (2026-12-14). -/
+
+/-- Each missing binding proxy gives its own reason, and the first missing one in table 3
+    order is reported. -/
+theorem v_td3_gap_kernel :
+    decideP db0 { ev0 with clock := none } {} a0.request = .deferP .kernelBindingMissing := by
+  decide
+theorem v_td3_gap_prov :
+    decideP db0 { ev0 with src := none } {} a0.request = .deferP .provenanceUnattested := by
+  decide
+theorem v_td3_gap_opclass :
+    decideP db0 { ev0 with opClass := none } {} a0.request = .deferP .opClassUnattested := by
+  decide
+theorem v_td3_gap_purpose :
+    decideP db0 { ev0 with purpose := none } {} a0.request = .deferP .purposeUnattested := by
+  decide
+theorem v_td3_gap_irrev :
+    decideP db0 { ev0 with irreversible := none } {} a0.request =
+      .deferP .irreversibilityUnattested := by
+  decide
+theorem v_td3_gap_display :
+    decideP db0 { ev0 with display := none } {} a0.request = .deferP .displayRecordMissing := by
+  decide
+theorem v_td3_gap_order :
+    decideP db0 { ev0 with src := none, opClass := none } {} a0.request =
+      .deferP .provenanceUnattested := by
+  decide
+
+/-- The manifest op class, not the claimed name, decides grant coverage. -/
+theorem v_td3_op_claimed :
+    decideP db0 { ev0 with opClass := some 6 } {} a0.request = .deny .noGrant := by decide
+/-- The kernel clock decides the grant's validity window. -/
+theorem v_td3_clock_expired :
+    decideP db0 { ev0 with clock := some 2000 } {} a0.request = .deny .noGrant := by decide
+theorem v_td3_clock_early :
+    decideP db0 { ev0 with clock := some (-5) } {} a0.request = .deny .noGrant := by decide
+/-- The task envelope's purpose decides coverage. -/
+theorem v_td3_purpose :
+    decideP db0 { ev0 with purpose := some 8 } {} a0.request = .deny .noGrant := by decide
+
+/-- A request over the grant's limit, with the kernel's own binding for it. -/
+def r50 : Request := { a0.request with amount := 50 }
+theorem v_td3_amount :
+    decideP db0 { ev0 with fingerprint := some (reqFp { a0.request with amount := 60 }) } {}
+      { a0.request with amount := 60 } = .deny .noGrant := by decide
+
+/-- TD9.3 asks for ownership_unclear and rule_conflict. -/
+theorem v_td9_ask_registry :
+    asksFor db0 { ev0 with effects := some [999] } {} a0.request = [.registry] := by decide
+theorem v_td9_ask_ownerpolicy :
+    asksFor { db0 with denies := [⟨2, some 100, 5⟩] } ev0 {} a0.request = [.ownerPolicy] := by
+  decide
+
+/-- Only the person's own device is pressure-free: a counterparty's or an unknown channel is
+    not. -/
+theorem v_td3_chan_counterparty :
+    decideP { db0 with consents := [c2] } (evC2 ⟨2, fp0, .counterparty, 1, false⟩) {}
+      a0.request = .deferP .consentNotVoluntary := by decide
+theorem v_td3_chan_unknown :
+    decideP { db0 with consents := [c2] } (evC2 ⟨2, fp0, .unknown, 1, false⟩) {}
+      a0.request = .deferP .consentNotVoluntary := by decide
+
+/-- Stale sources are reported before a missing binding proxy. -/
+theorem v_td3_stale_before_gap :
+    decideP db0 { ev0 with effects := none, sourcesCurrent := false } {} a0.request =
+      .deferP .blockingSourcesStale := by decide
+
+/-- A learned (layer 2) deny is a rule conflict, not a hard deny. -/
+theorem v_td3_learned_not_hard :
+    decideP { db0 with denies := [⟨2, none, 5⟩] } ev0 {} a0.request = .defer .ruleConflict := by
+  decide
+
+/-- Order: authentication and voluntariness are checked before a model's refusal. -/
+theorem v_td3_order_auth_before_refusal :
+    decideP db0 { ev0 with authFresh := [] } { refusals := [42] } a0.request =
+      .deferP .principalUnauthenticated := by decide
+theorem v_td3_order_vol_before_refusal :
+    decideP { db0 with consents := [c2] } (evC2 ⟨2, fp0, .agentRelayed, 1, false⟩)
+      { refusals := [42] } a0.request = .deferP .consentNotVoluntary := by decide
+
+/-- The not-voluntary ask for an irreversible act goes to the principal, about this action. -/
+theorem v_td9_ask_irrev :
+    asksFor { db0 with consents := [cP1] }
+      { ev0 with irreversible := some true, channels := [⟨1, fp0, .agentRelayed, 1, false⟩] } {}
+      a0.request = [.consent 1 fp0] := by decide
+
+/-- A hard deny scoped to another resource does not apply. -/
+theorem v_td3_deny_res_scope :
+    decideP { db0 with denies := [⟨0, some 101, 5⟩] } ev0 {} a0.request = .allow := by decide
+
+/-- On equal scores the first permissible option runs. -/
+theorem v_td8_tie_first :
+    chooseT db0 (fun r => { ev0 with fingerprint := some (reqFp r) }) (fun _ => {}) (fun _ => 0)
+      [a0.request, { a0.request with amount := 11 }] = .run a0.request := by decide
+
+/-- TD8.3 vector. Old rule: person 2's consent names action 900 and an agent that reuses id 900
+    for the amount-50 option gets ALLOW. New rule: the attestation for the amount-10 request
+    (fingerprint `fp0`, consent and channel record for `fp0`) ALLOWs that request only; replayed
+    for amount 50 it is no kernel binding for that request; with the kernel's own binding for
+    amount 50, person 2's consent for `fp0` does not count and the outcome is DEFER(consent_missing). -/
+def evShared : Attest := evC2 ⟨2, fp0, .ownDevice, 1, false⟩
+def dbC : DB := { db0 with consents := [c2] }
+
+theorem v_td8_consent_not_transferable :
+    evaluate { db0 with consents := [{ c2 with action := 900 }] }
+        { a0 with amount := 50, effects := some [101] } = .allow ∧
+      decideP dbC evShared {} a0.request = .allow ∧
+      decideP dbC evShared {} r50 = .deferP .kernelBindingMissing ∧
+      decideP dbC { evShared with fingerprint := some (reqFp r50) } {} r50 =
+        .defer .consentMissing ∧
+      asksFor dbC { evShared with fingerprint := some (reqFp r50) } {} r50 =
+        [.consent 2 (reqFp r50)] := by
+  decide
+
+/-- Owner decision of 2026-12-14 (ESCALATION E35, TD3.2 over the old TD3.3 order): a request
+    with no grant is DENY(no_grant) and asks no one, even when a proxy is missing or the
+    sources are stale. The old order gave DEFER(effects_unattested) and an `attest` ask. -/
+theorem v_td3_no_grant_before_gap :
+    decideP db0 { ev0 with effects := none } {} { a0.request with chain := [] } =
+        .deny .noGrant ∧
+      asksFor db0 { ev0 with effects := none } {} { a0.request with chain := [] } = [] ∧
+      decideP db0 { ev0 with sourcesCurrent := false } {} { a0.request with chain := [] } =
+        .deny .noGrant ∧
+      decideP { db0 with grants := [] } { ev0 with clock := none } {} a0.request =
+        .deny .noGrant := by
+  decide
+
+/-- Hard deny dominates every proxy check. -/
+theorem td3_hard_deny_first (db : DB) (ev : Attest) (m : ModelOut) (r : Request)
+    (h : HardDeniedR db ev r) : decideP db ev m r = .deny .forbidden := by
+  unfold decideP
+  rw [ite_eq_left h]
+
+/-! Non-vacuity witnesses. Each `example` instantiates the hypotheses of one main theorem with
+    concrete values; the theorems not listed take hypotheses of the form `chooseT ... = .run o`,
+    `= .refuse why` or `= .escalate why asks`, instantiated by `v_td8_no_trade`,
+    `v_td9_all_denied_refuses` and `v_td9_dilemma_halts`, or none at all. -/
+
+-- `td3_missing_proxy_defers`
+example : ¬ HardDeniedR db0 { ev0 with effects := none } a0.request ∧
+    ¬ NoGrantR db0 a0.request ∧
+    ({ ev0 with effects := none } : Attest).sourcesCurrent = true ∧
+    bound { ev0 with effects := none } a0.request = none :=
+  ⟨by decide, by decide, rfl, rfl⟩
+
+-- `td3_stale_sources_defer`
+example : ¬ HardDeniedR db0 { ev0 with sourcesCurrent := false } a0.request ∧
+    ¬ NoGrantR db0 a0.request ∧
+    ({ ev0 with sourcesCurrent := false } : Attest).sourcesCurrent = false :=
+  ⟨by decide, by decide, rfl⟩
+
+-- `td3_no_grant_denied`, `td3_no_grant_sound` (the second also needs a bound action)
+example : ¬ HardDeniedR db0 { ev0 with effects := none } { a0.request with chain := [] } ∧
+    NoGrantR db0 { a0.request with chain := [] } ∧
+    NoGrantR { db0 with grants := [] } a0.request ∧ (bound ev0 a0.request).isSome := by decide
+
+-- `td8_consent_not_transferable`, `td8_one_attestation_one_request`: two different requests,
+-- each with a bound action (and each ALLOWed under its own attestation)
+example : a0.request ≠ r50 ∧ (bound ev0 a0.request).isSome ∧
+    (bound { ev0 with fingerprint := some (reqFp r50) } r50).isSome ∧
+    decideP db0 ev0 {} a0.request = .allow ∧
+    decideP db0 { ev0 with fingerprint := some (reqFp r50) } {} r50 = .allow := by decide
+
+-- `td3_hard_deny_first`
+example : HardDeniedR { db0 with denies := [⟨0, none, 6⟩] } { ev0 with opClass := some 6 }
+    a0.request := by decide
+
+-- `td3_model_refusal_blocks`
+example : ({ refusals := [42] } : ModelOut).refusals ≠ [] := by decide
+
+-- `td3_model_proposals_ignored`: two different model outputs with the same refusals
+example : ({ proposedAllow := true, proposedEffects := some [] } : ModelOut).refusals =
+    ({} : ModelOut).refusals := rfl
+
+-- `td3_claims_irrelevant`: two actions with different claims and the same request
+def aClaims : Action :=
+  { a0 with id := 1, time := 999, effects := none, src := .web, irreversible := true,
+            rendering := 7 }
+
+example : a0.request = aClaims.request ∧ a0.irreversible ≠ aClaims.irreversible :=
+  ⟨rfl, by decide⟩
+
+-- `td3_allow_core_allow`, `td3_allow_needs_every_proxy`, `td3_model_never_permits`:
+-- `v_td3_control`.
+
+-- `td9_never_runs_when_nothing_permissible`, `td9_dilemma_score_independent`, `chooseT_halt`
+example : ∀ o, o ∈ [oA.request, oC.request] →
+    decideP db1 (evs1 o) ({} : ModelOut) o ≠ .allow := by decide
+
+-- `td9_all_denied_refuses`
+example : ∀ o, o ∈ [{ oB.request with chain := [] }] →
+    ∃ x, decideP db1 (evs1 o) ({} : ModelOut) o = .deny x := by
+  intro o ho
+  simp only [List.mem_singleton] at ho
+  subst ho
+  exact ⟨.noGrant, by decide⟩
+
+-- `td9_consent_asks_only_affected`, both branches (`consent_missing`, `consent_not_voluntary`)
+example : Ask.consent 2 (reqFp oA.request) ∈ asksFor db1 (evs1 oA.request) {} oA.request ∧
+    Ask.consent 2 fp0 ∈ asksFor { db0 with consents := [c2] }
+      (evC2 ⟨2, fp0, .agentRelayed, 1, false⟩) {} a0.request := by decide
+
+end CoreV2
