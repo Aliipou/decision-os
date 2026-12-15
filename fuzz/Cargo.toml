@@ -1,0 +1,38 @@
+# Red team (findings/sign.md): fuzz targets for dos_core::sign.
+# Own workspace so it is not a member of the main one.
+[package]
+name = "dos-core-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+dos-core = { path = "../crates/dos-core" }
+curve25519-dalek = { version = "=4.1.3", default-features = false }
+
+[workspace]
+
+[[bin]]
+name = "sign_from_bytes"
+path = "fuzz_targets/sign_from_bytes.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sign_from_hex"
+path = "fuzz_targets/sign_from_hex.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sign_verify"
+path = "fuzz_targets/sign_verify.rs"
+test = false
+doc = false
+bench = false
