@@ -8,5 +8,7 @@
 /scripts/check-protected.sh      @Aliipou
 /.github/CODEOWNERS              @Aliipou
 /.github/workflows/protected.yml @Aliipou
+/.github/workflows/  @Aliipou
+/.github/oracle-freeze           @Aliipou
 /spec/MODEL.md                   @Aliipou
 /spec/INVARIANT_MAP.md           @Aliipou
