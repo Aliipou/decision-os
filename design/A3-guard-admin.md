@@ -104,6 +104,39 @@ through both the `Bash` and `PowerShell` tool names):
    which branch is checked out there, so it treats it as main. Name the branch.
 7. `branches/<b>/rename` through `gh api`.
 
+## Review round 3 (2026-12-15): fail closed on what cannot be parsed
+
+An independent review proved 23 more findings (`tests/kit/test_guard_review_round3.py`,
+copied unchanged apart from the repo path). The lead's decision: stop patching a blocklist
+case by case. The guard now:
+
+- Splits commands with its own quote-aware scanner, once as bash and once as PowerShell
+  (refuse if either reading refuses). It removes line continuations (`\<newline>`,
+  backtick-newline), splits on unquoted `; & | newline < > )`, and checks the bodies of
+  `$( )`, backtick and `( )` substitutions/subshells as commands of their own. A
+  substitution is replaced by a placeholder, so `$(gh auth token)` does not make a `curl`
+  segment a gh call.
+- Marks each word as dynamic when the shell would rewrite it (variable, substitution,
+  expression, splat, glob, brace expansion outside single quotes). Single-quoted text is
+  literal, so a GraphQL read with `$owner` inside single quotes is allowed.
+- Refuses when the program itself is a variable, expression or call-operator target and the
+  command mentions push, merge, refs, tags, oracle, main, the API host or GraphQL.
+- Recurses into `bash -c`, `cmd /c`, `powershell -Command`, `Start-Process` payloads; refuses
+  inline interpreter code (`python -c`, `node -e`, ...) that mentions those words; refuses
+  `powershell -EncodedCommand` (any prefix) outright.
+- Matches any API host spelling (case, trailing dot, port, userinfo).
+- Refuses glob refspecs whose destination matches `refs/heads/main` (`refs/heads/kit/*`
+  stays allowed, a round-1 case), `git branch -f|-m|-d main`, `checkout -B main`, and
+  `git update-ref` on main, `origin/main` or HEAD.
+- Free text (`--subject`, `--body`, `-m`) is not read for expansion.
+
+`check-protected.sh` now compares with `origin/main` from a fresh fetch, never the local main,
+and fails closed when there is no origin/main.
+
+**A command-text guard cannot be complete.** Anything the agent writes to a file and runs, or
+builds at run time, is out of its sight. The real control is E1/E7 option 1: agents push with
+a non-admin token, so GitHub's own rules bind them.
+
 Still not seen (by design, stated): a script file, a value built from pieces at run time
 (`$u = 'https://api.github.com/...prot' + 'ection'`), and any other program the agent writes.
 The real control remains a non-admin agent account (E1/E7 option 1).

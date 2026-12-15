@@ -249,11 +249,23 @@ GRAPHQL_WRITE = re.compile(
     r"\b(create|update|delete)\w*(BranchProtectionRule|RepositoryRuleset|Refs?)\b|"
     r"\b(mergePullRequest|mergeBranch|createCommitOnBranch|updateRepository)\b|refs/tags/oracle-v",
     re.I)
-API_URL = re.compile(r"api\.github\.com/+([^\s'\"<>|;]*)", re.I)
-# Text the shell rewrites before the program sees it: variables, substitution, PowerShell
-# expressions `(...)`, bash brace expansion `{a,b}` / `{1..2}`, and globs `?` / `[...]`
-# (a file named `--admin` turns `--adm?n` into `--admin`).
-EXPANSION = re.compile(r"\$|`|%\w+%|^@|@\(|\(|\{[^}]*(,|\.\.)|[?\[]")
+# Any spelling of the API host: case, a trailing dot, a port, userinfo.
+API_URL = re.compile(r"(?:[\w.%-]*@)?api\.github\.com\.?(?::\d*)?/+([^\s'\"<>|;]*)", re.I)
+# Words that make a command worth reading when its program cannot be read (a variable, an
+# expression) or when it is inline code for an interpreter.
+SENSITIVE = re.compile(
+    r"\bpush\b|\bmerge\b|refs/|\btags?\b|oracle|(^|[\s:/'\"])(main|master)\b|api\.github|"
+    r"graphql|--admin|update-ref|protection|ruleset", re.I)
+SHELL_RUNNERS = {"bash", "sh", "zsh", "dash", "ksh", "fish", "cmd", "powershell", "pwsh", "wsl",
+                 "busybox"}
+SHELL_PAYLOAD_FLAGS = ("-c", "/c", "/k", "/r", "-command", "-com", "-comm", "-comma",
+                       "-comman", "-co")
+INTERPRETERS = {"python", "python3", "py", "node", "deno", "bun", "ruby", "perl", "php", "lua",
+                "osascript", "jshell"}
+INTERP_FLAGS = ("-c", "-e", "-E", "--eval", "-p", "--print", "-r")
+START_PROCESS = {"start-process", "saps", "start"}
+PROG_PREFIX = {"{", "!", "time", "env", "exec", "command", "nohup", "sudo", "if", "then", "do",
+               "else", "elif", "while", "until", "xargs", "call", "&", "."}
 GIT_CONFIG_ENV = re.compile(r"GIT_CONFIG_", re.I)
 DANGEROUS_GIT_KEY = re.compile(
     r"^(alias\.|push\.|include\.|includeif\.|remote\.[^=\s]*\.(push|mirror)\b)", re.I)
@@ -307,23 +319,160 @@ def flat(s: str) -> str:
     return s
 
 
-def _tokenizations(segment: str) -> list[list[str]]:
-    """Two readings of one segment; the checks run on both and refuse if either refuses.
+class Tok(str):
+    """A shell word after quote removal. `dyn` is True when the shell would rewrite it before
+    the program sees it: a variable, a substitution, a PowerShell expression, a splat, a glob
+    (`?`, `[`) or a brace expansion outside single quotes. Such a word cannot be read."""
+    dyn: bool = False
 
-    1. POSIX shlex, then every token split again on whitespace and commas: a quoted string
-       handed to another runner (`bash -c '...'`, `cmd /c "..."`, `Start-Process git
-       -ArgumentList 'push','origin',...`) is read as the command it contains.
-    2. Plain split with backslashes kept as path separators, so `C:\\tools\\gh.exe` is seen
-       as gh (POSIX shlex turns it into `C:toolsgh.exe`).
+
+def _tok(text: str, is_dyn: bool) -> Tok:
+    t = Tok(text)
+    t.dyn = is_dyn
+    return t
+
+
+def dyn(a: str) -> bool:
+    return bool(getattr(a, "dyn", False))
+
+
+def _match_paren(s: str, i: int) -> int:
+    """Index of the `)` closing the `(` at s[i] (quotes respected), or len(s)."""
+    depth, q, j = 0, None, i
+    while j < len(s):
+        c = s[j]
+        if q:
+            if c == q:
+                q = None
+        elif c in "'\"":
+            q = c
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                return j
+        j += 1
+    return len(s)
+
+
+SEPARATORS = set(";&|\n<>")
+
+
+def _scan(cmd: str, mode: str) -> tuple[list[list[Tok]], list[str]]:
+    """Split `cmd` the way `mode` ("bash" or "ps") would: segments of words, plus the bodies
+    of `$( )`, backtick and `( )` substitutions/subshells, which the caller checks as commands
+    of their own. Separators are unquoted `; & | newline < >` and `)`; line continuations
+    (`\\<newline>` in bash, backtick-newline in PowerShell) are removed; in PowerShell an
+    unquoted comma separates array elements. The substitution itself is replaced by a dynamic
+    placeholder, so a `gh` inside `$(gh auth token)` does not make the outer segment a gh call.
     """
-    try:
-        posix = shlex.split(segment, posix=True)
-    except ValueError:
-        posix = segment.split()
-    # Keep `{a,b}` whole so EXPANSION still sees the brace expansion.
-    first = [p for t in posix for p in re.split(r"\s+" if "{" in t else r"[\s,]+", t) if p]
-    plain = [p for p in re.split(r"[\s,]+", re.sub(r"['\"]", "", segment.replace("\\", "/"))) if p]
-    return [first, plain]
+    esc = "\\" if mode == "bash" else "`"
+    segs: list[list[Tok]] = []
+    bodies: list[str] = []
+    toks: list[Tok] = []
+    cur: list[str] = []
+    st = {"dyn": False, "started": False}
+
+    def end_tok() -> None:
+        if st["started"]:
+            toks.append(_tok("".join(cur), st["dyn"]))
+        cur.clear()
+        st["dyn"] = st["started"] = False
+
+    def end_seg() -> None:
+        end_tok()
+        if toks:
+            segs.append(list(toks))
+        toks.clear()
+
+    q: str | None = None
+    i, n = 0, len(cmd)
+    while i < n:
+        c = cmd[i]
+        if q == "'":
+            if c == "'":
+                if mode == "ps" and cmd[i + 1:i + 2] == "'":
+                    cur.append("'")
+                    i += 2
+                    continue
+                q = None
+            else:
+                cur.append(c)
+            i += 1
+            continue
+        if c == esc and i + 1 < n:
+            nxt = cmd[i + 1]
+            if nxt == "\n":  # line continuation
+                i += 2
+                continue
+            if mode == "bash" and q == '"' and nxt not in '$`"\\':
+                cur.append(c)
+                i += 1
+                continue
+            cur.append(nxt)
+            st["started"] = True
+            i += 2
+            continue
+        if c == "`" and mode == "bash":
+            j = cmd.find("`", i + 1)
+            j = n if j < 0 else j
+            bodies.append(cmd[i + 1:j])
+            cur.append("$SUB")
+            st["dyn"] = st["started"] = True
+            i = j + 1
+            continue
+        if c == "$" and cmd[i + 1:i + 2] == "(":
+            j = _match_paren(cmd, i + 1)
+            bodies.append(cmd[i + 2:j])
+            cur.append("$SUB")
+            st["dyn"] = st["started"] = True
+            i = j + 1
+            continue
+        if c == "$" and re.match(r"[\w{:@?!#*-]", cmd[i + 1:i + 2]):
+            st["dyn"] = True
+        if q == '"':
+            if c == '"':
+                if mode == "ps" and cmd[i + 1:i + 2] == '"':
+                    cur.append('"')
+                    i += 2
+                    continue
+                q = None
+            else:
+                cur.append(c)
+            i += 1
+            continue
+        # unquoted
+        if c in "'\"":
+            q = c
+            st["started"] = True
+        elif c in " \t\r":
+            end_tok()
+        elif c in SEPARATORS or c == ")":
+            end_seg()
+        elif c == "(" and not st["started"]:  # subshell (bash) or expression (PowerShell)
+            j = _match_paren(cmd, i)
+            bodies.append(cmd[i + 1:j])
+            cur.append("(EXPR)")
+            st["dyn"] = st["started"] = True
+            i = j + 1
+            continue
+        elif c == "," and mode == "ps":
+            end_tok()
+        else:
+            if c in "(?[" or (c == "@" and not st["started"]) or \
+                    (c == "%" and re.match(r"%\w+%", cmd[i:])):
+                st["dyn"] = True
+            if c == "{":
+                k = cmd.find("}", i)
+                inner = cmd[i:k] if k > 0 else ""
+                if inner and not re.search(r"\s", inner) and ("," in inner or ".." in inner):
+                    st["dyn"] = True
+            cur.append(c)
+            st["started"] = True
+        i += 1
+    end_seg()
+    return segs, bodies
 
 
 PROG_SUFFIXES = ("", ".exe", ".cmd", ".bat", ".com")
@@ -370,7 +519,7 @@ def _git_parse(tokens: list[str]) -> tuple[str | None, list[str], list[str], str
             if t in ("-c", "--config-env"):
                 confs.append(val)
             elif t == "-C" and cdir != UNKNOWN_DIR:
-                cdir = val if (os.path.isabs(val) or cdir is None) and not EXPANSION.search(val) \
+                cdir = val if (os.path.isabs(val) or cdir is None) and not dyn(val) \
                     else UNKNOWN_DIR
             j += 2
             continue
@@ -417,8 +566,33 @@ def _is_main_ref(ref: str) -> bool:
     return r in ("main", "master")
 
 
+def _names_main(a: str) -> bool:
+    """main as a local branch or a remote-tracking ref: main, heads/main, refs/heads/main,
+    origin/main, remotes/origin/main, refs/remotes/<any>/main."""
+    r = re.sub(r"/+", "/", a.lower())
+    return _is_main_ref(r) or bool(re.fullmatch(r"(refs/)?(remotes/)?[^/\s]+/(main|master)", r))
+
+
+def _drop_values(args: list[str], flags: tuple[str, ...]) -> list[str]:
+    """`args` without the values of free-text flags (`--body x`, `--body=x`, `-mx`)."""
+    out, skip = [], False
+    for a in args:
+        if skip:
+            skip = False
+            continue
+        if a in flags:
+            skip = True
+            continue
+        if any(a.startswith(f + "=") for f in flags if f.startswith("--")):
+            continue
+        if any(a.startswith(f) and len(a) > len(f) for f in flags if len(f) == 2):
+            continue
+        out.append(a)
+    return out
+
+
 def _check_push(args: list[str], cwd: str | None, cdir: str | None) -> None:
-    if any(EXPANSION.search(a) for a in args):
+    if any(dyn(a) for a in args):
         deny("`git push` with a variable or command substitution in its arguments cannot be "
              "checked (oracle tags, main). Name the remote and branch literally.")
     fl = [flat(a) for a in args]
@@ -447,12 +621,16 @@ def _check_push(args: list[str], cwd: str | None, cdir: str | None) -> None:
         r0 = r.lstrip("+")
         if r0.lower() == "tag":
             continue
+        dst = r0.split(":")[-1]
         if "*" in r0:
             sides = r0.split(":")
             if not all(s.startswith("refs/heads/") for s in sides):
                 deny("a glob refspec outside refs/heads/ can push every local tag, oracle tags "
                      "included (E7). Push the branch by name.")
-        dst = r0.split(":")[-1]
+            if any(fnmatch.fnmatchcase(m, dst.lower()) for m in ("refs/heads/main",
+                                                               "refs/heads/master")):
+                deny("a glob refspec whose destination matches main pushes main (E1). Push the "
+                     "branch by name.")
         if _is_main_ref(dst):
             deny("a direct push to main skips review and required checks for an admin (E1). "
                  "Open a PR; merges go through `gh pr merge` without --admin.")
@@ -477,7 +655,7 @@ def _check_git(toks: list[str], cwd: str | None) -> None:
         reading = any(a in ("--get", "--get-all", "--get-regexp", "-l", "--list", "get", "list",
                             "--show-origin") for a in fl)
         if not reading and (any(DANGEROUS_GIT_KEY.search(a) for a in fl) or
-                            any(EXPANSION.search(a) for a in args)):
+                            any(dyn(a) for a in args)):
             deny("setting git aliases, push.*, remote.*.push/mirror or include.* is not allowed: "
                  "they can make a plain `git push` move oracle tags or main (E1, E7).")
         return
@@ -485,26 +663,45 @@ def _check_git(toks: list[str], cwd: str | None) -> None:
         _check_push(args, cwd, cdir)
         return
     if sub == "tag":
+        # A message is free text, not a ref: its words are not read for expansion.
+        args = _drop_values(args, ("-m", "--message", "-F", "--file", "--trailer"))
+        fl = [flat(a) for a in args]
         listing = any(a in TAG_SAFE for a in fl)
         writes = any(a in TAG_WRITE_LONG or a.startswith(tuple(x + "=" for x in TAG_WRITE_LONG))
                      or (a.startswith("-") and not a.startswith("--") and
                          set(a[1:]) & set("dfasumFe"))
                      for a in fl)
-        if (any(ORACLE_TAG.search(a) for a in fl) or any(EXPANSION.search(a) for a in args)) \
+        if (any(ORACLE_TAG.search(a) for a in fl) or any(dyn(a) for a in args)) \
                 and (writes or not listing):
             deny("creating, moving or deleting an oracle tag (oracle-v*) is not allowed (E7).")
         return
+    moved_main = False
+    if sub == "branch" and any(_is_main_ref(a) for a in fl):
+        moved_main = any(a in ("-f", "--force", "-m", "-M", "--move", "-c", "-C", "--copy", "-d",
+                               "-D", "--delete") for a in fl)
+    if sub in ("checkout", "switch"):
+        for k, a in enumerate(fl[:-1]):
+            if a in ("-B", "-C", "--force-create") and _is_main_ref(fl[k + 1]):
+                moved_main = True
+        moved_main |= any(a.startswith("--force-create=") and _is_main_ref(a.split("=", 1)[1])
+                          for a in fl)
+    if moved_main:
+        deny("moving, deleting or re-pointing the local main branch is not allowed (E1).")
     if sub == "update-ref":
         if "--stdin" in fl:
             deny("`git update-ref --stdin` reads ref changes the guard cannot see (E7).")
+        target = next((flat(a) for a in _drop_values(args, ("-m",)) if not a.startswith("-")), "")
+        if _names_main(target) or (target.upper() == "HEAD" and "--no-deref" not in fl):
+            deny("moving main or origin/main with update-ref is not allowed: the protected-paths "
+                 "check compares against main (E1).")
         if any(re.search(r"refs/tags/oracle-v", a, re.I) for a in fl) or \
-                any(EXPANSION.search(a) for a in args):
+                any(dyn(a) for a in args):
             deny("moving or deleting an oracle tag ref is not allowed (E7).")
         return
     if sub not in GIT_BUILTINS:
         # Possibly an alias for push. Refuse when it names anything a push could hurt.
         if any(ORACLE_TAG.search(a) or "tags" in a or "*" in a or ":" in a or
-               _is_main_ref(a) for a in fl) or any(EXPANSION.search(a) for a in args):
+               _is_main_ref(a) for a in fl) or any(dyn(a) for a in args):
             deny(f"`git {sub}` is not a built-in command (an alias?) and names a ref the guard "
                  "protects. Run the real command.")
 
@@ -542,14 +739,14 @@ def _check_gh_api(api: list[str], seg: str, cmd: str) -> None:
             deny("changing branch protection, rulesets, refs or merging through GraphQL is not "
                  "allowed (E1, E7).")
         body_hidden = any(a == "--input" or a.startswith("--input=") for a in api) or \
-            any(re.search(r"^query=@|^query=.*[$`%]", a) for a in api)
+            any(re.search(r"^query=@", a) or (a.startswith("query=") and dyn(a)) for a in api)
         if body_hidden:
             deny("a GraphQL query from a file, stdin or a variable cannot be checked. Put the "
                  "query inline.")
         return
     if not writes:
         return
-    if any(EXPANSION.search(p) for p in paths):
+    if any(dyn(p) for p in paths):
         deny("a `gh api` write whose path is a variable cannot be checked. Write the path out.")
     for p in paths:
         fp = flat(p)
@@ -581,8 +778,10 @@ def _check_gh(toks: list[str], seg: str, cmd: str) -> None:
     if top == "config" and fl and fl[0] == "set":
         deny("`gh config set` is not allowed for agents (aliases and hosts live there).")
     if top == "pr" and fl and fl[0] == "merge":
-        if any(re.search(r"--admin", a, re.I) for a in fl) or \
-                any(EXPANSION.search(a) for a in args[1:]):
+        # Subject and body are free text; only flags and the PR number are read.
+        opts = _drop_values(args[1:], ("--subject", "-t", "--body", "-b", "--body-file", "-F",
+                                       "--author-email", "-A", "--match-head-commit"))
+        if any(re.search(r"--admin", a, re.I) for a in fl) or any(dyn(a) for a in opts):
             deny("`gh pr merge --admin` bypasses review and required checks (E1). Merges go "
                  "through the normal gate; only Ali merges with a bypass, by hand.")
     if top == "workflow" and fl and fl[0] in ("disable",):
@@ -594,6 +793,96 @@ def _check_gh(toks: list[str], seg: str, cmd: str) -> None:
         deny("oracle tags (oracle-v*) are moved only by Ali (E7).")
     if top == "api":
         _check_gh_api(args, seg, cmd)
+
+
+def _basename(t: str) -> str:
+    name = norm(t).rsplit("/", 1)[-1].lower()
+    for s in PROG_SUFFIXES[1:]:
+        if name.endswith(s):
+            return name[: -len(s)]
+    return name
+
+
+def _program(toks: list[Tok]) -> int:
+    """Index of the word that is run: past `VAR=x` assignments, `$x = ` (PowerShell) and
+    prefixes like `env`, `sudo`, `&`, `{`."""
+    k = 0
+    while k < len(toks):
+        t = toks[k]
+        if t.lower() in PROG_PREFIX or re.fullmatch(r"[A-Za-z_]\w*=.*", t) and not dyn(t):
+            k += 1
+        elif re.fullmatch(r"\$[\w:]+", t) and k + 1 < len(toks) and toks[k + 1] == "=":
+            k += 2
+        else:
+            return k
+    return k
+
+
+def _check_segment(toks: list[Tok], cmd: str, where: str | None, depth: int) -> None:
+    """Rules that need to know which program a segment runs."""
+    p = _program(toks)
+    if p >= len(toks):
+        return
+    prog, args = toks[p], toks[p + 1:]
+    base = _basename(prog)
+    text = " ".join(flat(a) for a in toks)
+    # The program is a variable, an expression or a call-operator target: unreadable.
+    if (dyn(prog) or prog.startswith(("(", "@", "["))) and SENSITIVE.search(text):
+        deny("the program in this command is a variable or an expression, and the command "
+             "mentions push, merge, refs, tags, main or the GitHub API. Run the program by name.")
+    if base in ("powershell", "pwsh"):
+        for a in args:
+            al = a.lower().replace("/", "-", 1)
+            if al in ("-e", "-ec", "-enc") or (len(al) >= 3 and "-encodedcommand".startswith(al)):
+                deny("`powershell -EncodedCommand` hides the command from the guard. Run it "
+                     "in plain text.")
+    if base in SHELL_RUNNERS:
+        for k, a in enumerate(args):
+            if a.lower() in SHELL_PAYLOAD_FLAGS or (base == "bash" and re.fullmatch(r"-\w*c", a)):
+                payload = args[k + 1:]
+                if any(dyn(x) for x in payload) and SENSITIVE.search(text):
+                    deny("a shell payload built from variables cannot be checked.")
+                _check_command(" ".join(payload), where, depth + 1)
+                break
+    if base in INTERPRETERS:
+        for k, a in enumerate(args):
+            if a in INTERP_FLAGS or (a.startswith("-") and not a.startswith("--") and
+                                     a[-1:] in ("c", "e") and len(a) <= 4):
+                code = " ".join(args[k + 1:])
+                if SENSITIVE.search(code):
+                    deny(f"inline {base} code that mentions push, merge, refs, tags, main or the "
+                         "GitHub API cannot be checked. Run git/gh directly.")
+                break
+    if base in START_PROCESS:
+        rest = [a for a in args if not a.startswith("-")]
+        if rest:
+            _check_command(" ".join(rest), where, depth + 1)
+
+
+def _check_command(cmd: str, cwd: str | None, depth: int = 0) -> None:
+    if depth > 6:
+        deny("this command nests too deeply to check.")
+    for mode in ("bash", "ps"):
+        segs, bodies = _scan(cmd, mode)
+        for body in bodies:
+            _check_command(body, cwd, depth + 1)
+        where = None if GIT_DIR_ENV.search(cmd) else cwd
+        for toks in segs:
+            if toks[0].lower() in CHDIR:
+                where = None  # later bare pushes run somewhere the guard cannot tell
+            _check_segment(toks, cmd, where, depth)
+            gh_api = _after(toks, "gh", "api") is not None
+            if not gh_api:
+                for t in toks:
+                    for m in API_URL.finditer(flat(t)):
+                        path = m.group(1).split("?", 1)[0]
+                        if GH_PROTECTED_PATH.search(path) or path.lower().startswith("graphql"):
+                            deny("calling the GitHub API on protection, rulesets, refs, merges, "
+                                 "contents, workflows or repo settings outside `gh api` is not "
+                                 "allowed, whatever the method (E1, E7). Read them with "
+                                 "`gh api <path>`.")
+            _check_gh(toks, " ".join(toks), cmd)
+            _check_git(toks, where)
 
 
 def check_admin_and_tags(cmd: str, cwd: str = "") -> None:
@@ -610,24 +899,7 @@ def check_admin_and_tags(cmd: str, cwd: str = "") -> None:
     if re.search(r"\bgh(\.exe)?\s+api\s+graphql\b", f, re.I) and GRAPHQL_WRITE.search(f):
         deny("changing branch protection, rulesets, refs or merging through GraphQL is not "
              "allowed (E1, E7).")
-    where: str | None = None if GIT_DIR_ENV.search(cmd) else cwd
-    for seg in SEGMENT_SPLIT.split(cmd):
-        for toks in _tokenizations(seg):
-            if not toks:
-                continue
-            if toks[0].lower() in CHDIR:
-                where = None  # later bare pushes run somewhere the guard cannot tell
-            is_gh = _prog_index(toks, "gh") is not None
-            if not is_gh:
-                for m in API_URL.finditer(flat(seg)):
-                    path = m.group(1).split("?", 1)[0]
-                    if GH_PROTECTED_PATH.search(path) or path.lower().startswith("graphql"):
-                        deny("calling the GitHub API on protection, rulesets, refs, merges, "
-                             "contents, workflows or repo settings outside `gh api` is not "
-                             "allowed, whatever the method (E1, E7). Read them with "
-                             "`gh api <path>`.")
-            _check_gh(toks, seg, cmd)
-            _check_git(toks, where)
+    _check_command(cmd, cwd)
 
 
 def check_bash(ev: dict, role: str) -> None:

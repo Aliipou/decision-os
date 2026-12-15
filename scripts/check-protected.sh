@@ -5,8 +5,20 @@
 set -uo pipefail
 root="$(git rev-parse --show-toplevel)" || exit 1
 cd "$root"
-base="$(git merge-base HEAD origin/main 2>/dev/null || git merge-base HEAD main 2>/dev/null || true)"
 fail=0
+# The base is origin/main from a fresh fetch, never the local main: an agent can move a local
+# ref (`git update-ref refs/heads/main HEAD`) and make its own commits the base.
+base=""
+if git remote get-url origin >/dev/null 2>&1; then
+  if ! git fetch -q origin '+refs/heads/main:refs/remotes/origin/main' 2>/dev/null; then
+    echo "note: could not fetch origin main; comparing with the last fetched origin/main"
+  fi
+  base="$(git merge-base HEAD refs/remotes/origin/main 2>/dev/null || true)"
+fi
+if [ -z "$base" ]; then
+  echo "no origin/main to compare with, so committed changes cannot be checked (fail closed)."
+  fail=1
+fi
 
 # The agent kit itself. Ali changes these directly on main, never on a branch.
 freeze=.github/oracle-freeze
@@ -23,10 +35,6 @@ ignored_kit() {  # gitignored new files under kit paths count too: a gitignored
   # .claude/settings.local.json can switch the hooks off. Bytecode caches are skipped.
   git ls-files --others --ignored --exclude-standard -- "${kit[@]}" | grep -v '__pycache__/' | sed 's/^/A\t/'
 }
-
-if [ -z "$base" ]; then
-  echo "note: no main branch to compare with; checking uncommitted changes only"
-fi
 
 out="$( { changed "${kit[@]}"; ignored_kit; } | sort -u)"
 if [ -n "$out" ]; then

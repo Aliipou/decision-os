@@ -81,8 +81,17 @@ def make_repo(tmp_path: Path, freeze: str = "pinned") -> Path:
     if freeze != "missing":
         commit_all(repo, "freeze")
     git(repo, "tag", "-a", "oracle-v0", "-m", "v0")
+    origin = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True, capture_output=True)
+    git(repo, "remote", "add", "origin", str(origin))
+    publish(repo)
     git(repo, "checkout", "-q", "-b", "feature")
     return repo
+
+
+def publish(repo: Path) -> None:
+    """Ali's commits on main reach the remote: the check compares with origin/main."""
+    git(repo, "push", "-q", "--force", "origin", "main")
 
 
 def check(repo: Path, **env: str) -> subprocess.CompletedProcess:
@@ -173,6 +182,7 @@ def test_a6_crlf_freeze_file_still_matches(tmp_path: Path) -> None:
     p = repo / ".github" / "oracle-freeze"
     p.write_bytes(p.read_bytes().replace(b"\n", b"\r\n"))
     commit_all(repo, "crlf freeze")
+    publish(repo)
     git(repo, "checkout", "-q", "-B", "feature")
     ok(check(repo))
 
@@ -185,9 +195,25 @@ def test_a5_crlf_approve_line_without_note_still_matches(tmp_path: Path) -> None
     text = p.read_text().replace(" test approval", "")
     p.write_bytes(text.replace("\n", "\r\n").encode())
     commit_all(repo, "crlf approve, no note")
+    publish(repo)
     git(repo, "checkout", "-q", "oracle-change/approved")
     git(repo, "rebase", "-q", "main")
     ok(check(repo))
+
+
+def test_no_origin_main_fails_closed(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    git(repo, "remote", "remove", "origin")
+    refused(check(repo), "origin/main")
+
+
+def test_moving_local_origin_main_is_undone_by_the_fetch(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    write(repo, ".claude/hooks/guard.py", "# weakened\n")
+    commit_all(repo, "weaken the guard")
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(repo, "update-ref", "refs/heads/main", "HEAD")
+    refused(check(repo), "agent-kit")
 
 
 def test_a6_deleted_oracle_fails(tmp_path: Path) -> None:
@@ -226,6 +252,7 @@ def _approve_on_main(repo: Path, new_text: str) -> None:
     pinned = git(repo, "rev-parse", "oracle-v0:oracle")
     write(repo, ".github/oracle-freeze", freeze_text(pinned, (tree,)))
     commit_all(repo, "approve oracle change")
+    publish(repo)
     git(repo, "checkout", "-q", "-b", "oracle-change/approved")
     write(repo, "oracle/sg/src.txt", new_text)
     commit_all(repo, "the approved oracle change")

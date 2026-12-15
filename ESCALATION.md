@@ -25,7 +25,9 @@ on CI scripts an agent can edit.
 Status (2026-12-14, PR "A3-A6"): option 3 is done in `guard.py`, for every role including
 the main session, and the shell hooks now also match the PowerShell tool. The guard reads
 command text only, so a script file or a value built at run time is not seen; option 1
-is still the root fix and still needs Ali.
+is still the root fix and still needs Ali. After three review rounds (2026-12-15) the guard
+fails closed on commands it cannot parse, but a command-text guard cannot be complete: a
+non-admin token for agents is the real control.
 
 ## E2 (Phase 0 red team F4): new workflows are not code-owned
 
