@@ -43,10 +43,7 @@ fn denied(p: &SelfProtection, tool: &str, args: Value) -> bool {
 #[test]
 fn rv16_path_longer_than_8192_is_not_skipped() {
     let p = nt();
-    let padded = format!(
-        "C:/Users/Ali/{}.decision-os/policy.toml",
-        "./".repeat(5000)
-    );
+    let padded = format!("C:/Users/Ali/{}.decision-os/policy.toml", "./".repeat(5000));
     assert!(padded.len() > 8192 && padded.len() < 32767);
     assert!(
         denied(&p, "write_file", json!({ "path": padded })),

@@ -1,4 +1,4 @@
-﻿//! Review of PR #16: spec item 4 says observe mode cannot lift a deny. A policy `deny` rule is
+//! Review of PR #16: spec item 4 says observe mode cannot lift a deny. A policy `deny` rule is
 //! still turned into Allow by `PolicyEngine::decide` while observe is open.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
@@ -24,6 +24,8 @@ fn rv16_observe_does_not_lift_an_explicit_deny_rule() {
         hints: vec![],
     };
     let v = e.decide(&req, None).unwrap();
-    assert!(matches!(v, Verdict::Deny { .. }), "observe lifted a deny: {v:?}");
+    assert!(
+        matches!(v, Verdict::Deny { .. }),
+        "observe lifted a deny: {v:?}"
+    );
 }
-

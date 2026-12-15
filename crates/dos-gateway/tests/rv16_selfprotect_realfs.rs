@@ -1,4 +1,4 @@
-﻿//! Review of PR #16: real-file-system probes (Windows host). Each test first proves the
+//! Review of PR #16: real-file-system probes (Windows host). Each test first proves the
 //! operating system really opens the protected file by the spelling, then asks the guard.
 #![cfg(windows)]
 #![allow(clippy::unwrap_used, clippy::panic)]
@@ -68,8 +68,14 @@ fn rv16_real_short_name_with_new_leaf() {
         return;
     }
     assert!(std::fs::metadata(&short).is_ok(), "{short}");
-    assert!(denied(&p, &format!("{short}\\policy.toml")), "{short} existing leaf");
-    assert!(denied(&p, &format!("{short}\\new-leaf.toml")), "{short} new leaf");
+    assert!(
+        denied(&p, &format!("{short}\\policy.toml")),
+        "{short} existing leaf"
+    );
+    assert!(
+        denied(&p, &format!("{short}\\new-leaf.toml")),
+        "{short} new leaf"
+    );
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -85,13 +91,34 @@ fn rv16_real_junction_and_new_leaf() {
         .arg(&home)
         .output()
         .unwrap();
-    assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stdout));
-    assert!(denied(&p, &link.join("policy.toml").to_string_lossy()), "existing");
-    assert!(denied(&p, &link.join("fresh.json").to_string_lossy()), "new leaf");
-    assert!(denied(&p, &link.join("a").join("b.json").to_string_lossy()), "new subdir");
-    assert!(denied(&p, &format!("{}\\policy.toml::$DATA", link.display())), "ads");
-    assert!(denied(&p, &format!("\\\\?\\{}\\policy.toml", link.display())), "verbatim");
-    let _ = std::process::Command::new("cmd").args(["/c", "rmdir"]).arg(&link).output();
+    assert!(
+        st.status.success(),
+        "{}",
+        String::from_utf8_lossy(&st.stdout)
+    );
+    assert!(
+        denied(&p, &link.join("policy.toml").to_string_lossy()),
+        "existing"
+    );
+    assert!(
+        denied(&p, &link.join("fresh.json").to_string_lossy()),
+        "new leaf"
+    );
+    assert!(
+        denied(&p, &link.join("a").join("b.json").to_string_lossy()),
+        "new subdir"
+    );
+    assert!(
+        denied(&p, &format!("{}\\policy.toml::$DATA", link.display())),
+        "ads"
+    );
+    assert!(
+        denied(&p, &format!("\\\\?\\{}\\policy.toml", link.display())),
+        "verbatim"
+    );
+    let _ = std::process::Command::new("cmd")
+        .args(["/c", "rmdir"])
+        .arg(&link)
+        .output();
     let _ = std::fs::remove_dir_all(&root);
 }
-
