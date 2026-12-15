@@ -267,7 +267,10 @@ fn observe_mode_runs_with_a_window_and_every_audit_entry_says_enforcement_is_off
         ],
         None,
     );
-    assert!(!blocked(reply(&replies, 2)), "{replies:?}");
+    // Owner rule (PR #16 review F8, PR #17): observe never lifts a deny. The explicit deny
+    // rule still blocks; the call the policy would Ask about runs and is only logged.
+    assert!(blocked(reply(&replies, 2)), "{replies:?}");
+    assert!(!blocked(reply(&replies, 3)), "{replies:?}");
     let audit = f.audit();
     assert!(audit.len() >= 3, "{audit:?}");
     for e in &audit {
@@ -418,4 +421,34 @@ fn an_expired_window_means_enforcing_not_observing() {
     let e = PolicyEngine::from_policy_text(&text, "p", "c");
     assert!(e.enforcement_off().is_none());
     assert!(e.hide_denied_tools());
+}
+
+/// PR #16 review: the gateway binary itself (`std::env::current_exe()`) is protected by
+/// `build_proxy`, so an agent cannot replace or read the guard through any tool. In this test
+/// the running executable is the test binary, which is what `current_exe` returns here.
+#[test]
+fn the_gateway_binary_itself_is_protected() {
+    let f = Fixture::new("selfexe", "profile = \"open\"\n");
+    let exe = std::env::current_exe().unwrap();
+    let exe = exe.to_string_lossy().into_owned();
+    let replies = f.session(
+        f.settings(),
+        &[
+            call(2, "write_file", json!({ "path": exe })),
+            call(3, "read_file", json!({ "path": exe.replace('\\', "/") })),
+            call(4, "read_file", json!({"path": "/tmp/fine"})),
+        ],
+        None,
+    );
+    assert!(blocked(reply(&replies, 2)), "{replies:?}");
+    assert!(blocked(reply(&replies, 3)), "{replies:?}");
+    assert!(!blocked(reply(&replies, 4)), "{replies:?}");
+    let audit = f.audit();
+    assert!(
+        audit
+            .iter()
+            .filter(|e| e["verdict"] == "DENY")
+            .all(|e| e["reason"].as_str().unwrap().contains("self-protection")),
+        "{audit:?}"
+    );
 }

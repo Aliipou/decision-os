@@ -347,3 +347,35 @@ the atomic rename of the approval record race (sharing violation), so `resolve` 
 poll sees no record. The test may not be edited, and fixing the approval store is outside this
 task, so `dos-gate.ps1` stays red for `dos-gateway`. Owner decision: fix the approval store's
 Windows race in its own task, or accept a retry in the gate.
+
+## E19 (task/safety, PR #16 review F8): observe never lifts a deny; two existing tests changed (owner-decided spec)
+
+Recorded 2026-12-15. Not an open question: the owner decided it. The coordinator's instruction
+for the PR #16 review fixes reads: "observe mode lifts an explicit policy deny: owner rule (also
+stated in PR #17 'observe never lifts a deny'): observe may only turn Ask/would-allow outcomes
+into logged allows; an explicit deny rule stays Deny. Update the author's test
+observe_mode_runs_with_a_window... ONLY if it asserts the opposite; record that test edit and
+why in ESCALATION.md as an owner-decided spec". `PolicyEngine::decide` now lifts only `Ask` in
+observe mode; every `Deny` (explicit rule, learned "always deny", profile) stays a `Deny`. The
+reviewer's `tests/rv16_observe_deny.rs` pins it.
+
+Two existing tests asserted the opposite and were changed. Both edits follow from the owner rule
+and nothing else:
+
+1. `crates/dos-gateway/tests/safety_wire.rs`
+   `observe_mode_runs_with_a_window_and_every_audit_entry_says_enforcement_is_off` (the test the
+   instruction names): it asserted that `delete_everything`, denied by an explicit rule, ran in
+   observe mode. Now it asserts that call is blocked and that `read_file` (which the policy
+   would Ask about) runs. The banner and audit-marker assertions are unchanged.
+2. `crates/dos-gateway/tests/redteam_safety2_observe.rs` `window_edges_at_runtime` (red team
+   round 2, not named in the instruction, but it fails under the same owner rule): it probed the
+   window edges with a `deny` rule ("deny becomes allow"). Its fixture rule is now `ask`, so the
+   same four assertions (day 0 and +30 observe, -1 enforce, +31 refused) test the window edges
+   without asserting that observe lifts a deny. Flagged here because the instruction named only
+   the first test: if the owner wants this one kept as it was, the owner rule and it cannot both
+   hold.
+
+Not changed: `static_decision` (used only to hide tools from `tools/list`) still answers Allow
+while observing, and `hide_denied_tools` is off while observing, so tool hiding is unchanged.
+`tests/safety_untested.rs` `observe_window_on_the_static_path` pins that and still passes. No
+call runs on the static answer; `decide` governs every call.

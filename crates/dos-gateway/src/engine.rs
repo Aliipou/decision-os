@@ -7,15 +7,89 @@ use dos_decision::{
 use dos_exec::{CallRequest, DecisionEngine, EngineError, StaticVerdict, Verdict};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::sync::atomic::{AtomicI64, Ordering};
 
 use crate::selfprotect::SelfProtection;
 
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0))
+}
+
 /// Today (UTC) from the host clock.
 pub fn today() -> CivilDate {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
-    CivilDate::from_unix_secs(secs)
+    CivilDate::from_unix_secs(now_secs())
+}
+
+const DAY_SECS: i64 = 86_400;
+
+/// A monotonic high-water mark of the host clock, persisted in a small file (decimal Unix
+/// seconds) so that rolling the clock back, even across a restart, cannot re-open an expired
+/// observe window. Observe expiry is judged against this mark, never the raw clock.
+struct ObserveClock {
+    path: std::path::PathBuf,
+    /// The highest time seen (this process or the file). `i64::MIN` when unusable.
+    high: AtomicI64,
+    /// The day last written to the file.
+    written_day: AtomicI64,
+    /// The file exists but cannot be read or parsed: observe mode is then off (fail closed).
+    bad: bool,
+}
+
+impl ObserveClock {
+    fn open(path: std::path::PathBuf) -> Self {
+        let (stored, bad) = match std::fs::read_to_string(&path) {
+            Ok(t) => match t.trim().parse::<i64>() {
+                Ok(v) => (v, false),
+                Err(_) => (i64::MIN, true),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (i64::MIN, false),
+            Err(_) => (i64::MIN, true),
+        };
+        if bad {
+            eprintln!(
+                "decision-os: observe clock {} is unreadable; observe mode stays off (fail-closed)",
+                path.display()
+            );
+        }
+        let c = ObserveClock {
+            path,
+            high: AtomicI64::new(stored),
+            written_day: AtomicI64::new(stored.div_euclid(DAY_SECS)),
+            bad,
+        };
+        c.tick();
+        c
+    }
+
+    /// Raises the mark to now and persists it once per new day. Returns the mark.
+    fn tick(&self) -> i64 {
+        let now = now_secs();
+        let high = self.high.fetch_max(now, Ordering::SeqCst).max(now);
+        let day = high.div_euclid(DAY_SECS);
+        if !self.bad && self.written_day.fetch_max(day, Ordering::SeqCst) < day {
+            // Another proxy may have written a later mark: keep the larger one.
+            let on_disk = std::fs::read_to_string(&self.path)
+                .ok()
+                .and_then(|t| t.trim().parse::<i64>().ok())
+                .unwrap_or(i64::MIN);
+            let v = high.max(on_disk);
+            self.high.fetch_max(v, Ordering::SeqCst);
+            let mut tmp = self.path.clone().into_os_string();
+            tmp.push(".tmp");
+            let tmp = std::path::PathBuf::from(tmp);
+            if let Err(e) =
+                std::fs::write(&tmp, v.to_string()).and_then(|()| std::fs::rename(&tmp, &self.path))
+            {
+                eprintln!(
+                    "decision-os: cannot save the observe clock {}: {e}",
+                    self.path.display()
+                );
+            }
+        }
+        self.high.load(Ordering::SeqCst).max(high)
+    }
 }
 
 pub struct PolicyEngine {
@@ -26,6 +100,7 @@ pub struct PolicyEngine {
     /// Why the policy could not be loaded; every decision is then `Deny`.
     broken: Option<String>,
     protection: Option<SelfProtection>,
+    clock: Option<ObserveClock>,
 }
 
 impl PolicyEngine {
@@ -50,6 +125,24 @@ impl PolicyEngine {
             learned_file: None,
             broken,
             protection: None,
+            clock: None,
+        }
+    }
+
+    /// Judges observe expiry against a clock high-water mark kept in `path` (created or
+    /// raised as needed), so a clock rolled back after `observe_until` does not re-open the
+    /// window. An unreadable or corrupt file turns observe mode off.
+    pub fn with_clock_file(mut self, path: impl Into<std::path::PathBuf>) -> Self {
+        self.clock = Some(ObserveClock::open(path.into()));
+        self
+    }
+
+    /// The date observe expiry is judged on: the clock high-water mark when there is one.
+    fn observe_today(&self) -> Option<CivilDate> {
+        match &self.clock {
+            None => Some(today()),
+            Some(c) if c.bad => None,
+            Some(c) => Some(CivilDate::from_unix_secs(c.tick())),
         }
     }
 
@@ -108,7 +201,10 @@ impl PolicyEngine {
     /// Observe is on only while its window is open; once `observe_until` passes the engine
     /// enforces again, the safe direction.
     fn observing(&self) -> bool {
-        self.policy.mode == Mode::Observe && check_observe_window(&self.policy, today()).is_ok()
+        self.policy.mode == Mode::Observe
+            && self
+                .observe_today()
+                .is_some_and(|d| check_observe_window(&self.policy, d).is_ok())
     }
 }
 
@@ -178,6 +274,11 @@ impl DecisionEngine for PolicyEngine {
                 reason: reason.clone(),
             });
         }
+        // Keep the clock high-water mark moving in enforce mode too, so a later switch to
+        // observe with a rolled-back clock is caught.
+        if let Some(c) = &self.clock {
+            c.tick();
+        }
         if let Some(why) = self
             .protection
             .as_ref()
@@ -209,7 +310,9 @@ impl DecisionEngine for PolicyEngine {
                     reason: format!("learned choices unusable (fail-closed): {e}"),
                 });
             }
-        } else if self.observing() && m.decision != Decision::Allow {
+        } else if m.decision == Decision::Ask && self.observing() {
+            // Observe only turns an Ask into a logged Allow; a Deny (an explicit rule, a
+            // learned "always deny", the profile) stays a Deny (owner rule, PR #16/#17).
             return Ok(Verdict::Allow {
                 reason: format!(
                     "observe mode, would have {}: {}",

@@ -5,7 +5,10 @@
 //! key or the policy is as much an attack on the verifier as writing it.
 //!
 //! Paths are compared after the policy engine's own normalisation (`~`, `$VAR`, `..`, case
-//! folding on Windows, `file://`). Shell-like tools are also checked on their command text.
+//! folding on Windows, `file:` URIs read as URL parsers read them), at any length. Object keys
+//! are checked like values; a relative name is also joined to every absolute argument of the
+//! same call; a value with a wildcard is checked as a pattern for every tool. Shell-like tools
+//! are also checked on their command text.
 //! Honest limit (docs/SELF-PROTECTION.md): this governs calls that pass through the gateway;
 //! a process outside it running as the same user can still edit the files. The real boundary
 //! is OS permissions.
@@ -17,8 +20,13 @@ use dos_decision::path::is_pathlike;
 use dos_decision::{FixedEnv, Flavor, normalize_path};
 use serde_json::{Map, Value};
 
-const MAX_LEAF: usize = 8192;
 const MAX_DEPTH: usize = 32;
+/// Most (absolute, relative) argument pairs joined and checked per call; more is refused.
+const MAX_PAIRS: usize = 4096;
+/// Most bytes normalised while joining argument pairs per call; more is refused.
+const MAX_JOIN_BYTES: usize = 64 << 20;
+/// Characters a shell, a glob library or Win32 `FindFirstFile` reads as wildcards.
+const WILDCARDS: [char; 5] = ['*', '?', '[', '<', '>'];
 /// Most path components resolved through the file system per candidate.
 const MAX_COMPONENTS: usize = 128;
 
@@ -95,6 +103,11 @@ fn drive_prefix(s: &str) -> Option<u8> {
         [d, b':', ..] if d.is_ascii_alphabetic() => Some(d.to_ascii_lowercase()),
         _ => None,
     }
+}
+
+/// `file:` in any case at the start.
+fn is_file_uri(s: &str) -> bool {
+    s.get(..5).is_some_and(|h| h.eq_ignore_ascii_case("file:"))
 }
 
 fn strip_verbatim(s: &str) -> &str {
@@ -179,19 +192,55 @@ impl SelfProtection {
         }
     }
 
-    /// The engine's normalisation plus the Windows forms of a `file:` URI.
+    /// The engine's normalisation, with a `file:` URI read as URL parsers read it first.
     fn norm(&self, s: &str) -> String {
-        let mut t = s.to_owned();
-        if let Some(rest) = s.strip_prefix("file:") {
-            let rest = percent_decode(rest);
-            let rest = rest.trim_start_matches('/');
-            t = if rest.as_bytes().get(1) == Some(&b':') {
-                rest.to_owned()
-            } else {
-                format!("/{rest}")
-            };
+        match self.file_uri_path(s) {
+            Some(t) => normalize_path(&t, &self.env),
+            None => normalize_path(s, &self.env),
         }
-        normalize_path(&t, &self.env)
+    }
+
+    /// The path a `file:` URI (scheme in any case) names: query and fragment dropped, then
+    /// percent-decoded. An empty host, or `localhost` (any case, or another name of this
+    /// computer) before a drive path, is the local file. On NT any other host is a UNC path
+    /// (refused unless it is a local admin share, like a written `\\host\share`); on POSIX the
+    /// path is checked as a local one, since many servers ignore the host.
+    fn file_uri_path(&self, s: &str) -> Option<String> {
+        if !is_file_uri(s) {
+            return None;
+        }
+        let rest = s.get(5..).unwrap_or_default();
+        let rest = rest
+            .find(['?', '#'])
+            .and_then(|i| rest.get(..i))
+            .unwrap_or(rest);
+        let (host, path) = match rest.strip_prefix("//") {
+            Some(r) => {
+                let i = r.find(['/', '\\']).unwrap_or(r.len());
+                (
+                    r.get(..i).unwrap_or_default(),
+                    r.get(i..).unwrap_or_default(),
+                )
+            }
+            None => ("", rest),
+        };
+        let host = percent_decode(host).to_lowercase();
+        let path = percent_decode(path);
+        // `/C:/x` is the drive path `C:/x`.
+        let path = match path.as_bytes() {
+            [b'/' | b'\\', d, b':', ..] if d.is_ascii_alphabetic() => {
+                path.get(1..).unwrap_or_default().to_owned()
+            }
+            _ => path,
+        };
+        let local_drive = self.is_local_host(&host) && drive_prefix(&path).is_some();
+        if host.is_empty() || local_drive || !self.is_nt() {
+            Some(path)
+        } else {
+            // `file://localhost/C$/x` is the admin share, which `win32_lexical` maps back to
+            // `C:/x`; any other host is refused there like a written `\\host\share`.
+            Some(format!("//{host}/{}", path.trim_start_matches(['/', '\\'])))
+        }
     }
 
     fn inside(&self, norm: &str) -> Option<&str> {
@@ -211,9 +260,15 @@ impl SelfProtection {
     /// form Win32 would open (namespace prefixes, admin shares, trailing dots and spaces,
     /// streams) and with links resolved through its longest existing ancestor. A path-like
     /// value whose Windows form cannot be checked is refused.
+    /// Every length is checked: the normalisation is linear and collapses `.` and `..` at any
+    /// length (Win32 opens paths up to 32767 characters).
     fn path_hit(&self, s: &str) -> Option<String> {
-        if s.is_empty() || s.len() > MAX_LEAF || s.contains('\0') {
+        if s.is_empty() {
             return None;
+        }
+        // No OS opens a name with NUL in it, but a C-string server opens what precedes it.
+        if let Some((head, _)) = s.split_once('\0') {
+            return self.path_hit(head);
         }
         // A server that trims its argument opens the trimmed path: check that spelling too.
         let t = s.trim();
@@ -223,9 +278,7 @@ impl SelfProtection {
             return Some(r);
         }
         let mut cands = Vec::new();
-        let pathlike = is_pathlike(s)
-            || s.starts_with(['$', '%', '\\', '/'])
-            || (self.is_nt() && drive_prefix(s).is_some());
+        let pathlike = self.pathlike(s);
         // Win32 names cannot hold a line break, so on NT a value with one inside is text (file
         // content such as a `// comment`), never a path Windows opens: it is still compared
         // with the protected roots, but not refused for being an uncheckable path.
@@ -324,6 +377,92 @@ impl SelfProtection {
 
     fn is_nt(&self) -> bool {
         self.env.flavor == Flavor::Nt
+    }
+
+    /// Written as a path: rooted, `~`, `$VAR`/`%VAR%`, a drive on NT, or a `file:` URI.
+    fn pathlike(&self, s: &str) -> bool {
+        is_pathlike(s)
+            || is_file_uri(s)
+            || s.starts_with(['$', '%', '\\', '/'])
+            || (self.is_nt() && drive_prefix(s).is_some())
+    }
+
+    /// A path split over arguments (a directory in one, a relative name in another): every
+    /// relative single-line string is joined to every absolute one and checked. Too many
+    /// pairs, or too many bytes to normalise, is refused rather than skipped.
+    fn split_path_hit(&self, strings: &[&str]) -> Option<String> {
+        let mut abs: Vec<String> = Vec::new();
+        let mut rel: Vec<&str> = Vec::new();
+        for s in strings {
+            let t = s.split('\0').next().unwrap_or_default().trim();
+            if t.is_empty() || t.contains(['\n', '\r']) {
+                continue;
+            }
+            let n = self.norm(t);
+            if abs_like(&n) {
+                if !abs.contains(&n) {
+                    abs.push(n);
+                }
+            } else if !rel.contains(&t) {
+                rel.push(t);
+            }
+        }
+        if abs.is_empty() || rel.is_empty() {
+            return None;
+        }
+        let pairs = abs.len().saturating_mul(rel.len());
+        let bytes = rel
+            .len()
+            .saturating_mul(abs.iter().map(String::len).sum::<usize>())
+            .saturating_add(abs.len().saturating_mul(rel.iter().map(|r| r.len()).sum()));
+        if pairs > MAX_PAIRS || bytes > MAX_JOIN_BYTES {
+            return Some(format!(
+                "{pairs} directory/name argument pairs ({bytes} bytes) are too many to check, refused (self-protection)"
+            ));
+        }
+        for a in &abs {
+            for r in &rel {
+                if let Some(hit) = self.joined_hit(a, r) {
+                    return Some(format!("{r} joined to {a} {hit}"));
+                }
+            }
+        }
+        None
+    }
+
+    /// Whether `base/rel` lands inside a protected root (lexically, in its Win32 form, or
+    /// with links resolved). Never refuses for being uncheckable: one side is only a guess.
+    fn joined_hit(&self, base: &str, rel: &str) -> Option<String> {
+        if rel.contains(WILDCARDS)
+            && let Some(r) = self.glob_hit(&format!("{base}/{rel}"), false, false)
+        {
+            return Some(format!("as a pattern: {r}"));
+        }
+        let mut cands = vec![self.norm(&format!("{base}/{rel}"))];
+        if !self.is_nt() && rel.contains('\\') {
+            cands.push(self.norm(&format!("{base}/{}", rel.replace('\\', "/"))));
+        }
+        for c in &cands {
+            if let Some(r) = self.inside(c) {
+                return Some(format!("is inside {r}"));
+            }
+            let mut forms: Vec<String> = [self.win32_form(c).ok(), self.win32_lexical(c).ok()]
+                .into_iter()
+                .flatten()
+                .collect();
+            forms.dedup();
+            for f in &forms {
+                if let Some(r) = self.inside(f) {
+                    return Some(format!("is inside {r}"));
+                }
+                if f.matches('/').count() <= MAX_COMPONENTS
+                    && let Some(r) = self.resolved(f).and_then(|x| self.inside(&x))
+                {
+                    return Some(format!("resolves inside {r}"));
+                }
+            }
+        }
+        None
     }
 
     /// The host names that are this computer.
@@ -480,25 +619,48 @@ impl SelfProtection {
         let shell = dos_decision::tool_tokens(tool)
             .iter()
             .any(|t| SHELL_WORDS.contains(&t.as_str()));
+        let mut strings: Vec<&str> = Vec::new();
         for (k, v) in args {
+            // Keys are checked like values: a multi-file tool may be keyed by path.
+            if let Some(r) = self.leaf(k, shell) {
+                return Some(r);
+            }
+            strings.push(k);
             let key_shell = SHELL_KEYS.contains(&k.to_lowercase().as_str());
-            if let Some(r) = self.walk(v, shell || key_shell, 0) {
+            if let Some(r) = self.walk(v, shell || key_shell, 0, &mut strings) {
                 return Some(r);
             }
         }
-        None
+        self.split_path_hit(&strings)
     }
 
-    fn walk(&self, v: &Value, shell: bool, depth: usize) -> Option<String> {
+    /// Checks every string (object keys and values) and collects them for the split-path
+    /// check.
+    fn walk<'a>(
+        &self,
+        v: &'a Value,
+        shell: bool,
+        depth: usize,
+        strings: &mut Vec<&'a str>,
+    ) -> Option<String> {
         if depth > MAX_DEPTH {
             return Some("arguments nested too deeply to check".into());
         }
         match v {
-            Value::String(s) => self.leaf(s, shell),
-            Value::Array(a) => a.iter().find_map(|x| self.walk(x, shell, depth + 1)),
+            Value::String(s) => {
+                strings.push(s);
+                self.leaf(s, shell)
+            }
+            Value::Array(a) => a
+                .iter()
+                .find_map(|x| self.walk(x, shell, depth + 1, strings)),
             Value::Object(m) => m.iter().find_map(|(k, x)| {
+                if let Some(r) = self.leaf(k, shell) {
+                    return Some(r);
+                }
+                strings.push(k);
                 let ks = shell || SHELL_KEYS.contains(&k.to_lowercase().as_str());
-                self.walk(x, ks, depth + 1)
+                self.walk(x, ks, depth + 1, strings)
             }),
             _ => None,
         }
@@ -509,6 +671,13 @@ impl SelfProtection {
             return Some(r);
         }
         if !shell {
+            // Any tool may expand a wildcard (search, multi-read): a single-line value with
+            // one is checked as a pattern. Unexpanded variables are refused only in a value
+            // written as a path, so a regular expression such as `^\$[a-z]*` is not.
+            let t = s.split('\0').next().unwrap_or_default().trim();
+            if !t.contains(['\n', '\r']) && t.contains(WILDCARDS) {
+                return self.glob_hit(t, self.pathlike(t), false);
+            }
             return None;
         }
         let low = s.to_lowercase().replace('\\', "/");
@@ -545,20 +714,20 @@ impl SelfProtection {
         // Wildcard tokens; `<` and `>` stay in the token because cmd also reads them as
         // wildcards (DOS_STAR, DOS_QM).
         s.split(|c: char| c.is_whitespace() || "\"'`;|&()=,{}".contains(c))
-            .filter(|t| t.contains(['*', '?', '[', '<', '>']))
-            .find_map(|t| self.glob_hit(t))
+            .filter(|t| t.contains(WILDCARDS))
+            .find_map(|t| self.glob_hit(t, true, true))
     }
 
     /// Whether a shell wildcard pattern could name a protected path: compared component by
     /// component with every protected root (a pattern that matches an ancestor of a root
     /// counts, since a recursive command would reach it), and its wildcard components with the
     /// protected dot-names. A pattern that cannot be resolved is refused.
-    fn glob_hit(&self, tok: &str) -> Option<String> {
+    fn glob_hit(&self, tok: &str, refuse_vars: bool, bare_relative: bool) -> Option<String> {
         // On POSIX a backslash is a file-name byte (or a shell escape), but a Windows-side
         // reader takes it as a separator: check that reading too (it has no backslash left).
         if !self.is_nt()
             && tok.contains('\\')
-            && let Some(r) = self.glob_hit(&tok.replace('\\', "/"))
+            && let Some(r) = self.glob_hit(&tok.replace('\\', "/"), refuse_vars, bare_relative)
         {
             return Some(format!("{r} (read as a Windows path: {tok})"));
         }
@@ -570,12 +739,19 @@ impl SelfProtection {
             return None;
         }
         let n = self.norm(&pat);
-        if n.contains(['$', '%']) {
+        if refuse_vars && n.contains(['$', '%']) {
             return Some(format!(
                 "{tok}: a wildcard with an unexpanded variable cannot be checked, refused"
             ));
         }
-        let mut cands = vec![n.clone()];
+        // A relative pattern is compared bare only for shell text (its working directory is
+        // unknown); elsewhere it is resolved against the working directory and, in
+        // `joined_hit`, against the call's absolute arguments.
+        let mut cands = if bare_relative || abs_like(&n) {
+            vec![n.clone()]
+        } else {
+            Vec::new()
+        };
         if !abs_like(&n)
             && let Some(cwd) = &self.cwd
         {

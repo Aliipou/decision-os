@@ -15,7 +15,9 @@ the verifier):
 4. `mode = "observe"` suspended enforcement with no end date and no trace in the log.
 
 Out of scope: OS-level isolation (a same-user process outside the gateway can still edit
-files), new policy features beyond the two keys below, the LLM gateway.
+files), new policy features beyond the two keys below, the LLM gateway. Known limits, stated in
+docs/SELF-PROTECTION.md: a link created after the check (TOCTOU), hard links made beforehand,
+and a clock that was wrong before the gateway first ran.
 
 ## Approaches and choice
 
@@ -37,7 +39,10 @@ files), new policy features beyond the two keys below, the LLM gateway.
 4. **Observe.** A: remove it. B: keep it only with `observe_until` (at most 30 days ahead,
    not expired), with enforcement-off stated in the banner and in every audit entry.
    **Choice B.** The pure parser only validates the date; the clock check happens where a clock
-   exists (the gateway), and an expired window mid-run falls back to enforcing.
+   exists (the gateway), and an expired window mid-run falls back to enforcing. Observe only
+   turns an Ask into a logged allow; a Deny stays a Deny (owner rule, ESCALATION.md E19, PR #16
+   review F8). Expiry is judged on a persisted clock high-water mark (`<audit>.clock`), so a
+   clock rolled back after `observe_until` does not re-open the window.
 
 ## Method table (`dos_exec::proxy::classify_method`)
 
@@ -64,6 +69,14 @@ Responses are relayed. Non-JSON or non-object upstream lines, scalars and object
 | `sampling/createMessage`, `elicitation/create` without an explicit allow rule (the first matching rule is `allow` and its `tool` is the method name exactly; `*` does not count) | denied, error to server, audited |
 | `observe` without `observe_until`, expired, or more than 30 days ahead | policy refused, deny all |
 | observe window expires while running | enforcing again |
+| explicit deny rule (or learned deny) while observing | Deny (observe lifts only Ask) |
+| clock rolled back after `observe_until`, or `<audit>.clock` unreadable | enforcing |
+| protected path as an object key, in a `file:` URI with `localhost`, a capital scheme, `?query` or `#fragment`, or longer than 8192 bytes | Deny |
+| `file://host/...` with a non-local host (Windows) | Deny (UNC, as `\\host\share`) |
+| directory and relative name in separate arguments landing in a protected root | Deny |
+| wildcard in any tool's argument that could reach a protected root | Deny |
+| more than 4096 absolute x relative argument pairs, or 64 MiB to join | Deny (too many to check) |
+| the gateway binary (`current_exe`) named in any argument | Deny |
 
 ## Test plan
 

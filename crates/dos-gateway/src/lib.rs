@@ -46,7 +46,7 @@ impl GatewaySettings {
             return None;
         }
         Some(format!(
-            "WARNING: ENFORCEMENT IS OFF (observe mode until {}): calls are allowed and only logged",
+            "WARNING: ENFORCEMENT IS OFF (observe mode until {}): calls that would ask are allowed and only logged; deny rules and self-protection still deny",
             p.observe_until.map_or_else(String::new, |d| d.to_string())
         ))
     }
@@ -89,6 +89,14 @@ impl GatewaySettings {
     }
 }
 
+/// Where the observe-expiry clock high-water mark lives: next to the audit log
+/// (`<audit>.clock`), like its anchor. Self-protected.
+pub fn observe_clock_path(audit: &Path) -> PathBuf {
+    let mut p = audit.to_path_buf().into_os_string();
+    p.push(".clock");
+    PathBuf::from(p)
+}
+
 /// Builds the proxy: policy engine, signed audit, approvals. `Err` (the log cannot be opened)
 /// means no proxy, so nothing runs without an audit trail.
 pub fn build_proxy(s: GatewaySettings) -> Result<Proxy, String> {
@@ -97,9 +105,15 @@ pub fn build_proxy(s: GatewaySettings) -> Result<Proxy, String> {
     let mut anchor = s.audit.clone().into_os_string();
     anchor.push(".anchor");
     protect.push(PathBuf::from(anchor));
+    let clock = observe_clock_path(&s.audit);
+    protect.push(clock.clone());
     protect.extend(s.lock.iter().cloned());
     protect.extend(s.approvals.iter().cloned());
     protect.extend(s.learned.iter().cloned());
+    // The gateway binary itself: replacing it replaces the guard.
+    if let Ok(exe) = std::env::current_exe() {
+        protect.push(exe);
+    }
     let mut sink = FileSink::open(&s.audit, &s.secret).map_err(|e| {
         format!(
             "cannot open the audit log {}: {}",
@@ -117,7 +131,9 @@ pub fn build_proxy(s: GatewaySettings) -> Result<Proxy, String> {
         }
         Err(e) => (Err(e), Duration::from_secs(1)),
     };
-    let mut engine = PolicyEngine::from_loaded(policy, s.client).with_protection(&protect);
+    let mut engine = PolicyEngine::from_loaded(policy, s.client)
+        .with_protection(&protect)
+        .with_clock_file(clock);
     if let Some(l) = s.learned {
         engine = engine.with_learned_file(l);
     }

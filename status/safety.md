@@ -253,3 +253,54 @@ on POSIX `glob_hit` also checks the token with `\` read as a separator. New unit
 dos-gateway test binaries ok on Windows, workspace clippy `-D warnings` clean.
 `test (macos-latest)` and `Gateway on macos-latest` were cancelled after 57 minutes with no
 steps run (no runner was assigned); not a code failure.
+## Round 3: independent review of PR #16 (fb06d64), 2026-12-15
+
+The reviewer's three test files were copied byte-identical from `D:\dos-wt\rv-16` (hashes
+match): `tests/rv16_selfprotect_bypass.rs`, `tests/rv16_selfprotect_realfs.rs`,
+`tests/rv16_observe_deny.rs`. With this round's `src/` changes stashed (base fb06d64):
+
+```
+rv16_observe_deny:        FAILED. 0 passed; 1 failed
+rv16_selfprotect_bypass:  FAILED. 0 passed; 7 failed   (all seven)
+rv16_selfprotect_realfs:  FAILED. 2 passed; 1 failed   (rv16_real_long_spelling...; the junction
+                                                        and 8.3 cases already passed)
+```
+
+| Finding | Fix (`crates/dos-gateway/src/`) | Test that proves it |
+|---|---|---|
+| F1 S1 values over 8192 bytes skipped | `path_hit` checks every length (the normaliser is linear and collapses `.`/`..` at any length); a NUL-truncated prefix is checked too; joining pairs has a budget and refuses beyond it | `rv16_path_longer_than_8192_is_not_skipped`, `rv16_real_long_spelling_opens_the_policy_and_is_allowed`; `safety_fix16::long_values_are_checked_not_skipped_and_not_refused_for_length`, `a_nul_truncated_protected_path_is_denied` |
+| F2 S1 object keys unchecked | `check`/`walk` run `leaf` on every key, top level included | `rv16_object_keys_are_paths_too`; `safety_fix16::top_level_keys_are_checked` |
+| F3 S1 `file://localhost/` | `file_uri_path`: empty host or `localhost` (any case, or another local name) before a drive is local; on NT any other host is UNC and refused unless a local admin share; on POSIX the path is checked as local | `rv16_file_uri_with_localhost_host`; `safety_fix16::file_uri_hosts` |
+| F4 S1 scheme case | `is_file_uri` is case-insensitive | `rv16_file_uri_scheme_is_case_insensitive`; `safety_fix16::file_uri_scheme_case_and_encoding` |
+| F5 S1 `?query` / `#fragment` | cut before percent-decoding (`%3F` stays a literal `?`) | `rv16_file_uri_fragment_or_query_on_a_protected_file`; `safety_fix16::file_uri_scheme_case_and_encoding` |
+| F6 S2 path split across arguments | `split_path_hit`: every relative single-line string joined to every absolute one (lexical, Win32 form, links resolved), every tool; over 4096 pairs or 64 MiB refused | `rv16_directory_and_relative_name_in_separate_arguments`; `safety_fix16::split_paths_edges` |
+| F7 S2 wildcards only for shell tools | `leaf` runs `glob_hit` on any single-line value with a wildcard; relative patterns are resolved against cwd and the call's absolute arguments (not compared bare, so `**/*.rs` under a project root is allowed); unexpanded-variable refusal only for path-like values (regexes pass) | `rv16_wildcard_in_a_non_shell_tool`; `safety_fix16::non_shell_wildcards_edges` |
+| F8 S2 observe lifts an explicit deny | `decide` lifts only `Ask` while observing (owner rule, ESCALATION.md E19) | `rv16_observe_does_not_lift_an_explicit_deny_rule`; `safety_fix16::observe_lifts_ask_but_not_deny` |
+| gateway binary | `build_proxy` adds `std::env::current_exe()` to the protected set | `safety_wire::the_gateway_binary_itself_is_protected` |
+| clock rollback | observe expiry judged on a high-water mark persisted in `<audit>.clock` (protected; corrupt means enforce) | `safety_fix16::observe_expiry_uses_the_persisted_clock_high_water_mark` |
+
+Existing tests changed (owner rule F8, E19): `safety_wire.rs`
+`observe_mode_runs_with_a_window_and_every_audit_entry_says_enforcement_is_off` now asserts the
+explicitly denied call is blocked and the Ask call runs; `redteam_safety2_observe.rs`
+`window_edges_at_runtime` probes the window with an `ask` rule instead of a `deny` rule.
+
+Documented limits (docs/SELF-PROTECTION.md): a link created after the check (TOCTOU), hard
+links made beforehand, servers that build paths in ways the joins do not model, and a clock
+that was wrong before the gateway first ran or a same-user process rewriting `<audit>.clock`.
+
+Evidence (Windows, `cargo +1.97.0-x86_64-pc-windows-gnu test -p dos-gateway --no-fail-fast`):
+
+```
+dos_gateway unit 12 ok; fixes 4 ok; redteam_safety2_observe 2 ok; redteam_safety2_paths 6 ok;
+redteam_safety_paths 8 ok; rv16_observe_deny 1 ok; rv16_selfprotect_bypass 7 ok;
+rv16_selfprotect_realfs 3 ok; safety_fix16 9 ok; safety_paths_more 4 ok; safety_untested 5 ok;
+safety_wire 8 ok; wire 8 ok
+redteam_gateway 6 ok, 1 FAILED (rt_fail_one_approval_releases_one_call, E18, pre-existing,
+  untouched code; alone: 11 of 11 ok; full binary in parallel on a loaded machine fails)
+dos-cli safety_e2e: test result: ok. 2 passed
+clippy -p dos-gateway --all-targets -D warnings (1.96.0 gnu; 1.97 has no clippy): exit 0
+```
+
+`cargo fmt --check` passes for every file this round wrote; it reports layout diffs in the
+three reviewer files, which were copied unchanged as instructed. A fmt-only commit to them
+needs a decision.

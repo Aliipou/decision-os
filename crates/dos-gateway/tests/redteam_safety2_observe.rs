@@ -24,7 +24,7 @@ fn on(days: i64) -> String {
 
 fn engine(until: &str) -> PolicyEngine {
     let t = format!(
-        "mode = \"observe\"\nobserve_until = \"{until}\"\n[[rule]]\ntool = \"danger\"\ndecision = \"deny\"\n"
+        "mode = \"observe\"\nobserve_until = \"{until}\"\n[[rule]]\ntool = \"danger\"\ndecision = \"ask\"\n"
     );
     PolicyEngine::from_policy_text(&t, "t", "c")
 }
@@ -40,7 +40,9 @@ fn call(tool: &str) -> CallRequest {
 
 #[test]
 fn window_edges_at_runtime() {
-    // today and today+30 observe (deny becomes allow); yesterday and +31 enforce / refuse.
+    // today and today+30 observe (ask becomes allow); yesterday and +31 enforce / refuse.
+    // The rule was `deny` until PR #16 review F8: observe never lifts a deny (owner rule,
+    // ESCALATION.md), so the window edges are now probed with an `ask` rule.
     for (d, observing) in [(0, true), (30, true), (31, false), (-1, false)] {
         let e = engine(&on(d));
         let v = e.decide(&call("danger"), None).unwrap();
