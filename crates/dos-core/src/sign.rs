@@ -32,8 +32,9 @@ const CONFORMANCE_TEST_PUBLIC_KEY: [u8; 32] = [
 ];
 
 /// What a signature is for. Part of every signed message, so a signature made
-/// for one domain never verifies under another. Only `Decision` is used today;
-/// the others are reserved so their tags can never be reused for something else.
+/// for one domain never verifies under another. `Connector` signs connector manifests
+/// (dos-broker, `design/broker.md`); the others are reserved so their tags can never be
+/// reused for something else.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Domain {
     Decision,
@@ -41,15 +42,17 @@ pub enum Domain {
     Revocation,
     Consent,
     AuditHead,
+    Connector,
 }
 
 impl Domain {
-    pub const ALL: [Domain; 5] = [
+    pub const ALL: [Domain; 6] = [
         Domain::Decision,
         Domain::Capability,
         Domain::Revocation,
         Domain::Consent,
         Domain::AuditHead,
+        Domain::Connector,
     ];
 
     /// The ASCII tag written into the signed message.
@@ -60,6 +63,7 @@ impl Domain {
             Domain::Revocation => "revocation",
             Domain::Consent => "consent",
             Domain::AuditHead => "audit-head",
+            Domain::Connector => "connector",
         }
     }
 
@@ -567,6 +571,38 @@ mod tests {
                 "{bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn connector_domain_has_its_own_tag_and_never_crosses() -> Result<(), SignError> {
+        assert_eq!(Domain::Connector.tag(), "connector");
+        assert_eq!(Domain::from_tag("connector"), Ok(Domain::Connector));
+        assert!(Domain::ALL.contains(&Domain::Connector));
+        assert_eq!(
+            signed_message(Domain::Connector, b"m"),
+            b"decision-os/v1/connector\x00m".to_vec()
+        );
+        let sk = test_key()?;
+        let vk = sk.verifying_key();
+        let sig = sk.sign(Domain::Connector, b"{\"v\":1}");
+        assert_eq!(vk.verify(Domain::Connector, b"{\"v\":1}", &sig), Ok(()));
+        for d in Domain::ALL {
+            if d != Domain::Connector {
+                assert_eq!(
+                    vk.verify(d, b"{\"v\":1}", &sig),
+                    Err(SignError::BadSignature)
+                );
+                let other = sk.sign(d, b"{\"v\":1}");
+                assert_eq!(
+                    vk.verify(Domain::Connector, b"{\"v\":1}", &other),
+                    Err(SignError::BadSignature)
+                );
+            }
+        }
+        for bad in ["Connector", "connectors", "connector\0", " connector"] {
+            assert_eq!(Domain::from_tag(bad), Err(SignError::UnknownDomain));
+        }
+        Ok(())
     }
 
     #[test]
