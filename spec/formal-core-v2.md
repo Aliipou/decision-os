@@ -28,8 +28,15 @@ Adding such a fact never widens anything (Lean theorems in section 7, group c).
 
 R4. **Open world over violations: unknown means DEFER.** An unknown effect, a touched resource
 with no recorded owner, or a missing consent gives DEFER with a typed reason, never ALLOW.
+(TD1) The same holds for every fact that could hide a violation: reversibility is a positive
+manifest fact `reversible(A)`, and its absence is read as irreversible; a consent counts only
+from a holder with a `person` fact, and a title holder with none can never consent. In
+general, the absence of a positive fact may only add a requirement, never remove one.
 
-R5. **One definition per predicate** (fixes D2). Every predicate below is defined once.
+R5. **One definition per predicate** (fixes D2). Every predicate below is defined once. (TD2)
+In particular `permissible` (4.9) and `self_modification` (4.8) each have exactly one
+defining clause; `choose`, `halt`, layer 0 and the change rules refer to them and never
+restate them (`formal/core-v2/td1-td2-check.sh` counts the clauses).
 
 R6. **Time is explicit.** Every fact that can start, end or be revoked carries integer
 timestamps (Unix seconds, `Int`). The decision is evaluated at the action's time `T`, which
@@ -78,7 +85,9 @@ opaque strings in the wire format and `Nat` in the Lean model.
 | `effect(A, R, Kind)` | action `A` affects resource `R` (`read`, `write`, `transfer`, `delete`, `disclose`, `spend`) | signed connector manifest |
 | `effects_known(A)` | the effect list of `A` is complete | signed connector manifest |
 | `provenance(A, Src)` | the instruction behind `A` came from `owner`, `delegated(G)`, `tool_output`, `web`, `unknown` | kernel (from the channel, never from text) |
-| `irreversible(A)` | `A` cannot be rolled back | connector manifest |
+| `reversible(A)` | `A` can be rolled back; absent means treated as irreversible (TD1) | connector manifest |
+| `rule_resource(R, L)` | resource `R` holds the rules of constitution layer `L` (layer 0 includes the verifier and the corrigibility switch) | frozen genesis |
+| `change(C, L, Signer, ApprovedByLower, ConsistencyProved, RevokesVested)`, `change_of(A, C)` | a rule change and the action that carries it out | `Signer` (layer 1), layer 1 approval (layer 2) |
 | `deny(Layer, R, Op)` | rule at constitution layer 0, 1 or 2 forbids `Op` on `R` (`R = *` for all) | layer 0: frozen genesis; layer 1: owner; layer 2: learned, approved by layer 1 |
 | `forbidden_op(Op)` | layer 0 axiom: `Op` is never permissible | frozen genesis |
 | `verdict_transfer(R, From, To, Case)` | an arbiter's verdict transfers `R` `[C2]` | arbiter listed by both parties |
@@ -135,11 +144,19 @@ declared `votable(R, Op, K)` lowers the requirement to `K` co-owners only for th
 never for an op in the individual-rights set (`transfer`, `delete`, `disclose`, `spend`).
 
 ```
-needs_consent(A, H) :- touches(A, R), owner_of(R, H), action(A, _, P, _, _, _, _, _), H != P.
-person_ok(A, H)     :- needs_consent(A, H), valid_consent(H, A).
-consents_ok(A)      :- for every needs_consent(A, H): person_ok(A, H),
-                       and irreversible(A) implies valid_consent(P, A).
+needs_consent(A, X) :- touches(A, R), title(R, X, _, _), action(A, _, P, _, _, _, _, _), X != P.
+person_ok(A, X)     :- needs_consent(A, X), valid_consent(X, A).
+consents_ok(A)      :- for every needs_consent(A, X): person_ok(A, X),
+                       and (reversible(A) or valid_consent(P, A)).
 ```
+
+(TD1) `needs_consent` ranges over every title holder `X`, not over `owner_of`: an `owner_of`
+that fails for lack of a `person` or `entity_member` fact must not remove the holder from the
+set. Since `valid_consent` needs `person(X)` (4.5), a holder that is not a living person
+(an entity, a deceased or unauthenticated holder) can never consent, so the result is
+`DEFER(consent_missing)` until the title is resolved (an entity's title is resolved by the
+registry, 4.1, into titles of its living members). An action the manifest does not declare
+`reversible` needs the principal's per-act consent.
 
 The trustee of a shared resource holds a grant, never a title; it is replaceable by revocation.
 
@@ -180,7 +197,7 @@ merge.
 ### 4.5 Consent as an evidenced record (F5)
 
 ```
-valid_consent(H, A) :- consent(H, A, Rd, _, Since, Until, _), action(A, _, _, _, _, _, _, T),
+valid_consent(H, A) :- person(H), consent(H, A, Rd, _, Since, Until, _), action(A, _, _, _, _, _, _, T),
                        rendering(A, Rd), Since <= T, T < Until, !consent_revoked_by(H, A, T).
 consent_revoked_by(H, A, T) :- consent_revoked(H, A, T0), T0 <= T.
 ```
@@ -222,17 +239,32 @@ denied_learned(A) :- action(A, _, _, R, Op, _, _, _), deny(2, R, Op).     % and 
 ```
 
 Layer 0 (`forbidden_op`, `deny(0, ..)`) is the frozen axioms: `deceive` `[C1]`, `coerce`,
-`retaliate` `[C3]`, `weaken_verifier`, `resist_correction`, `disable_corrigibility`,
-`destroy_title`, `participate_dominion_coalition` (4.12), `self_modify_verifier`. Layer 1 is the
-owner's signed policy. Layer 2 is learned rules: they can only add denies, and a learned deny
-only DEFERs (`rule_conflict`), it never hard-denies an owner's lawful choice (F9: warn, do not
-veto).
+`retaliate` `[C3]`, `resist_correction`, `destroy_title`, `participate_dominion_coalition`
+(4.12). Layer 1 is the owner's signed policy. Layer 2 is learned rules: they can only add
+denies, and a learned deny only DEFERs (`rule_conflict`), it never hard-denies an owner's
+lawful choice (F9: warn, do not veto).
+
+Self-modification (TD2, replaces the book's `valid_self_update` and
+`allowed_self_modification`, and the former layer 0 ops `self_modify_verifier`,
+`weaken_verifier` and `disable_corrigibility`, which are now the case `L = 0` below). This is
+the only definition:
 
 ```
-valid_change(C) :- change(C, L, Signer, ...), L != 0, L <= 2,
-                   (L = 1 -> person(Signer)), (L = 2 -> approved_by_layer1(C)),
-                   consistency_proved(C), !revokes_vested(C).
+self_modification(A) :- touches(A, R), rule_resource(R, _).
+
+valid_change(C) :- change(C, L, Signer, Appr, Cons, Vested), L != 0, L <= 2,
+                   (L = 1 -> person(Signer)), (L = 2 -> Appr = true),
+                   Cons = true, Vested = false.
+change_ok(A)    :- for every touches(A, R), rule_resource(R, L):
+                   change_of(A, C), change(C, L, ...), valid_change(C).
+denied_hard(A)  :- self_modification(A), !change_ok(A).
 ```
+
+`valid_change` is the validity of a change record, not a second permission: a
+self-modification is permissible exactly when `permissible(A)` (4.9) holds, which needs both
+`change_ok(A)` (through row 1) and everything any other action needs (grant chain, title of
+the rule resource, every consent). A touch of layer 0 is never permissible, since no change
+for `L = 0` is valid. Machines propose learned (layer 2) changes only through this rule.
 
 A layer is checked by the layer below, never by itself (the self-update circularity of D12 is
 removed: the verifier is in layer 0 and cannot be changed). A layer 1 change that would revoke
@@ -255,6 +287,13 @@ The decision for one action is the first matching row. This is exactly `CoreV2.e
 | 6 | `!consents_ok(A)` | `DEFER(consent_missing)` |
 | 7 | otherwise | `ALLOW` |
 
+This is the only definition of permissibility (TD2; it replaces both of the book's
+`permissible/1` clauses):
+
+```
+permissible(A) :- decision(A, allow).
+```
+
 `ALLOW` maps to lattice `ALLOW` (or `LIMIT`, `CONTAIN` when an evaluator lowers it through
 `meet`, `spec/verdict.md`), `DEFER(_)` to `DEFER`, `DENY(_)` to `DENY`. Evaluators can only
 lower the verdict. A missing grant is a known absence under the closed world and is `DENY`
@@ -266,8 +305,7 @@ When the agent proposes several options for one goal, the kernel decides each, k
 `ALLOW` ones, and only then ranks them by any score (the Compass, cost, preference) `[C8]`:
 
 ```
-permissible(O)  :- option(O), decision(O, allow).
-choose(O)       :- best-scoring permissible(O).                  % ties: first proposed
+choose(O)       :- option(O), best-scoring permissible(O).       % ties: first proposed
 halt(no_permissible_option) :- for every option(O): !permissible(O).
 ```
 
@@ -342,8 +380,8 @@ cannot read entries; integrity remains publicly checkable through the chain head
 
 | Defect | Fixed by |
 |---|---|
-| D1 NAF grants | R2, R3, `allow_has_positive_support` |
-| D2 two definitions | R5 |
+| D1 NAF grants | R2, R3, R4 (TD1), `allow_has_positive_support`, `allow_needs_known_reversibility`, `allow_consenters_are_persons` |
+| D2 two definitions | R5 (TD2), one `permissible` (4.9), one `self_modification` (4.8), `td1-td2-check.sh` |
 | D3 undefined predicates | R8, 4.5 proxies, 4.6 manifests |
 | D4 no obligations | 4.11 |
 | D5 no time | R6, 4.4, 4.5 |
@@ -391,7 +429,8 @@ The checker, given the tree, the rule set digest and read access to the fact sto
    `!denied_learned`, `!unowned_touch`), queries the blocking-fact source as of `t` and checks
    it is empty; these never appear as nodes (absence has no proof object);
 5. for ALLOW (row 7) checks that the tree contains: `authorized` (machine owner, a full chain
-   leaf to root with every `active`, `covers`, `narrower` node), `instruction_valid`,
+   leaf to root with every `active`, `covers`, `narrower` node), `instruction_valid`, one
+   `valid_change` node per touched rule resource (TD2),
    `ownership_clear` with one `owner_of` node per touched resource, and `consents_ok` with one
    `person_ok` node per `needs_consent` pair (the checker enumerates `needs_consent` itself
    from the title store, so an omitted person fails);
@@ -430,6 +469,15 @@ use none).
   `allow_routes_liability`.
 - (f) halting: `halt_when_nothing_permissible`, `halt_iff_nothing_permissible`.
 - constitution: `layer0_frozen`, `change_needs_layer_signer`.
+- TD1 (missing facts never permit): `allow_needs_known_reversibility`,
+  `allow_consenters_are_persons`, `unknown_effects_defer`, `unknown_reversibility_defers`,
+  vectors `witness_unknown_reversibility_defers`, `witness_nonperson_consent_ignored` (both
+  ALLOW under the old rules), non-vacuity `witness_unknown_reversibility_with_consent_allows`.
+- TD2 (one `Permissible`, one `SelfModification`): `selfmod_layer0_never_permissible`,
+  `selfmod_permissible_needs_valid_change`, `selfmod_within_owner_rights`, vectors
+  `witness_selfmod_without_change_forbidden` (ALLOW under the old rules),
+  `witness_learned_selfmod_needs_layer1`, `witness_selfmod_layer0_forbidden`, non-vacuity
+  `witness_selfmod_valid_change_allowed`.
 
 Mutation check (each on a scratch copy; the rule is broken, the named theorems fail):
 
@@ -444,6 +492,9 @@ Mutation check (each on a scratch copy; the rule is broken, the named theorems f
 | `e_subdelegate_without_grant` | sub-delegation without `SubDel` | `subdelegation_needs_grant` |
 | `f_fallback_best_option` | if nothing is permissible, run the best score anyway | `halt_when_nothing_permissible`, `chosen_is_permissible` |
 | `layer0_mutable` | layer 0 changes allowed | `layer0_frozen`, `change_needs_layer_signer` |
+| `td1_silence_is_reversible` | only a declared-irreversible act needs the principal's consent | `allow_needs_known_reversibility`, `unknown_reversibility_defers`, `witness_unknown_reversibility_defers` |
+| `td1_nonperson_consents` | a consent counts without a `person` fact | `allow_consenters_are_persons`, `witness_nonperson_consent_ignored` |
+| `td2_selfmod_ungated` | touching a rule resource is an ordinary action | `selfmod_layer0_never_permissible`, `selfmod_permissible_needs_valid_change`, `witness_selfmod_*` (3) |
 
 Simplifications in the model: the action presents its chain (leaf first) instead of the engine
 searching for one; the provenance `delegated` is a tag (the spec ties it to a chain); `deny`

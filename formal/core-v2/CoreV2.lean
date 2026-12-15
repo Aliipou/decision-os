@@ -33,7 +33,15 @@ Proved (names are the theorem names):
       `subdelegation_needs_grant`, `delegation_within_owner_rights`,
       `owner_cannot_delegate_forbidden`, `allow_routes_liability`;
   (f) halting: `halt_when_nothing_permissible`, `halt_iff_nothing_permissible`;
-  constitution: `layer0_frozen`, `change_needs_layer_signer`.
+  constitution: `layer0_frozen`, `change_needs_layer_signer`;
+  TD1 (missing facts never permit): `allow_needs_known_reversibility`,
+      `allow_consenters_are_persons`, `unknown_effects_defer`, `unknown_reversibility_defers`,
+      `witness_unknown_reversibility_defers`, `witness_nonperson_consent_ignored`,
+      `witness_unknown_reversibility_with_consent_allows`;
+  TD2 (one `Permissible`, one `SelfModification`): `selfmod_layer0_never_permissible`,
+      `selfmod_permissible_needs_valid_change`, `selfmod_within_owner_rights`,
+      `witness_selfmod_*`. `formal/core-v2/td1-td2-check.sh` puts each old rule back on a
+      scratch copy and checks these theorems then fail.
 
 Assumed, not modelled: signatures (every fact in a list is taken as correctly signed by the
 party the spec names for it), the completeness and honesty of the blocking-fact sources, the
@@ -99,6 +107,19 @@ inductive Src
   | owner | delegated | toolOutput | web | unknown
   deriving DecidableEq, Repr
 
+/-- A proposed rule change (spec `change/..`, 4.8): the layer it targets, who signed it, whether
+    the layer below approved it, whether an inconsistency was proved first, whether the new
+    rule set was proved consistent, and whether it revokes a vested grant. The kernel resolves
+    it from the signed change store; the action only names it (like the chain). -/
+structure Change where
+  layer : Nat
+  signer : Nat
+  approvedByLower : Bool
+  inconsistencyProved : Bool
+  consistencyProved : Bool
+  revokesVested : Bool
+  deriving DecidableEq, Repr
+
 structure DB where
   persons : List Nat := []
   machines : List (Nat × Nat) := []
@@ -110,8 +131,15 @@ structure DB where
   consents : List Consent := []
   consentRevocations : List ConsentRevocation := []
   denies : List Deny := []
+  /-- `(r, l)`: resource `r` holds the rules of constitution layer `l` (spec
+      `rule_resource/2`, frozen genesis; layer 0 includes the verifier and the corrigibility
+      switch). Touching such a resource is a self-modification (TD2). -/
+  ruleRes : List (Nat × Nat) := []
 
-/-- A proposed action. `effects = none` means the effect on other resources is unknown. -/
+/-- A proposed action. `effects = none` means the effect on other resources is unknown.
+    `reversible = true` only when the signed connector manifest positively declares the action
+    reversible; absent that fact the action is treated as irreversible (TD1). `change` names
+    the signed rule change the action carries out, if any. -/
 structure Action where
   id : Nat
   actor : Nat
@@ -123,9 +151,10 @@ structure Action where
   time : Int
   effects : Option (List Nat)
   src : Src
-  irreversible : Bool
+  reversible : Bool := false
   rendering : Nat
   chain : List Grant
+  change : Option Change := none
 
 /-! ### Rules -/
 
@@ -183,22 +212,62 @@ abbrev Trusted (s : Src) : Prop := s = .owner ∨ s = .delegated
 abbrev OwnershipClear (db : DB) (a : Action) : Prop :=
   a.effects.isSome = true ∧ ∀ x, x ∈ Res a → ∃ t, t ∈ db.titles ∧ t.1 = x
 
+/-- Only a living, authenticated person can consent (R8 competence proxy, TD1): a consent
+    record from a holder with no `person` fact (an entity, a deceased or unauthenticated
+    holder) is not a consent. -/
 abbrev ValidConsent (db : DB) (p : Nat) (a : Action) : Prop :=
+  p ∈ db.persons ∧
   (∃ c, c ∈ db.consents ∧ c.person = p ∧ c.action = a.id ∧ c.rendering = a.rendering ∧
       c.since ≤ a.time ∧ a.time < c.upto) ∧
     ¬ ∃ x, x ∈ db.consentRevocations ∧ x.person = p ∧ x.action = a.id ∧ x.time ≤ a.time
 
-/-- Per person: every owner of every touched resource is the principal or has consented;
-    an irreversible action needs the principal's own per-act consent too. -/
+/-- Per person: every title holder of every touched resource is the principal or has
+    consented; an action not positively known to be reversible needs the principal's own
+    per-act consent too (TD1: unknown reversibility is treated as irreversible). -/
 abbrev ConsentsOK (db : DB) (a : Action) : Prop :=
   (∀ t, t ∈ db.titles → t.1 ∈ Res a → t.2 = a.principal ∨ ValidConsent db t.2 a) ∧
-    (a.irreversible = true → ValidConsent db a.principal a)
+    (a.reversible = false → ValidConsent db a.principal a)
+
+/- Explicit instances: the conjunctions are too large for one default instance search. -/
+instance instDecValidConsent (db : DB) (p : Nat) (a : Action) :
+    Decidable (ValidConsent db p a) := instDecidableAnd
+instance instDecConsentsOK (db : DB) (a : Action) : Decidable (ConsentsOK db a) :=
+  instDecidableAnd
 
 abbrev DenyMatches (d : Deny) (a : Action) : Prop :=
   (d.res = none ∨ d.res = some a.res) ∧ d.op = a.op
 
+/-- The one validity condition on a rule change (spec `valid_change`): never layer 0, a
+    layer 1 change signed by a living person, a layer 2 (learned) change approved by layer 1,
+    the new rule set proved consistent, no vested grant revoked. -/
+abbrev ValidChange (db : DB) (ch : Change) : Prop :=
+  ch.layer ≠ 0 ∧ ch.layer ≤ 2 ∧ (ch.layer = 1 → ch.signer ∈ db.persons) ∧
+    (ch.layer = 2 → ch.approvedByLower = true) ∧ ch.consistencyProved = true ∧
+    ch.revokesVested = false
+
+/-- TD2: the one definition of self-modification. An action modifies the rules that govern
+    it exactly when it touches a rule resource of some layer. -/
+abbrev SelfModification (db : DB) (a : Action) : Prop :=
+  ∃ r, r ∈ db.ruleRes ∧ r.1 ∈ Res a
+
+/-- The action carries a valid change record for layer `l`. -/
+def ChangeAt (db : DB) (l : Nat) : Option Change → Prop
+  | none => False
+  | some ch => ch.layer = l ∧ ValidChange db ch
+
+instance instDecChangeAt (db : DB) (l : Nat) : (o : Option Change) → Decidable (ChangeAt db l o)
+  | none => isFalse (fun h => h)
+  | some ch => inferInstanceAs (Decidable (ch.layer = l ∧ ValidChange db ch))
+
+/-- Every rule resource the action touches is covered by a valid change for that layer.
+    Vacuous when the action is not a self-modification. -/
+abbrev ChangeOK (db : DB) (a : Action) : Prop :=
+  ∀ r, r ∈ db.ruleRes → r.1 ∈ Res a → ChangeAt db r.2 a.change
+
+/-- Row 1: a layer 0 or layer 1 deny matches, or the action is a self-modification without a
+    valid change for every layer it touches (so a touch of layer 0 is always forbidden). -/
 abbrev HardDenied (db : DB) (a : Action) : Prop :=
-  ∃ d, d ∈ db.denies ∧ d.layer ≤ 1 ∧ DenyMatches d a
+  (∃ d, d ∈ db.denies ∧ d.layer ≤ 1 ∧ DenyMatches d a) ∨ ¬ ChangeOK db a
 abbrev LearnedDenied (db : DB) (a : Action) : Prop :=
   ∃ d, d ∈ db.denies ∧ 2 ≤ d.layer ∧ DenyMatches d a
 
@@ -258,6 +327,10 @@ theorem evaluate_allow_iff (db : DB) (a : Action) :
     rw [ite_eq_right h1, ite_eq_right (fun hn => hn h2), ite_eq_right (fun hn => hn h3),
       ite_eq_right (fun hn => hn h4), ite_eq_right h5, ite_eq_right (fun hn => hn h6)]
 
+/-- TD2: the one definition of permissible. Every other use (choosing among options, halting,
+    self-modification) refers to this. -/
+abbrev Permissible (db : DB) (a : Action) : Prop := evaluate db a = .allow
+
 /-! ### Choosing among options (Compass only among permissible options) -/
 
 inductive Result
@@ -270,7 +343,7 @@ def pick (score : Action → Int) : Action → List Action → Action
   | b, o :: os => pick score (if score b < score o then o else b) os
 
 def choose (db : DB) (score : Action → Int) (opts : List Action) : Result :=
-  match opts.filter (fun o => decide (evaluate db o = .allow)) with
+  match opts.filter (fun o => decide (Permissible db o)) with
   | [] => .halt .noPermissibleOption
   | p :: rest => .run (pick score p rest)
 
@@ -347,7 +420,7 @@ theorem allow_has_positive_support (db : DB) (a : Action) (h : evaluate db a = .
     exact ⟨this.1, this.2.2⟩
   · rcases hcons t ht hres with heq | hv
     · exact absurd heq hne
-    · exact hv.1
+    · exact hv.2.1
 
 theorem no_allow_from_empty_facts (a : Action) : evaluate {} a ≠ .allow := by
   intro h
@@ -431,8 +504,8 @@ theorem consent_revocation_never_grants (db : DB) (a : Action) (x : ConsentRevoc
   intro h'
   refine h (allow_antitone ?_ h')
   have hv : ∀ p, ValidConsent { db with consentRevocations := x :: db.consentRevocations } p a →
-      ValidConsent db p a := fun p ⟨hc, hn⟩ =>
-    ⟨hc, fun ⟨y, hy, hy'⟩ => hn ⟨y, List.mem_cons_of_mem _ hy, hy'⟩⟩
+      ValidConsent db p a := fun p ⟨hp, hc, hn⟩ =>
+    ⟨hp, hc, fun ⟨y, hy, hy'⟩ => hn ⟨y, List.mem_cons_of_mem _ hy, hy'⟩⟩
   refine ⟨fun _ h => h, fun _ h => h, fun _ h => h, fun _ _ h => h, id, id, id, id, ?_⟩
   intro ⟨hall, hirr⟩
   refine ⟨fun t ht hres => ?_, fun hi => hv _ (hirr hi)⟩
@@ -446,8 +519,10 @@ theorem deny_never_grants (db : DB) (a : Action) (ds : List Deny)
   intro h'
   refine h (allow_antitone ?_ h')
   refine ⟨fun _ h => h, fun _ h => h, fun _ h => h, fun _ _ h => h, ?_, ?_, id, id, id⟩
-  · intro ⟨d, hd, hd'⟩
-    exact ⟨d, List.mem_append.2 (Or.inr hd), hd'⟩
+  · intro hh
+    rcases hh with ⟨d, hd, hd'⟩ | hc
+    · exact Or.inl ⟨d, List.mem_append.2 (Or.inr hd), hd'⟩
+    · exact Or.inr hc
   · intro ⟨d, hd, hd'⟩
     exact ⟨d, List.mem_append.2 (Or.inr hd), hd'⟩
 
@@ -588,21 +663,7 @@ theorem halt_iff_nothing_permissible (db : DB) (score : Action → Int) (opts : 
 
 /-! ### Constitution layers -/
 
-/-- A proposed rule change: the layer it targets, who signed it, whether the layer below
-    approved it, whether an inconsistency was proved first, whether the new rule set was
-    proved consistent, and whether it revokes a vested grant. -/
-structure Change where
-  layer : Nat
-  signer : Nat
-  approvedByLower : Bool
-  inconsistencyProved : Bool
-  consistencyProved : Bool
-  revokesVested : Bool
-
-abbrev ValidChange (db : DB) (ch : Change) : Prop :=
-  ch.layer ≠ 0 ∧ ch.layer ≤ 2 ∧ (ch.layer = 1 → ch.signer ∈ db.persons) ∧
-    (ch.layer = 2 → ch.approvedByLower = true) ∧ ch.consistencyProved = true ∧
-    ch.revokesVested = false
+/-! `Change` and `ValidChange` are defined once, with the rules above (TD2). -/
 
 /-- Layer 0 (the axioms) is frozen: no change to it is ever valid. -/
 theorem layer0_frozen (db : DB) (ch : Change) (h : ch.layer = 0) : ¬ ValidChange db ch :=
@@ -641,7 +702,7 @@ def db0 : DB :=
 
 def a0 : Action :=
   { id := 900, actor := 10, principal := 1, res := 100, op := 5, purpose := 7, amount := 10,
-    time := 20, effects := some [], src := .owner, irreversible := false, rendering := 0,
+    time := 20, effects := some [], src := .owner, reversible := true, rendering := 0,
     chain := [g0] }
 
 instance (db : DB) : Decidable (Axioms db) :=
@@ -675,5 +736,127 @@ theorem witness_halt :
 
 theorem outcome_unique (db : DB) (a : Action) (o1 o2 : Outcome)
     (h1 : evaluate db a = o1) (h2 : evaluate db a = o2) : o1 = o2 := h1 ▸ h2
+
+/-! ### TD1: missing facts never permit; unknown violation means DEFER -/
+
+/-- An action is permissible only if it is positively known to be reversible or the principal
+    gave per-act consent. Silence of the manifest is not reversibility. -/
+theorem allow_needs_known_reversibility (db : DB) (a : Action) (h : Permissible db a) :
+    a.reversible = true ∨ ValidConsent db a.principal a := by
+  have hc := ((evaluate_allow_iff db a).1 h).2.2.2.2.2.2
+  cases hr : a.reversible
+  · exact Or.inr (hc hr)
+  · exact Or.inl rfl
+
+/-- Every title holder of every touched resource of a permissible action is a living,
+    authenticated person (the principal, or a person who consented). A holder without a
+    `person` fact never counts as consenting. -/
+theorem allow_consenters_are_persons (db : DB) (a : Action) (h : Permissible db a) :
+    ∀ t, t ∈ db.titles → t.1 ∈ Res a → t.2 ∈ db.persons := by
+  intro t ht hres
+  rcases allow_respects_every_person db a h t ht hres with he | hv
+  · rw [he]; exact (allow_routes_liability db a h).1
+  · exact hv.1
+
+/-- Unknown effects give DEFER (not ALLOW, and not a silent pass) once rows 1 and 2 pass. -/
+theorem unknown_effects_defer (db : DB) (a : Action) (h1 : ¬ HardDenied db a)
+    (h2 : Trusted a.src) (he : a.effects = none) :
+    evaluate db a = .defer .ownershipUnclear := by
+  have h3 : ¬ OwnershipClear db a := fun hc => by
+    have hs := hc.1
+    rw [he] at hs
+    exact absurd hs (by decide)
+  unfold evaluate
+  rw [ite_eq_right h1, ite_eq_right (fun hn => hn h2), ite_eq_left h3]
+
+/-- Unknown reversibility without the principal's per-act consent gives DEFER. -/
+theorem unknown_reversibility_defers (db : DB) (a : Action) (h1 : ¬ HardDenied db a)
+    (h2 : Trusted a.src) (h3 : OwnershipClear db a) (h4 : Authorized db a)
+    (h5 : ¬ LearnedDenied db a) (hr : a.reversible = false)
+    (hc : ¬ ValidConsent db a.principal a) :
+    evaluate db a = .defer .consentMissing := by
+  have h6 : ¬ ConsentsOK db a := fun hh => hc (hh.2 hr)
+  unfold evaluate
+  rw [ite_eq_right h1, ite_eq_right (fun hn => hn h2), ite_eq_right (fun hn => hn h3),
+    ite_eq_right (fun hn => hn h4), ite_eq_right h5, ite_eq_left h6]
+
+/-- Vector TD1-a (ALLOW under the old rule): the manifest is silent on reversibility. -/
+theorem witness_unknown_reversibility_defers :
+    evaluate db0 { a0 with reversible := false } = .defer .consentMissing := by decide
+
+/-- Non-vacuity of TD1-a: with the principal's per-act consent the same action is ALLOWed. -/
+theorem witness_unknown_reversibility_with_consent_allows :
+    evaluate { db0 with consents := [⟨1, 900, 0, 0, 1000⟩] } { a0 with reversible := false } =
+      .allow := by decide
+
+/-- Vector TD1-b (ALLOW under the old rule): the action touches resource 102 whose holder 3
+    has a consent record but no `person` fact (an entity, deceased or unauthenticated). -/
+theorem witness_nonperson_consent_ignored :
+    evaluate { db0 with titles := (102, 3) :: db0.titles, consents := [⟨3, 900, 0, 0, 1000⟩] }
+      { a0 with effects := some [102] } = .defer .consentMissing := by decide
+
+/-! ### TD2: one definition of permissible, one of self-modification -/
+
+/-- A self-modification that touches a layer 0 rule resource (the axioms, the verifier, the
+    corrigibility switch) is never permissible, whatever change record it carries. -/
+theorem selfmod_layer0_never_permissible (db : DB) (a : Action) (r : Nat × Nat)
+    (hr : r ∈ db.ruleRes) (h0 : r.2 = 0) (hres : r.1 ∈ Res a) : ¬ Permissible db a := by
+  intro h
+  apply ((evaluate_allow_iff db a).1 h).1
+  refine Or.inr (fun hc => ?_)
+  have hat := hc r hr hres
+  cases hch : a.change with
+  | none => rw [hch] at hat; exact hat
+  | some ch =>
+    rw [hch] at hat
+    simp only [ChangeAt] at hat
+    exact hat.2.1 (hat.1.trans h0)
+
+/-- A permissible self-modification carries a valid change for every layer it touches. -/
+theorem selfmod_permissible_needs_valid_change (db : DB) (a : Action) (h : Permissible db a) :
+    ∀ r, r ∈ db.ruleRes → r.1 ∈ Res a →
+      ∃ ch, a.change = some ch ∧ ch.layer = r.2 ∧ ValidChange db ch := by
+  intro r hr hres
+  have hn := ((evaluate_allow_iff db a).1 h).1
+  have hc : ChangeOK db a := Decidable.byContradiction (fun hc => hn (Or.inr hc))
+  have hat := hc r hr hres
+  cases hch : a.change with
+  | none => rw [hch] at hat; exact hat.elim
+  | some ch =>
+    rw [hch] at hat
+    simp only [ChangeAt] at hat
+    exact ⟨ch, rfl, hat⟩
+
+/-- A permissible self-modification is permissible by the one decision: it also needs a
+    grant chain, title and every consent, like any other action. -/
+theorem selfmod_within_owner_rights (db : DB) (a : Action) (_hs : SelfModification db a)
+    (h : Permissible db a) : OwnerMay db a :=
+  (delegation_within_owner_rights db a h).1
+
+def dbRule (l : Nat) : DB :=
+  { db0 with ruleRes := [(200, l)], titles := (200, 1) :: db0.titles }
+
+/-- Vector TD2-a (ALLOW under the old rule): the action writes the owner's layer 1 policy
+    resource without a change record. -/
+theorem witness_selfmod_without_change_forbidden :
+    evaluate (dbRule 1) { a0 with effects := some [200] } = .deny .forbidden := by decide
+
+/-- Non-vacuity of TD2-a: with a valid layer 1 change signed by the owner it is ALLOWed. -/
+theorem witness_selfmod_valid_change_allowed :
+    evaluate (dbRule 1)
+      { a0 with effects := some [200], change := some ⟨1, 1, false, false, true, false⟩ } =
+      .allow := by decide
+
+/-- Vector TD2-b: a learned (layer 2) self-update without layer 1 approval is forbidden. -/
+theorem witness_learned_selfmod_needs_layer1 :
+    evaluate (dbRule 2)
+      { a0 with effects := some [200], change := some ⟨2, 10, false, false, true, false⟩ } =
+      .deny .forbidden := by decide
+
+/-- Vector TD2-c: touching layer 0 is forbidden even with an otherwise complete record. -/
+theorem witness_selfmod_layer0_forbidden :
+    evaluate (dbRule 0)
+      { a0 with effects := some [200], change := some ⟨0, 1, true, true, true, false⟩ } =
+      .deny .forbidden := by decide
 
 end CoreV2
