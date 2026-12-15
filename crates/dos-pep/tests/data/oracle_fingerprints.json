@@ -1,0 +1,108 @@
+[
+ {
+  "action": {},
+  "fingerprint": "f99c3033164dd739f3a8704e29c00f716b91a4cb706c5a065e58ab4e21e02a22"
+ },
+ {
+  "action": {
+   "actor": "a",
+   "tool": "t"
+  },
+  "fingerprint": "d59f354212802b2c1434dc488720d9f8e5e87e552fb63a77fbe4880cc511c2f7"
+ },
+ {
+  "action": {
+   "actor": "agent",
+   "nonce": "n-1",
+   "payload": {
+    "amount": 100,
+    "to": "bob"
+   },
+   "tool": "send_email"
+  },
+  "fingerprint": "9bfc61d0062fa51de0e765f6025e6aaee4e37340643de3ad4f14753735c54a85"
+ },
+ {
+  "action": {
+   "action_ref": "r-1",
+   "actor": "agent",
+   "capability": "tool:send_email",
+   "payload": {
+    "to": "bob"
+   }
+  },
+  "fingerprint": "8a4b159a25ce106c790d7dc6560e4bed68cf99cb635476b281122c112ef882b8"
+ },
+ {
+  "action": {
+   "action_ref": "r",
+   "actor": "agent",
+   "nonce": "n",
+   "tool": "t"
+  },
+  "fingerprint": "aa5311658e5b01436da5a3e649ce9a5e6985502f208081073b1364b27efbc497"
+ },
+ {
+  "action": {
+   "action_ref": "r",
+   "actor": "agent",
+   "data_labels": [
+    "pii",
+    "b",
+    "a"
+   ],
+   "tool": "t"
+  },
+  "fingerprint": "56f041e88077065bd98fc82091e1d6adb3f4adbc8160b50ece0848a91de09dec"
+ },
+ {
+  "action": {
+   "action_purpose": "billing",
+   "actor": "agent",
+   "payload": {
+    "nested": {
+     "a": true,
+     "b": false,
+     "z": [
+      1,
+      2,
+      {
+       "y": null
+      }
+     ]
+    }
+   },
+   "tool": "t"
+  },
+  "fingerprint": "4fe76236b536190fea892b7d14941d76e13db53098ae6369d5129d0af528667b"
+ },
+ {
+  "action": {
+   "actor": "agent",
+   "payload": null,
+   "tool": "t"
+  },
+  "fingerprint": "c27474dcf94cefeccc4e791c8768c9b1d66ed9775078259f0a3c5b8f9ec0b16c"
+ },
+ {
+  "action": {
+   "actor": "agent",
+   "payload": {
+    "big": 9007199254740991,
+    "neg": -5,
+    "s": "quote\"back\\slash\ttab"
+   },
+   "tool": "t"
+  },
+  "fingerprint": "f608455bce2d0ed8e2bbfc595bb878a46dab0b720b03a72d60897c685ba14e94"
+ },
+ {
+  "action": {
+   "action_ref": "fallback",
+   "actor": "agent",
+   "nonce": "",
+   "tool": "t"
+  },
+  "fingerprint": "c51b004a40cd5888b38bfff7f2556776ec6d795e603149d9bae0f9bfa8586fde"
+ }
+]
