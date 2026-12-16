@@ -23,7 +23,7 @@ Branch `ws/nosuper` (worktree `D:\dos-wt\nosuper`), local only, not pushed. Base
   42 test binaries, all `ok`, 0 failed (existing suites unchanged and green: pep attacks 10,
   crash 5, props 6, redteam_pep 12, refusals 6; kernel 9, minter 4; authority 129 existing;
   decision 33 existing). New: core unit 1, quorum 9 (+1 added later, run alone: ok),
-  isolation 4, authority nosuper 10, install 5.
+  isolation 4, authority nosuper 10, install 5 (+1 added later, run: 6 ok).
 - `cargo +1.96.0-x86_64-pc-windows-gnu clippy` (1.97-gnu has no clippy) on the five crates,
   `--all-targets -- -D warnings`: exit 0. `cargo fmt --check` on the five crates: exit 0.
 - Lean: `lean formal/core-v2/CoreV2.lean` exit 0; no `sorry`/`admit`/`native_decide` (case
@@ -52,14 +52,14 @@ Branch `ws/nosuper` (worktree `D:\dos-wt\nosuper`), local only, not pushed. Base
 | M12 | consent attestable by anyone | killed: `consent_only_from_the_person_never_from_the_operator` |
 | M13 | infrastructure issuer allowed | killed: `consent_only_...`, `ownership_only_from_the_registry_...` |
 | M14 | gate ignores model-asserted facts | killed: `model_asserted_or_unattested_facts_defer`, `model_values_never_flip_the_gate` |
-| M15 | install replay check `<=` weakened to `<` | **survived** the first run; test `a_record_with_an_already_used_seq_is_refused` added to kill it, but NOT run: the machine's C: drive fell to ~150 MB and rustc then failed to load the sysroot (`only metadata stub found for rlib dependency core`) for every build |
+| M15 | install replay check `<=` weakened to `<` | survived the first run; test `a_record_with_an_already_used_seq_is_refused` added; now killed by it |
 | M16 | policy digest unchecked | killed: `owner_signed_install_binds_the_exact_text_and_no_replay` |
 | M17 | owner kid unchecked | killed: `operator_pushed_policy_is_refused`, `operator_cannot_revoke_or_freeze_...` |
 | M18 | unauthorised cross-session read allowed | killed: 4 isolation tests |
 | M19 | writes recorded before the read check | killed: `a_refused_call_records_nothing` |
 | M20 | coordinator counts an unverified returned signature | killed: `a_faulty_cosigner_is_not_counted` (test added for it) |
 
-19 of 20 killed and confirmed; M15's killing test needs one run.
+20 of 20 killed (M15 and M20 after adding the tests named above).
 
 ## Not done (why)
 
