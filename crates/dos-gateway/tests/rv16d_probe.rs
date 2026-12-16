@@ -33,7 +33,14 @@ fn check(p: &SelfProtection, tool: &str, args: &Value) -> Option<String> {
 #[test]
 fn brace_control_unpadded_is_denied() {
     let p = posix();
-    assert!(check(&p, "read_file", &json!({"path": "/home/{ali/.decision-os,zz}/x"})).is_some());
+    assert!(
+        check(
+            &p,
+            "read_file",
+            &json!({"path": "/home/{ali/.decision-os,zz}/x"})
+        )
+        .is_some()
+    );
 }
 
 /// A brace word too large to expand is read with every top-level group as `*`, which matches
