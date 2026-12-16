@@ -17,7 +17,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use dos_core::sign::{Domain, Kid, SignError, VerifyingKey};
-use dos_core::store::{KeyStore, RevocationSource};
+use dos_core::store::RevocationSource;
 
 use crate::anchor::{OwnerKind, TrustAnchors, check_owner};
 
@@ -91,38 +91,19 @@ fn check_attenuation(parent: &Capability, child: &Capability) -> Result<(), Auth
     Ok(())
 }
 
-/// The root key and, under the owned path, its owner kind and domain.
+/// The root anchor's key, owner kind and domain.
 struct RootTrust {
     key: [u8; 32],
-    owner: Option<(OwnerKind, Vec<String>)>,
+    kind: OwnerKind,
+    domain: Vec<String>,
 }
 
-/// Validates `chain` (root first) at `now_unix_ms`. The root key is trusted by kid but
-/// no owner domain is enforced: the unscoped path, kept for deployments that have not
-/// configured domains. Prefer [`verify_chain_owned`].
-pub fn verify_chain<K: KeyStore + ?Sized, R: RevocationSource + ?Sized>(
-    chain: &[SignedCapability],
-    keys: &K,
-    revocations: &R,
-    now_unix_ms: i64,
-) -> Result<ValidChain, AuthorityError> {
-    verify_inner(
-        chain,
-        &|kid| {
-            let key = keys
-                .verifying_key(kid, now_unix_ms)
-                .map_err(|_| AuthorityError::StoreUnavailable)?;
-            Ok(key.map(|key| RootTrust { key, owner: None }))
-        },
-        revocations,
-        now_unix_ms,
-    )
-}
-
-/// Validates `chain` as [`verify_chain`] does and also requires the root anchor to be a
-/// human whose non-empty domain covers every root resource (OWNER-DOMAIN). Because each
-/// link narrows its parent, the whole chain is then inside the domain.
-pub fn verify_chain_owned<A: TrustAnchors + ?Sized, R: RevocationSource + ?Sized>(
+/// Validates `chain` (root first) at `now_unix_ms`. This is the only chain verifier and it
+/// is owned-only (E15, decided 2026-12-02): the root anchor must be trusted by kid, be a
+/// human's, and own a well formed, non-empty domain that covers every root resource
+/// (OWNER-DOMAIN). Because each link narrows its parent, the whole chain is then inside
+/// the domain. There is no unscoped path: a bare `KeyStore` cannot verify a chain.
+pub fn verify_chain<A: TrustAnchors + ?Sized, R: RevocationSource + ?Sized>(
     chain: &[SignedCapability],
     anchors: &A,
     revocations: &R,
@@ -136,7 +117,8 @@ pub fn verify_chain_owned<A: TrustAnchors + ?Sized, R: RevocationSource + ?Sized
                 .map_err(|_| AuthorityError::StoreUnavailable)?;
             Ok(a.map(|a| RootTrust {
                 key: a.key,
-                owner: Some((a.kind, a.domain)),
+                kind: a.kind,
+                domain: a.domain,
             }))
         },
         revocations,
@@ -191,11 +173,9 @@ fn verify_inner<R: RevocationSource + ?Sized>(
         )
         .map_err(sig_error)?;
 
-    // 2b. Owner domain (owned path only): human anchor, well formed non-empty domain,
-    // every root resource inside it. Later links narrow the root, so they stay inside.
-    if let Some((kind, domain)) = &trust.owner {
-        check_owner(*kind, domain, root.capability().resources())?;
-    }
+    // 2b. Owner domain (always, E15): human anchor, well formed non-empty domain, every
+    // root resource inside it. Later links narrow the root, so they stay inside.
+    check_owner(trust.kind, &trust.domain, root.capability().resources())?;
 
     // 3. Every delegated link against its parent.
     let mut prev = root;

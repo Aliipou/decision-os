@@ -1,10 +1,10 @@
 //! Owner domains on trust anchors (OWNER-DOMAIN, `design/owner-domain.md`).
 //!
 //! A trust anchor is a root key plus the resources its owner owns and whether the owner
-//! is a human or a machine. A chain is valid under [`crate::verify_chain_owned`] only if
-//! the anchor is a human's, its domain is well formed and non-empty, and every resource
-//! of the root capability is covered by the domain. Attenuation then keeps every later
-//! link inside the domain.
+//! is a human or a machine. A chain is valid under [`crate::verify_chain`] (the only chain
+//! verifier, owned-only since E15) only if the anchor is a human's, its domain is well
+//! formed and non-empty, and every resource of the root capability is covered by the
+//! domain. Attenuation then keeps every later link inside the domain.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -63,4 +63,71 @@ pub(crate) fn check_owner(
         return Err(AuthorityError::RootOutsideDomain);
     }
     Ok(())
+}
+
+/// Kani harnesses for the owner check that `verify_chain` always runs (E15). Run:
+/// `cargo kani -p dos-authority`. Bounds: kind arbitrary, domain of 0 to 2 items and one
+/// root resource, each at most 3 ASCII bytes (which include `*`). Dropping either guard
+/// (human anchor, domain coverage) makes a harness fail.
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    const N: usize = 3;
+
+    fn any_ascii(buf: &mut [u8; N]) -> Option<&str> {
+        *buf = kani::any();
+        let n: usize = kani::any();
+        kani::assume(n <= N);
+        kani::assume(buf.is_ascii());
+        core::str::from_utf8(buf.get(..n)?).ok()
+    }
+
+    fn any_kind() -> OwnerKind {
+        if kani::any() {
+            OwnerKind::Human
+        } else {
+            OwnerKind::Machine
+        }
+    }
+
+    /// Acceptance means: human anchor, non-empty domain, and the root resource covered by
+    /// some domain item. Conversely a well formed human domain that covers the root accepts.
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn owner_check_accepts_exactly_human_covered_roots() {
+        let (mut b0, mut b1, mut b2) = ([0u8; N], [0u8; N], [0u8; N]);
+        let (Some(d0), Some(d1), Some(r0)) =
+            (any_ascii(&mut b0), any_ascii(&mut b1), any_ascii(&mut b2))
+        else {
+            return;
+        };
+        let len: usize = kani::any();
+        kani::assume(len <= 2);
+        let all = [String::from(d0), String::from(d1)];
+        let Some(domain) = all.get(..len) else {
+            return;
+        };
+        let root = [String::from(r0)];
+        let kind = any_kind();
+        let ok = check_owner(kind, domain, &root).is_ok();
+        let covered = domain.iter().any(|d| covers(d, r0));
+        if ok {
+            assert!(kind == OwnerKind::Human);
+            assert!(!domain.is_empty());
+            assert!(covered);
+        }
+        if kind == OwnerKind::Human && covered && domain.iter().all(|d| resource_is_valid(d)) {
+            assert!(ok);
+        }
+        kani::cover!(ok, "owned root accepted");
+        kani::cover!(
+            kind == OwnerKind::Machine && covered,
+            "machine anchor refused"
+        );
+        kani::cover!(
+            kind == OwnerKind::Human && !covered && len > 0,
+            "root outside refused"
+        );
+    }
 }
