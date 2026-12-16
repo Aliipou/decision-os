@@ -18,6 +18,8 @@ pub(crate) const MAX_TOKEN_BYTES: usize = 256;
 
 /// Everything the effect and the audit entries need, owned, parsed exactly once.
 pub(crate) struct Checked {
+    /// The settled time the checks used (written to the intent entry).
+    pub now: i64,
     pub tool: String,
     pub payload: Value,
     pub verdict: Verdict,
@@ -40,7 +42,8 @@ pub(crate) fn run<K: KeyStore, R: RevocationSource>(
     keys: &K,
     revs: &R,
     req: &Request<'_>,
-    now: i64,
+    provisional_now: i64,
+    settle: &mut dyn FnMut(Option<i64>) -> Result<i64, Code>,
 ) -> Result<Checked, Code> {
     // 1, 0: bounds before any parsing
     if req.decision.len() > MAX_DECISION_BYTES
@@ -64,7 +67,7 @@ pub(crate) fn run<K: KeyStore, R: RevocationSource>(
     let sig = Signature::from_hex(req.signature).map_err(|_| Code::BadSignature)?;
     // 6 to 9: trusted key, strict verify over the JCS bytes, domain `decision`
     let key_bytes = keys
-        .verifying_key(kid_hex, now)
+        .verifying_key(kid_hex, provisional_now)
         .map_err(|_| Code::KeyStoreUnavailable)?
         .ok_or(Code::UnknownKid)?;
     let key = VerifyingKey::from_bytes(&key_bytes).map_err(|_| Code::UntrustedKey)?;
@@ -105,6 +108,11 @@ pub(crate) fn run<K: KeyStore, R: RevocationSource>(
     let signed_verdict = get(d, "verdict")
         .and_then(as_str)
         .map_or(Verdict::Deny, verdict::parse);
+    let signed_expiry = get(d, "token_expires_at_ms").and_then(as_int);
+    // The decision is authentic and well typed: only now may the clock state move (or a
+    // jump be refused), so an unauthenticated request never touches it (RT-E13-01/02).
+    // From here on `now` is the settled time: the presented one, or the mark when behind.
+    let now = settle(signed_expiry)?;
     // 11 to 14: the action is parsed once; its fingerprint must be the signed binding
     let action = parse_strict(req.action).map_err(|_| Code::MalformedAction)?;
     let view = fingerprint::view(&action).map_err(|e| match e {
@@ -141,9 +149,7 @@ pub(crate) fn run<K: KeyStore, R: RevocationSource>(
     if issued_at > now {
         return Err(Code::NotYetValid);
     }
-    let expires_at = get(d, "token_expires_at_ms")
-        .and_then(as_int)
-        .ok_or(Code::Expired)?;
+    let expires_at = signed_expiry.ok_or(Code::Expired)?;
     if now >= expires_at {
         return Err(Code::Expired);
     }
@@ -199,6 +205,7 @@ pub(crate) fn run<K: KeyStore, R: RevocationSource>(
     };
     let payload_digest = sha256_hex(&to_jcs(&payload).map_err(|_| Code::MalformedAction)?);
     Ok(Checked {
+        now,
         tool: tool.to_owned(),
         payload,
         verdict: effective,

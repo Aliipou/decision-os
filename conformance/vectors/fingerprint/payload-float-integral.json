@@ -1,0 +1,18 @@
+{
+  "v": 1,
+  "area": "fingerprint",
+  "name": "payload-float-integral",
+  "input": {
+    "op": "fingerprint",
+    "action_json": "{\"tool\":\"t\",\"payload\":{\"n\":1.0}}"
+  },
+  "expected": {
+    "ok": "255842d24d2560a81db984a4eb1d41659371d9447225f7d7c7fea83fc7a28f8e"
+  },
+  "oracle_expected": {
+    "ok": "2025989fee9b5467f0c19a56c3e41646fb073654fdfa6bc2bbcd4732c2af0a89"
+  },
+  "gap": "DM-2",
+  "divergence": "the oracle writes Python float repr 1.0",
+  "source": "RFC 8785 3.2.2.3: 1.0 is 1"
+}

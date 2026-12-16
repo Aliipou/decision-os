@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "area": "fingerprint",
+  "name": "not-an-object",
+  "input": {
+    "op": "fingerprint",
+    "action_json": "[]"
+  },
+  "expected": {
+    "error": "malformed_action"
+  },
+  "oracle_expected": {
+    "error": "oracle_exception"
+  },
+  "divergence": "the oracle raises AttributeError",
+  "source": "crates/dos-core/src/fingerprint.rs"
+}

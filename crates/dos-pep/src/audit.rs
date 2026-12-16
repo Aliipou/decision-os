@@ -37,24 +37,30 @@ fn write<A: AuditSink>(sink: &A, fields: Vec<(&str, Value)>) -> Result<AuditRece
     sink.append(&bytes)
 }
 
+/// One `refused` entry. `resync_from` is set on the clock_jump refusal that completes a
+/// clock resync (RT-E13-03): the anchor moves to `now` only after this entry is written,
+/// and the entry names the mark it replaces.
 pub(crate) fn refused<A: AuditSink>(
     sink: &A,
     code: Code,
     now: i64,
     d: &Digests,
+    resync_from: Option<i64>,
 ) -> Result<AuditReceipt, StoreError> {
-    write(
-        sink,
-        vec![
-            ("kind", string("refused")),
-            ("code", string(code.as_str())),
-            ("class", string(class_str(code.class()))),
-            ("now_unix_ms", int(now)),
-            ("decision_digest", string(&d.decision)),
-            ("action_digest", string(&d.action)),
-            ("token_digest", string(&d.token)),
-        ],
-    )
+    let mut f = vec![
+        ("kind", string("refused")),
+        ("code", string(code.as_str())),
+        ("class", string(class_str(code.class()))),
+        ("now_unix_ms", int(now)),
+        ("decision_digest", string(&d.decision)),
+        ("action_digest", string(&d.action)),
+        ("token_digest", string(&d.token)),
+    ];
+    if let Some(from) = resync_from {
+        f.push(("clock_resync", Value::Bool(true)));
+        f.push(("clock_resync_from_unix_ms", int(from)));
+    }
+    write(sink, f)
 }
 
 pub(crate) fn intent<A: AuditSink>(

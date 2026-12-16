@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "area": "fingerprint",
+  "name": "labels-string",
+  "input": {
+    "op": "fingerprint",
+    "action_json": "{\"tool\":\"t\",\"data_labels\":\"ba\"}"
+  },
+  "expected": {
+    "error": "malformed_action"
+  },
+  "oracle_expected": {
+    "ok": "975dd172b7bb52eb2159b3c8769e6df6f4f111987e582a679bc092c921fdbd07"
+  },
+  "divergence": "the oracle fingerprints whatever json.loads returns (no type checks, `x or default`); the spec refuses a field of the wrong type as malformed_action (sorted('ba') is a list of letters)",
+  "source": "crates/dos-core/src/fingerprint.rs"
+}

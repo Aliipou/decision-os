@@ -33,7 +33,9 @@ checked against, and they are never shipped again.
 3. Never skip or delete a test to get green.
 4. No `unsafe`, `unwrap`, `expect` or `panic!` in `dos-core` or `dos-pep`. Ed25519 is
    `verify_strict` everywhere.
-5. Time is a parameter. The core reads no clock and does no I/O.
+5. Time is a parameter. The core reads no clock and does no I/O. `dos-pep` gets wall time in
+   the request and monotonic time from a `MonotonicClock` the caller passes to `Pep::new`;
+   it only compares numbers (E13.3). A test and `scripts/check-rust-policy.sh` enforce it.
 6. Never say something works without pasting the command output.
 7. A change to an invariant, a theorem or the wire format needs an entry in
    `ESCALATION.md` first.
@@ -55,8 +57,9 @@ export PATH="/c/TDM-GCC-64/bin:/c/TDM-GCC-64/x86_64-w64-mingw32/bin:/usr/bin:$PA
 export CFLAGS="-D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00"
 cargo +1.96.0-x86_64-pc-windows-gnu test --workspace --no-fail-fast
 ```
-Linux is only checked in CI. There is no Python, Docker or WSL here, so the oracle
-cross-checks run in CI only.
+Linux is only checked in CI. There is no Docker or WSL here. Python 3.13 with `cryptography`
+(2026-12-04) runs the oracle and the generators locally (`python -I -B ...`); the full oracle
+adapter run through the Rust runner is still CI only (the adapter is a shell script).
 
 ## 3. The parts
 
@@ -81,6 +84,10 @@ lines are everything under `tests/`. Tests are the results of one full workspace
 | `dos-conformance` | runs vectors against any adapter and diffs | 2,076 | 1,861 | 36 | 5 | 0 |
 | `dos-core-adapter` | Rust adapter for the conformance runner | 902 | 0 | 8 | 0 | 0 |
 | **Total** | | **16,648** | **17,907** | **629** | **5** | **8** |
+
+`dos-pep` after E13 (`task/e13-pep`): 592 code lines by the same counting rule, so the trusted
+core is now about 1,586 lines against the 1,500 budget (the `clock.rs` module is about 70 of them).
+The table rows below are the 2026-11-29 measurement.
 
 The 5 failures are Windows-only environment failures in `dos-conformance`
 (`orphan_holding_stderr_does_not_hang`, `rt_h3`, `rt_h10`, `rt_h11` twice, `rt_h14`). They need
@@ -129,7 +136,7 @@ The benchmark program is a throwaway outside the repo. It is not committed.
 |---|---|---|---|
 | Trusted core code lines | 1,500 | 1,514 | over by 14 |
 | Tests passing, Windows run | all | 629 of 634 | 5 environment failures (pass in Linux CI) |
-| Conformance vector files | n/a | 795 files, 941 named cases | see section 5 |
+| Conformance vector files | n/a | 859 files | see section 5 |
 | Kani harnesses | all prove | 20 (11 `dos-core`, 9 `dos-authority`) | all verify in CI |
 | Lean theorems | 0 `sorry`, standard axioms | 68 in 4 files | checked locally with Lean 4.36.0, CI pending |
 | Fuzz targets | build in CI | 5 written in `fuzz/` | build and CI run not verified (the audit target was never built, status/audit.md) |
@@ -153,12 +160,15 @@ from the oracle, the vector records both: `oracle_expected` and `expected`.
 | `sign` | 84 | domain tags, `kid`, strict verification, small-order keys |
 | `llm` | 26 | model gateway rewrites |
 | `audit` | 16 | chain, truncation, fork, anchors |
+| `fingerprint` | 64 | the action fingerprint (E13.2): field rules, JCS, strict parse, 34 documented oracle divergences |
 | `selftest` | 15 | the runner itself |
-| **Total** | **795** | |
+| **Total** | **859** | |
 
 Not yet covered: the `executor` area (every refusal of the PEP, KNOWN_GAPS CS-1), `mcp`,
-`fingerprint`, `authority`, `attenuation`, `guardrails`. The Rust adapter answers
-selftest, audit, jcs, meet, sign, policy, llm and install (merged from `task/adapters`).
+`authority`, `attenuation`, `guardrails`. The Rust adapter answers selftest, audit, jcs,
+meet, sign, policy, llm, install and fingerprint; the oracle adapter answers selftest, meet
+and fingerprint. The `fingerprint` vectors come from `conformance/gen/fingerprint_from_oracle.py`,
+which CI runs with `--check`.
 
 ## 6. Proofs
 
@@ -185,7 +195,8 @@ but the Lean model of composition still does not state it.
 ## 7. State and open work
 
 - **PR #2** (`rust/integrate`) is a draft. Every check is green except the supply chain job.
-- **Open escalations** (16 entries, E1 to E16): E1 to E7, E9, E10, E13, E15 (when `verify_chain`
+- **Open escalations** (16 entries, E1 to E16): E1 to E7, E9, E10, E13 (items 1 to 3 implemented on
+  `task/e13-pep`; residual clock risks remain), E15 (when `verify_chain`
   becomes owned-only) and E16 need an owner decision. E14 is fixed (option 1, 9b92e58). The one
   that blocks the merge is E9: the supply-chain job in the frozen oracle's CI fails on
   RUSTSEC-2026-0573. A time-boxed ignore under `conformance/oracle-locks/` is prepared but not

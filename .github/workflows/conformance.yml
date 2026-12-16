@@ -24,6 +24,8 @@ jobs:
           python-version: "3.12"
       - name: Oracle adapter dependencies
         run: python -m pip install "cryptography>=42"
+      - name: Fingerprint vectors re-derived from the oracle (E13.2)
+        run: python -I -B conformance/gen/fingerprint_from_oracle.py --check
       - name: Runner and adapter tests
         run: cargo test --locked -p dos-conformance -p dos-core-adapter
       - name: All areas, all adapters

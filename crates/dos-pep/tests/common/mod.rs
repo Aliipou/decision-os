@@ -13,7 +13,7 @@ use dos_core::store::{
     AuditReceipt, AuditSink, KeyStore, RevocationSource, Spend, SpentStore, StoreError,
 };
 use dos_core::verdict::Verdict;
-use dos_pep::{Code, Executed, Pep, Refusal, Request};
+use dos_pep::{Code, Executed, MonotonicClock, Pep, Refusal, Request};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -197,6 +197,16 @@ pub struct Env {
 
 pub type TestPep<'a> = Pep<'a, Keys, Rev, Spent, Audit>;
 
+/// A monotonic source that never advances: the default for tests that do not study time.
+/// Elapsed time is then 0, so the bound is last now + max skew.
+pub struct Frozen;
+impl MonotonicClock for Frozen {
+    fn now_ms(&self) -> u64 {
+        0
+    }
+}
+pub static FROZEN: Frozen = Frozen;
+
 impl Env {
     pub fn new() -> Env {
         let sk = signing_key();
@@ -230,7 +240,11 @@ impl Env {
         }
     }
     pub fn pep(&self) -> TestPep<'_> {
-        Pep::new(&self.keys, &self.rev, &self.spent, &self.audit)
+        Pep::new(&self.keys, &self.rev, &self.spent, &self.audit, &FROZEN)
+    }
+    /// A PEP on a caller-supplied monotonic source and skew (clock tests).
+    pub fn pep_with<'a>(&'a self, mono: &'a dyn MonotonicClock, skew_ms: i64) -> TestPep<'a> {
+        Pep::new(&self.keys, &self.rev, &self.spent, &self.audit, mono).with_max_skew(skew_ms)
     }
     pub fn sign(&self, dec: &Dec) -> String {
         self.sign_domain(Domain::Decision, dec)

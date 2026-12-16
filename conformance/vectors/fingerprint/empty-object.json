@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "area": "fingerprint",
+  "name": "empty-object",
+  "input": {
+    "op": "fingerprint",
+    "action_json": "{}"
+  },
+  "expected": {
+    "ok": "f99c3033164dd739f3a8704e29c00f716b91a4cb706c5a065e58ab4e21e02a22"
+  },
+  "source": "oracle kernel.action_fingerprint: every field defaults"
+}

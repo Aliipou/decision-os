@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "area": "fingerprint",
+  "name": "labels-duplicates-kept",
+  "input": {
+    "op": "fingerprint",
+    "action_json": "{\"tool\":\"t\",\"data_labels\":[\"a\",\"a\"]}"
+  },
+  "expected": {
+    "ok": "cac2293a195a9230848a77d913d588d5ff51bd5f6eb6702df491ec68629c40bb"
+  },
+  "source": "duplicates are not removed"
+}

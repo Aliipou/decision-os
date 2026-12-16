@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "area": "fingerprint",
+  "name": "capability-non-tool-with-tool",
+  "input": {
+    "op": "fingerprint",
+    "action_json": "{\"capability\":\"db:read\",\"tool\":\"read\"}"
+  },
+  "expected": {
+    "error": "ambiguous_action"
+  },
+  "oracle_expected": {
+    "ok": "908a8caca767cd44d878c6d904746f162cb8b0054e0c259a642fd22067d24ed1"
+  },
+  "divergence": "the oracle binds db:read and ignores tool; the spec refuses",
+  "source": "crates/dos-core/src/fingerprint.rs: ambiguous_action"
+}

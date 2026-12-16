@@ -1,0 +1,18 @@
+{
+  "v": 1,
+  "area": "fingerprint",
+  "name": "payload-negative-zero",
+  "input": {
+    "op": "fingerprint",
+    "action_json": "{\"tool\":\"t\",\"payload\":{\"n\":-0.0}}"
+  },
+  "expected": {
+    "ok": "2de786b8fe8a3e6e9c83e69d4c77cfba705e3f533f808f22811c229443cacaed"
+  },
+  "oracle_expected": {
+    "ok": "3531bc16392f9c7a23f119ee0f39ade06f4664accfe317f06f3d1b25fc668d81"
+  },
+  "gap": "DM-2",
+  "divergence": "the oracle writes -0.0",
+  "source": "RFC 8785: -0 is 0"
+}

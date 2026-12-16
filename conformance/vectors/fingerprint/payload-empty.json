@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "area": "fingerprint",
+  "name": "payload-empty",
+  "input": {
+    "op": "fingerprint",
+    "action_json": "{\"tool\":\"t\",\"payload\":{}}"
+  },
+  "expected": {
+    "ok": "20b03844c5ef03709a3f46e0c2aef81c17092a6918702794c3efbe2ededbd888"
+  },
+  "source": "same as payload-missing"
+}

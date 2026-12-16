@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "area": "fingerprint",
+  "name": "payload-float-1e21",
+  "input": {
+    "op": "fingerprint",
+    "action_json": "{\"tool\":\"t\",\"payload\":{\"n\":1e21}}"
+  },
+  "expected": {
+    "ok": "2180936b49ac7ed3e43976305d1a206771a477c14ddd4c87aaae927327ebcf41"
+  },
+  "source": "RFC 8785 3.2.2.3: exponent form from 1e21"
+}

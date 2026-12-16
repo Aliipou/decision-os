@@ -10,6 +10,8 @@ Areas:
   meet      {"op": "meet", "a": x, "b": y}       -> {"ok": compose.meet(x, y)}
             {"op": "parse", "s": x}              -> {"ok": compose.normalize(x)}
             {"op": "compose", "verdicts": [...]} -> {"ok": compose.compose([...])}
+  fingerprint {"op": "fingerprint", "action_json": s}
+                                         -> {"ok": kernel.action_fingerprint(json.loads(s))}
 Anything else answers {"unsupported": true}. Wrong input fields answer
 {"error": "invalid_input"}, an unknown op {"error": "unknown_op"}, and an exception
 raised by the oracle {"error": "oracle_exception"} (details on stderr).
@@ -98,9 +100,90 @@ def area_meet(inp):
     return {"error": "unknown_op"}
 
 
+_kernel = None
+
+
+class _MissingCryptography(Exception):
+    """Stands in for every name imported from `cryptography` when it is not installed.
+    Using one (calling, instantiating, reading an attribute of it) raises, so an oracle
+    path that really needs cryptography answers oracle_exception, never a made-up value."""
+
+    def __init__(self, *args, **kwargs):
+        raise ImportError("cryptography is not installed; this oracle path needs it")
+
+
+class _MissingCryptographyModule:
+    def __init__(self, name):
+        self.__name__ = name
+        self.__path__ = []  # a package, so submodule imports reach the finder below
+
+    def __getattr__(self, attr):
+        if attr.startswith("__"):
+            raise AttributeError(attr)
+        return _MissingCryptography
+
+
+class _MissingCryptographyFinder:
+    """Meta-path finder that answers `cryptography` and its submodules with stubs."""
+
+    @staticmethod
+    def find_spec(fullname, path=None, target=None):
+        if fullname != "cryptography" and not fullname.startswith("cryptography."):
+            return None
+        return importlib.util.spec_from_loader(fullname, _MissingCryptographyFinder)
+
+    @staticmethod
+    def create_module(spec):
+        return _MissingCryptographyModule(spec.name)
+
+    @staticmethod
+    def exec_module(module):
+        return None
+
+
+def _load_kernel():
+    """The kernel imports `cryptography` at module level, but `action_fingerprint` uses
+    only json and hashlib. The full-gate CI job (.github/workflows/protected.yml, a kit
+    file agents may not edit) does not install `cryptography`, so without it every
+    fingerprint case answered oracle_exception and the gate failed. When the real package
+    is missing, stub modules are installed that raise on any use: the fingerprint comes
+    from the unchanged oracle function, and anything that does need cryptography still
+    fails loudly. The `conformance` workflow installs the real package, so it runs
+    without stubs there."""
+    global _kernel
+    if _kernel is None:
+        import importlib
+
+        try:
+            import cryptography  # noqa: F401
+        except ImportError:
+            print(
+                "adapter: cryptography not installed; oracle kernel loaded with raising stubs",
+                file=sys.stderr,
+            )
+            sys.meta_path.insert(0, _MissingCryptographyFinder())
+        _kernel = importlib.import_module("decision_os_min.kernel")
+    return _kernel
+
+
+def area_fingerprint(inp):
+    op = inp.get("op") if isinstance(inp, dict) else None
+    if op == "fingerprint":
+        (text,) = _fields(inp, "action_json")
+        if not isinstance(text, str):
+            raise InvalidInput
+        # The oracle's own path: json.loads, then kernel.action_fingerprint. It has no
+        # refusal codes; anything it raises is reported as oracle_exception.
+        return {"ok": _load_kernel().action_fingerprint(json.loads(text))}
+    if not isinstance(op, str):
+        raise InvalidInput
+    return {"error": "unknown_op"}
+
+
 AREAS = {
     "selftest": area_selftest,
     "meet": area_meet,
+    "fingerprint": area_fingerprint,
 }
 
 

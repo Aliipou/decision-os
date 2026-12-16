@@ -1,0 +1,18 @@
+{
+  "v": 1,
+  "area": "fingerprint",
+  "name": "payload-float-1e20",
+  "input": {
+    "op": "fingerprint",
+    "action_json": "{\"tool\":\"t\",\"payload\":{\"n\":1e20}}"
+  },
+  "expected": {
+    "ok": "0653178bf65d9547e0e9eb3de53793e31ee6c84722b88023671c136718589589"
+  },
+  "oracle_expected": {
+    "ok": "2fa5c25ef993903a29f3117f0b27c94cb2fece4a1fcbf0bf31d8d4d5679dd7f3"
+  },
+  "gap": "DM-2",
+  "divergence": "the oracle writes Python repr 1e+20; JCS writes 100000000000000000000",
+  "source": "RFC 8785 3.2.2.3: integer form below 1e21"
+}

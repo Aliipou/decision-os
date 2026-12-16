@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "area": "fingerprint",
+  "name": "nonce-integer",
+  "input": {
+    "op": "fingerprint",
+    "action_json": "{\"tool\":\"t\",\"nonce\":5}"
+  },
+  "expected": {
+    "error": "malformed_action"
+  },
+  "oracle_expected": {
+    "ok": "3673d857c68787931a5bc508602747e9728aedf9083e20da3ddb6f9fe0b775d4"
+  },
+  "divergence": "the oracle fingerprints whatever json.loads returns (no type checks, `x or default`); the spec refuses a field of the wrong type as malformed_action",
+  "source": "crates/dos-core/src/fingerprint.rs"
+}

@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "area": "fingerprint",
+  "name": "capability-tool-mismatch",
+  "input": {
+    "op": "fingerprint",
+    "action_json": "{\"capability\":\"tool:delete\",\"tool\":\"send\"}"
+  },
+  "expected": {
+    "error": "ambiguous_action"
+  },
+  "oracle_expected": {
+    "ok": "d06a30b1f8a278027db220cf942af2f44bd54d3903b837ca8c23703514c0c24b"
+  },
+  "divergence": "the oracle binds the capability and ignores the disagreeing tool; the spec refuses (row 12 of design/pep.md)",
+  "source": "crates/dos-core/src/fingerprint.rs: ambiguous_action"
+}

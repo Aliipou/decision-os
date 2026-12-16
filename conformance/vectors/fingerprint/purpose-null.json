@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "area": "fingerprint",
+  "name": "purpose-null",
+  "input": {
+    "op": "fingerprint",
+    "action_json": "{\"action_purpose\":null,\"tool\":\"t\"}"
+  },
+  "expected": {
+    "ok": "20b03844c5ef03709a3f46e0c2aef81c17092a6918702794c3efbe2ededbd888"
+  },
+  "oracle_expected": {
+    "ok": "8b9aa9795786de92af8ef538369a269615e998f185bc83cd11207a3ec907cf50"
+  },
+  "divergence": "the oracle binds JSON null for the purpose",
+  "source": "crates/dos-core/src/fingerprint.rs: null is the empty string"
+}

@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "area": "fingerprint",
+  "name": "payload-int-one",
+  "input": {
+    "op": "fingerprint",
+    "action_json": "{\"tool\":\"t\",\"payload\":{\"n\":1}}"
+  },
+  "expected": {
+    "ok": "255842d24d2560a81db984a4eb1d41659371d9447225f7d7c7fea83fc7a28f8e"
+  },
+  "source": "same fingerprint as payload-float-integral in the spec"
+}

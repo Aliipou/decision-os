@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "area": "fingerprint",
+  "name": "capability-boolean",
+  "input": {
+    "op": "fingerprint",
+    "action_json": "{\"capability\":true}"
+  },
+  "expected": {
+    "error": "malformed_action"
+  },
+  "oracle_expected": {
+    "ok": "6a0b52cb11867eb7558d1232175e2ca9640e62592827820f6a11247b1650674d"
+  },
+  "divergence": "the oracle fingerprints whatever json.loads returns (no type checks, `x or default`); the spec refuses a field of the wrong type as malformed_action",
+  "source": "crates/dos-core/src/fingerprint.rs"
+}

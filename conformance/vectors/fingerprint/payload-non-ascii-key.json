@@ -1,0 +1,18 @@
+{
+  "v": 1,
+  "area": "fingerprint",
+  "name": "payload-non-ascii-key",
+  "input": {
+    "op": "fingerprint",
+    "action_json": "{\"tool\":\"t\",\"payload\":{\"\u00e9\":1,\"z\":2}}"
+  },
+  "expected": {
+    "ok": "ecc39e6be88e3437b0e121d5fd4c977eff556cdbb31068f99c6076c912bd0431"
+  },
+  "oracle_expected": {
+    "ok": "2ecc116a0391fb44730898e3897153ed58db89d5299940d230b0abc806e3cf7f"
+  },
+  "gap": "DM-2",
+  "divergence": "the oracle hashes json.dumps output with ASCII escaping (\\uXXXX); JCS writes UTF-8",
+  "source": "RFC 8785 3.2.3"
+}

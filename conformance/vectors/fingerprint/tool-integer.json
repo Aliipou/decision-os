@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "area": "fingerprint",
+  "name": "tool-integer",
+  "input": {
+    "op": "fingerprint",
+    "action_json": "{\"tool\":5}"
+  },
+  "expected": {
+    "error": "malformed_action"
+  },
+  "oracle_expected": {
+    "ok": "bceac3b75be47562cf43a54c0d2aa4ab66d2a60afd0724e78c9ec79a4b2e19b1"
+  },
+  "divergence": "the oracle fingerprints whatever json.loads returns (no type checks, `x or default`); the spec refuses a field of the wrong type as malformed_action (capability tool:5)",
+  "source": "crates/dos-core/src/fingerprint.rs"
+}

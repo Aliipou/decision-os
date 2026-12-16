@@ -1,0 +1,18 @@
+{
+  "v": 1,
+  "area": "fingerprint",
+  "name": "payload-nan",
+  "input": {
+    "op": "fingerprint",
+    "action_json": "{\"tool\":\"t\",\"payload\":{\"n\":NaN}}"
+  },
+  "expected": {
+    "error": "malformed_action"
+  },
+  "oracle_expected": {
+    "ok": "b614ce7205eb7e513d374a0e425eb749b75f26c977e6b978dcf2b8f36ffafbd6"
+  },
+  "gap": "DM-2",
+  "divergence": "json.loads accepts NaN and json.dumps writes it",
+  "source": "spec/canon.md: non-finite refused"
+}

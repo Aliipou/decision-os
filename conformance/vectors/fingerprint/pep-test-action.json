@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "area": "fingerprint",
+  "name": "pep-test-action",
+  "input": {
+    "op": "fingerprint",
+    "action_json": "{\"actor\":\"alice\",\"tool\":\"send\",\"action_purpose\":\"support\",\"data_labels\":[\"b\",\"a\"],\"nonce\":\"n1\",\"payload\":{\"to\":\"x\",\"amt\":5}}"
+  },
+  "expected": {
+    "ok": "35d03363a776a36f3ae8c0ca7d90178f51f48bd876d733a7081c4e3b70b45a15"
+  },
+  "source": "crates/dos-pep/tests/common ACTION"
+}

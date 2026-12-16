@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "area": "fingerprint",
+  "name": "nonce-wins-over-action-ref",
+  "input": {
+    "op": "fingerprint",
+    "action_json": "{\"tool\":\"t\",\"nonce\":\"n\",\"action_ref\":\"r\"}"
+  },
+  "expected": {
+    "ok": "b5d9e946ba2874292e8094546b0b22a43528013c01125f36e49e12beee5b017f"
+  },
+  "source": "oracle kernel.action_fingerprint: nonce or action_ref"
+}

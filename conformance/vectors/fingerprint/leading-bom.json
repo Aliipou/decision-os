@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "area": "fingerprint",
+  "name": "leading-bom",
+  "input": {
+    "op": "fingerprint",
+    "action_json": "\ufeff{}"
+  },
+  "expected": {
+    "error": "malformed_action"
+  },
+  "oracle_expected": {
+    "error": "oracle_exception"
+  },
+  "divergence": "json.loads raises on a BOM",
+  "source": "spec/canon.md: leading BOM refused"
+}

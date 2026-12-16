@@ -1,0 +1,18 @@
+{
+  "v": 1,
+  "area": "fingerprint",
+  "name": "labels-non-ascii",
+  "input": {
+    "op": "fingerprint",
+    "action_json": "{\"tool\":\"t\",\"data_labels\":[\"\u00e9\",\"z\",\"a\"]}"
+  },
+  "expected": {
+    "ok": "182cecc790c30208d6df275e0c3b2df47f39ffdf8e55314124fbc5832ed074f5"
+  },
+  "oracle_expected": {
+    "ok": "080b8b9b778fbec27818291f2d4192e9f496da21c13ec06be583c5ef0e65fe61"
+  },
+  "gap": "DM-2",
+  "divergence": "the oracle hashes json.dumps output with ASCII escaping (\\uXXXX); JCS writes UTF-8",
+  "source": "labels sort by code point in both"
+}

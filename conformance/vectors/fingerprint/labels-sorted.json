@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "area": "fingerprint",
+  "name": "labels-sorted",
+  "input": {
+    "op": "fingerprint",
+    "action_json": "{\"tool\":\"t\",\"data_labels\":[\"a\",\"b\",\"c\"]}"
+  },
+  "expected": {
+    "ok": "7bd2a49b8189f780f942124f4ce2e96b60eb70bf64f41960c0ee690f9ec7e29c"
+  },
+  "source": "oracle kernel.action_fingerprint: sorted labels"
+}

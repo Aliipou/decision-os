@@ -1,0 +1,18 @@
+{
+  "v": 1,
+  "area": "fingerprint",
+  "name": "top-duplicate-actor",
+  "input": {
+    "op": "fingerprint",
+    "action_json": "{\"actor\":\"alice\",\"actor\":\"mallory\",\"tool\":\"t\"}"
+  },
+  "expected": {
+    "error": "malformed_action"
+  },
+  "oracle_expected": {
+    "ok": "b91babe100f38bb816860f834aaa892557d3b7fa2f0566d3a1b46ef55aec9718"
+  },
+  "gap": "DM-2",
+  "divergence": "json.loads keeps the last value: the binding names mallory",
+  "source": "spec/canon.md: duplicate names refused"
+}

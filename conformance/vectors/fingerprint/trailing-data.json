@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "area": "fingerprint",
+  "name": "trailing-data",
+  "input": {
+    "op": "fingerprint",
+    "action_json": "{} {}"
+  },
+  "expected": {
+    "error": "malformed_action"
+  },
+  "oracle_expected": {
+    "error": "oracle_exception"
+  },
+  "divergence": "json.loads raises on extra data",
+  "source": "spec/canon.md: trailing data"
+}

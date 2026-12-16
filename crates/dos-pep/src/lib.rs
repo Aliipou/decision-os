@@ -6,16 +6,24 @@
 //! now for the first time, with an audit entry durable before anything runs.
 //! Every call writes an entry; every error is a refusal (fail closed).
 //!
-//! No I/O and no clock of its own: stores are traits, time is `Request::now_unix_ms`.
-//! Spec: `design/pep.md`, `spec/MODEL.md`, `spec/sign.md`, `spec/verdict.md`.
+//! No I/O and no clock read: stores are traits. Wall time is `Request::now_unix_ms`; the
+//! caller also supplies a `MonotonicClock` that only bounds how far one call may move it
+//! (`clock_jump`, see `clock.rs`). dos-pep compares numbers and never asks the host for time.
+//! Spec: `design/pep.md`, `design/e13-pep.md`, `spec/MODEL.md`, `spec/sign.md`,
+//! `spec/verdict.md`.
 #![forbid(unsafe_code)]
 
 mod audit;
 mod check;
+mod clock;
 mod code;
 mod value;
 
 pub use audit::unknown_outcomes;
+pub use clock::{
+    DEFAULT_MAX_SKEW_MS, MAX_UNCONFIRMED_ELAPSED_MS, MIN_RESYNC_SPAN_MS, MonotonicClock,
+    RESYNC_READINGS,
+};
 pub use code::{Class, Code};
 
 use audit::Digests;
@@ -25,7 +33,6 @@ use dos_core::store::{
 };
 use dos_core::verdict::Verdict;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicI64, Ordering};
 
 /// One call. `authority` and `evaluators` are the live verdicts at execution time; they
 /// are met with the signed verdict, so they can only lower it. `authority` has no
@@ -96,33 +103,49 @@ pub struct Pep<'a, K, R, S, A> {
     revocations: &'a R,
     spent: &'a S,
     audit: &'a A,
-    /// Highest `now` seen. Time never goes backwards for this PEP (U-EXPIRY).
-    high_water: AtomicI64,
+    /// Highest accepted `now` and its monotonic anchor (U-EXPIRY): time never goes
+    /// backwards for this PEP, and one call cannot move it more than the max skew ahead.
+    clock: clock::Clock<'a>,
 }
 
 impl<'a, K: KeyStore, R: RevocationSource, S: SpentStore, A: AuditSink> Pep<'a, K, R, S, A> {
-    pub fn new(keys: &'a K, revocations: &'a R, spent: &'a S, audit: &'a A) -> Self {
+    pub fn new(
+        keys: &'a K,
+        revocations: &'a R,
+        spent: &'a S,
+        audit: &'a A,
+        mono: &'a dyn MonotonicClock,
+    ) -> Self {
         Pep {
             keys,
             revocations,
             spent,
             audit,
-            high_water: AtomicI64::new(i64::MIN),
+            clock: clock::Clock::new(mono, DEFAULT_MAX_SKEW_MS),
         }
     }
 
-    fn clock(&self, now: i64) -> i64 {
-        if !check::in_range(now) {
-            return now; // refused as bad_time; must not poison the high-water mark
-        }
-        self.high_water.fetch_max(now, Ordering::SeqCst).max(now)
+    /// Sets the max clock step (default 5 minutes; a negative skew is 0). The high-water
+    /// mark and its anchor are kept, so calling this after `execute` cannot reset them
+    /// (RT-E13-06).
+    pub fn with_max_skew(mut self, max_skew_ms: i64) -> Self {
+        self.clock.set_skew(max_skew_ms);
+        self
     }
 
+    /// The highest accepted `now`, if any verified call has set it.
+    pub fn high_water(&self) -> Option<i64> {
+        self.clock.high_water()
+    }
     fn refuse(&self, code: Code, now: i64, d: &Digests) -> Refusal {
+        self.refuse_entry(code, now, d, None)
+    }
+
+    fn refuse_entry(&self, code: Code, now: i64, d: &Digests, resync: Option<i64>) -> Refusal {
         let audit = if code == Code::AuditUnavailable {
             Err(StoreError::Unavailable) // the sink just failed; do not pretend otherwise
         } else {
-            audit::refused(self.audit, code, now, d)
+            audit::refused(self.audit, code, now, d, resync)
         };
         Refusal { code, audit }
     }
@@ -132,9 +155,41 @@ impl<'a, K: KeyStore, R: RevocationSource, S: SpentStore, A: AuditSink> Pep<'a, 
         F: FnOnce(Permit<'_>) -> Result<T, E>,
     {
         let digests = Digests::of(req.decision, req.action, req.token_id);
-        let now = self.clock(req.now_unix_ms);
-        let checked = check::run(self.keys, self.revocations, req, now)
-            .map_err(|code| self.refuse(code, now, &digests))?;
+        // The monotonic source is read first (a panic there is a refusal, RT-E13-05), but
+        // the clock state moves only in `settle`, after the decision verified (check::run):
+        // an unauthenticated request cannot touch the high-water mark (RT-E13-01/02).
+        let Ok(reading) = self.clock.peek(req.now_unix_ms) else {
+            return Err(self.refuse(Code::ClockUnavailable, req.now_unix_ms, &digests));
+        };
+        let provisional = reading.provisional;
+        let mut resync: Option<i64> = None;
+        let mut settled = provisional;
+        let mut settle = |expires_at: Option<i64>| match self.clock.settle(&reading, expires_at) {
+            clock::Settled::Accepted(t) => {
+                settled = t;
+                Ok(t)
+            }
+            clock::Settled::Jump => Err(Code::ClockJump),
+            clock::Settled::Resync { from } => {
+                resync = Some(from);
+                Err(Code::ClockJump)
+            }
+        };
+        let result = check::run(self.keys, self.revocations, req, provisional, &mut settle);
+        let checked = match result {
+            Ok(c) => c,
+            // a refused jump is audited with the time that was presented
+            Err(Code::ClockJump) => {
+                let r = self.refuse_entry(Code::ClockJump, req.now_unix_ms, &digests, resync);
+                // the resync takes effect only once its refused entry is durable
+                if resync.is_some() && r.audit.is_ok() {
+                    self.clock.commit_resync(&reading);
+                }
+                return Err(r);
+            }
+            Err(code) => return Err(self.refuse(code, settled, &digests)),
+        };
+        let now = checked.now;
         let intent = audit::intent(self.audit, &checked, now, &digests)
             .map_err(|_| self.refuse(Code::AuditUnavailable, now, &digests))?;
         match self.spent.try_spend(req.token_id, checked.expires_at) {

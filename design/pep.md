@@ -10,9 +10,8 @@ and an audit entry is durable. Every call is audited, every refusal included (cl
 DM-1 and CS-1). Invariants: U-SIG, U-BIND, U-EXPIRY, U-REVOKE/U-EPOCH (through
 `RevocationSource`), U-ONCE, U-AUDIT, U-MEDIATE, U-CORE.
 
-Out of scope: minting and signing decisions (kernel task), the action fingerprint
-as a `dos-core` module (fingerprint task; `dos-pep` holds a private copy until it
-lands, see Open decisions), tool registries, sandboxes.
+Out of scope: minting and signing decisions (kernel task), tool registries, sandboxes.
+The action fingerprint is `dos_core::fingerprint` (one definition, E13.2).
 
 ## Two approaches
 
@@ -32,10 +31,12 @@ from the inputs to `Result<Checked, Code>`; nothing can leave it without a code.
 5. write `kind:"outcome"` with `intent_hash`, `executed` and the result class. A
    failed spend after a durable intent also writes an outcome (`executed:false`).
 
-**Choice: B.** Every call writes exactly one entry before any effect (the refusal or
-the intent), as U-AUDIT requires; the executing path adds one outcome entry after the
-spend. The extra entry is a divergence from the oracle (one entry per call) and is
-listed as an escalation in `status/pep.md` for Ali to confirm the reading of U-AUDIT.
+**Choice: B.** U-AUDIT as decided by the owner (E13.1, 2026-12-02): a refused call writes
+exactly one entry (`refused`) and runs no effect; an executed call writes exactly two
+entries, `intent` before the spend and the effect and `outcome` after them. In both cases an
+entry is durable before any effect. After a crash, an `intent` without an `outcome` is an
+unknown outcome (`unknown_outcomes`). This is a deliberate divergence from the oracle (one
+entry per call).
 
 ## Crash consistency
 
@@ -59,8 +60,12 @@ stop a host that keeps another handle to the same tool, which is the gateway's j
 The permit holds a reference to the payload value the fingerprint was computed from:
 the action is parsed once, there is no re-parse between check and use (TOCTOU).
 
-Time: the PEP keeps a high-water mark of every `now` it has seen and checks against
-the maximum, so a clock moved backwards cannot revive an expired token.
+Time: the PEP keeps a high-water mark of the accepted `now` values and checks against
+the maximum, so a clock moved backwards cannot revive an expired token. The step is bounded
+(E13.3, 2026-12-02): a `now` more than `max_skew_ms` (default 5 minutes, `Pep::with_max_skew`; the monotonic source is a `MonotonicClock` the caller passes to `Pep::new`, dos-pep reads no clock)
+ahead of the last accepted `now` plus the monotonic time elapsed since it was accepted is
+refused `clock_jump` (row 0 below), audited, and does not raise the mark. Details:
+`design/e13-pep.md`.
 
 ## Decision wire format v1 (proposal, no `spec/decision.md` exists yet)
 
@@ -86,6 +91,7 @@ blindly).
 
 | # | Check | Code | Class |
 |---|---|---|---|
+| 0 | `now` at most `max_skew_ms` ahead of the last accepted `now` plus monotonic elapsed time | `clock_jump` | D |
 | 1 | decision <= 64 KiB, action <= 1 MiB, signature <= 128 chars, token id <= 256 bytes | `input_too_large` | D |
 | 2 | decision parses strictly to an object | `malformed_decision` | D |
 | 3 | `v` is exactly 1 | `bad_version` | D |
@@ -112,7 +118,8 @@ blindly).
 | 24 | intent entry durable | `audit_unavailable` | I |
 | 25 | spend: store answers, first spender | `spent_store_unavailable` (I), `already_spent` (D), `bad_token_id` (D) | |
 
-Steps 1 to 23 are pure. A refusal at 1 to 23 writes one `refused` entry; its write
+Steps 1 to 23 are pure; step 0 reads only the PEP's clock state and moves it only on
+acceptance. A refusal at 0 to 23 writes one `refused` entry; its write
 failing is reported in `Refusal::audit` (the call is refused either way). A refusal at
 25 writes the outcome entry for its intent.
 
@@ -162,7 +169,7 @@ Changes against the text above, made while coding:
 - The audit log holds digests only (decision, action, token, payload), never the raw token id or payload.
 - `audit_unavailable` is reported without a second write attempt (`Refusal::audit` is an error).
 - A trusted key equal to the conformance test key is `untrusted_key`.
-- `dos_core::fingerprint` is still a stub, so `crates/dos-pep/src/fingerprint.rs` is the private copy
-  the Open decisions allowed; swap it when that task lands.
-- Not built here: conformance vectors/adapter for area `executor`, oracle cross-check of the
-  fingerprint (Python is unavailable in this environment; tests use an independent re-derivation).
+- The fingerprint lives only in `dos_core::fingerprint` (884fc3f, E13.2); dos-pep has no copy.
+  Conformance area `fingerprint` (`conformance/vectors/fingerprint/`) pins it; CI re-derives the
+  vectors from the oracle (`conformance/gen/fingerprint_from_oracle.py --check`).
+- Not built here: conformance vectors/adapter for area `executor`.
