@@ -379,3 +379,35 @@ core would allow). Vector: `v_td3_no_grant_before_gap`. `decideP_allow_iff` keep
 Grant problems that need evidence to see (expired at the kernel clock, op class or purpose not
 covered, amount over the limit) still come after the evidence checks, because they cannot be
 decided without it.
+
+
+## E17 (task/decide-tighten): legacy all-agents learned choices, and where the closed-world semantics live
+
+Branch `task/decide-tighten`. The live gateway now decides through
+`dos_decision::evaluate_closed` (design/decide-tighten.md); `dos_decision::evaluate` stays the
+oracle-parity function the 331 policy vectors replay. Every new "always" choice is recorded
+for the agent that asked (`client|server|tool`). Two things need the owner:
+
+1. **Legacy `*|server|tool` entries still grant every agent.** They are read by `evaluate`
+   (oracle parity) and are written by `dos_ui::learned::record` when an approval record names
+   no client (records written by older gateways, or planted). Existing tests encode this and
+   may not be edited: `crates/dos-gateway/tests/wire.rs`
+   `a_learned_choice_applies_and_a_policy_deny_still_wins` (a `*` allow must allow client `t`),
+   `crates/dos-ui/tests/server.rs` `always_records_the_learned_choice` (a clientless "always
+   allow" must write `*|srv|write_file = allow`, replacing a `*` deny), `crates/dos-cli/tests/e2e.rs`
+   `ui_deny_always_from_the_dashboard_is_remembered`, and oracle vectors with `*` learned keys.
+   Options: (a) **recommended**: in `evaluate_closed`, a legacy `*` deny still denies, a
+   legacy `*` allow asks; a clientless "always allow" records nothing (the one approval counts);
+   supersede the three tests with new ones (E12-style supersession). (b) keep as is (existing
+   installs keep their global grants; new grants are per agent). The previous WIP of this task
+   implemented (a) with CLI/dashboard tools to re-assign or delete legacy entries; it is saved
+   outside the repo and can be restored once the owner picks (a).
+2. **Default profile.** `balanced` (auto-allows read-named tools) stays the default; the WIP
+   had switched the default to `strict`, which breaks existing tests and vectors. Unknown-named
+   tools now ask under every profile, and a server `readOnlyHint` no longer upgrades anything,
+   so the remaining auto-allow is by tool-name verb only (theory-gap Q2). Decide whether the
+   default becomes `strict`.
+
+Also recorded: `HOME`/`USERPROFILE` are still read from the process once at gateway start when
+`[paths]` does not set them (otherwise every `~` deny rule would silently stop matching); a
+pattern with an undefined variable fails closed. Symlinks are not resolved (theory-gap B3).

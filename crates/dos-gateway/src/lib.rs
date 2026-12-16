@@ -87,14 +87,16 @@ pub fn build_proxy(s: GatewaySettings) -> Result<Proxy, String> {
         }
         Err(e) => (Err(e), Duration::from_secs(1)),
     };
-    let mut engine = PolicyEngine::from_loaded(policy, s.client);
+    let mut engine = PolicyEngine::from_loaded(policy, s.client.clone());
     if let Some(l) = s.learned {
         engine = engine.with_learned_file(l);
     }
     let mut proxy =
         Proxy::new(Arc::new(engine), &s.server_name).with_audit(Arc::new(CoreAudit::new(sink)));
     if let Some(dir) = s.approvals {
-        proxy = proxy.with_approvals(Arc::new(FileApprovals::new(dir, ask_timeout)));
+        proxy = proxy.with_approvals(Arc::new(
+            FileApprovals::new(dir, ask_timeout).with_client(s.client),
+        ));
     }
     Ok(proxy)
 }

@@ -37,7 +37,7 @@ pub const DEFAULT_GUARDRAILS: [(&str, &str); 5] = [
     ("risky_commands", "ask"),
 ];
 
-const TOP_KEYS: [&str; 10] = [
+const TOP_KEYS: [&str; 11] = [
     "mode",
     "profile",
     "ask_timeout_seconds",
@@ -48,6 +48,7 @@ const TOP_KEYS: [&str; 10] = [
     "guardrails",
     "rule",
     "llm",
+    "paths",
 ];
 const RULE_KEYS: [&str; 8] = [
     "client", "server", "tool", "model", "args", "decision", "reason", "redact",
@@ -211,6 +212,8 @@ pub struct GatewayPolicy {
     pub rules: Vec<Rule>,
     pub upstreams: Vec<(String, String)>,
     pub revision: String,
+    /// The path environment for rule matching (`[paths]`); see [`PathConfig`].
+    pub paths: PathConfig,
 }
 
 impl Default for GatewayPolicy {
@@ -230,8 +233,119 @@ impl Default for GatewayPolicy {
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect(),
             revision: "builtin".into(),
+            paths: PathConfig::default(),
         }
     }
+}
+
+/// The environment path patterns and path arguments are expanded in (`~`, `$VAR`, `%VAR%`) on
+/// the live path (task/decide-tighten).
+///
+/// It is explicit so the same call is judged the same on every machine and after any change
+/// to the gateway's process environment (design/theory-gap.md E3): only the home directory,
+/// the user profile and the variables listed here exist. Policy file:
+///
+/// ```toml
+/// [paths]
+/// home = "/home/alice"               # `~` on Linux and macOS, `$HOME`
+/// user_profile = "C:\\Users\\alice"  # `~` on Windows, `%USERPROFILE%`
+/// vars = { PROJ = "/home/alice/src" }
+/// ```
+///
+/// When `home` or `user_profile` is not set, the caller's `lookup` is asked for `HOME` or
+/// `USERPROFILE` (the gateway reads those two from its process once at start); nothing else.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PathConfig {
+    pub home: Option<String>,
+    pub user_profile: Option<String>,
+    pub vars: Vec<(String, String)>,
+}
+
+/// Variables `home` and `user_profile` set, or that Windows `~` expansion reads; `vars` may not
+/// name them.
+const RESERVED_VARS: [&str; 5] = ["HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "USERNAME"];
+
+impl PathConfig {
+    /// The fixed path environment. `lookup` is asked only for `HOME` and `USERPROFILE`, and only
+    /// when this config does not set the matching entry.
+    pub fn env(
+        &self,
+        flavor: crate::path::Flavor,
+        lookup: &dyn Fn(&str) -> Option<String>,
+    ) -> crate::path::FixedEnv {
+        let home = self.home.clone().or_else(|| lookup("HOME"));
+        let profile = self.user_profile.clone().or_else(|| lookup("USERPROFILE"));
+        let mut vars = self.vars.clone();
+        if let Some(h) = home {
+            vars.push(("HOME".into(), h));
+        }
+        if let Some(p) = profile {
+            vars.push(("USERPROFILE".into(), p));
+        }
+        crate::path::FixedEnv { flavor, vars }
+    }
+}
+
+fn var_name_ok(name: &str) -> bool {
+    let mut c = name.chars();
+    c.next()
+        .is_some_and(|f| f.is_ascii_alphabetic() || f == '_')
+        && c.all(|x| x.is_ascii_alphanumeric() || x == '_')
+}
+
+fn parse_paths(v: Option<&T>, source: &str) -> Result<PathConfig, PolicyError> {
+    let Some(v) = v else {
+        return Ok(PathConfig::default());
+    };
+    let T::Table(members) = v else {
+        return Err(PolicyError(format!("{source}: [paths] must be a table")));
+    };
+    let mut out = PathConfig::default();
+    for (k, x) in members {
+        match (k.as_str(), x) {
+            ("home", T::Str(s)) => out.home = Some(s.clone()),
+            ("user_profile", T::Str(s)) => out.user_profile = Some(s.clone()),
+            ("home" | "user_profile", _) => {
+                return Err(PolicyError(format!("{source}: paths.{k} must be a string")));
+            }
+            ("vars", T::Table(vars)) => {
+                for (name, val) in vars {
+                    let T::Str(val) = val else {
+                        return Err(PolicyError(format!(
+                            "{source}: paths.vars.{name} must be a string"
+                        )));
+                    };
+                    expect(var_name_ok(name), || {
+                        format!(
+                            "{source}: paths.vars name {} may only use letters, digits and _",
+                            str_repr(name)
+                        )
+                    })?;
+                    expect(
+                        !RESERVED_VARS.iter().any(|r| r.eq_ignore_ascii_case(name)),
+                        || {
+                            format!(
+                                "{source}: paths.vars may not set {name}; use paths.home or paths.user_profile"
+                            )
+                        },
+                    )?;
+                    out.vars.push((name.clone(), val.clone()));
+                }
+            }
+            ("vars", _) => {
+                return Err(PolicyError(format!(
+                    "{source}: paths.vars must be a table of strings"
+                )));
+            }
+            _ => {
+                return Err(PolicyError(format!(
+                    "{source}: unknown paths setting {}",
+                    str_repr(k)
+                )));
+            }
+        }
+    }
+    Ok(out)
 }
 
 // ------------------------------------------------------------------ TOML model
@@ -646,6 +760,9 @@ pub fn parse_policy(text: &str, source: &str) -> Result<GatewayPolicy, PolicyErr
         _ => {}
     }
 
+    // Not in the oracle (task/decide-tighten): the explicit path environment.
+    let paths = parse_paths(data.get("paths"), source)?;
+
     let [hide_denied_tools, notify, open_dashboard] = flags;
     Ok(GatewayPolicy {
         mode: if mode == "observe" {
@@ -671,6 +788,7 @@ pub fn parse_policy(text: &str, source: &str) -> Result<GatewayPolicy, PolicyErr
         rules,
         upstreams,
         revision: format!("sha256:{}", sha256_16(text)),
+        paths,
     })
 }
 

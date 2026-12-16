@@ -12,10 +12,12 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use dos_exec::{ApprovalOutcome, Approvals, CallRequest, CancelToken};
-use dos_ui::approvals::{state, write_pending};
+use dos_ui::approvals::{state, write_pending_for};
 
 pub struct FileApprovals {
     dir: PathBuf,
+    /// The agent written into each record, so an "always" choice applies to it alone.
+    client: String,
     timeout: Duration,
     /// Ids with a wait in progress in this process: a second wait for the same id is refused
     /// (`Unavailable`) so two calls never share one record and one approval releases one call.
@@ -37,9 +39,16 @@ impl FileApprovals {
     pub fn new(dir: impl Into<PathBuf>, timeout: Duration) -> Self {
         FileApprovals {
             dir: dir.into(),
+            client: String::new(),
             timeout,
             in_flight: Mutex::new(HashSet::new()),
         }
+    }
+
+    /// The agent (client) this gateway serves; recorded in every pending approval.
+    pub fn with_client(mut self, client: impl Into<String>) -> Self {
+        self.client = client.into();
+        self
     }
 }
 
@@ -62,7 +71,14 @@ impl Approvals for FileApprovals {
         let _slot = InFlight(&self.in_flight, approval_id.to_owned());
         // A stale record from an earlier run is replaced: only this wait's decision counts.
         // An invalid id or an unwritable directory makes approval unavailable (refused).
-        let Ok(path) = write_pending(&self.dir, approval_id, &req.server, &req.tool, reason) else {
+        let Ok(path) = write_pending_for(
+            &self.dir,
+            approval_id,
+            &self.client,
+            &req.server,
+            &req.tool,
+            reason,
+        ) else {
             return ApprovalOutcome::Unavailable;
         };
         let deadline = Instant::now() + self.timeout;

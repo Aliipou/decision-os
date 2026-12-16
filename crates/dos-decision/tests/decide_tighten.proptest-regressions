@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 7bf5c873aa50e80f648bf11b90a8fc8ce4f82a47194d0f94374bc6593db8c8fa # shrinks to tool = "frobnicate", path = "/tmp/..", hint = "", profile = "open", learned_choice = ""

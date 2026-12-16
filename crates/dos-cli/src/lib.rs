@@ -275,11 +275,14 @@ fn approvals_cmd(resolve: Option<bool>, mut args: impl Iterator<Item = String>) 
             ExitCode::SUCCESS
         }
         (Some(approve), Some(id)) => {
-            if let Some((server, tool)) = dos_ui::approvals::resolve(&dir, &id, approve) {
+            if let Some(r) = dos_ui::approvals::resolve_for(&dir, &id, approve) {
                 println!("{} {id}", if approve { "approved" } else { "denied" });
                 if always {
                     let choice = if approve { "allow" } else { "deny" };
-                    if let Err(e) = learned::record(&home.learned(), &server, &tool, choice) {
+                    // for the agent that asked (task/decide-tighten)
+                    let res = learned::remember(&home.learned(), &r, choice);
+                    let (server, tool) = (&r.server, &r.tool);
+                    if let Err(e) = res {
                         eprintln!("decision-os: could not remember the choice: {e}");
                         return ExitCode::from(1);
                     }

@@ -464,6 +464,65 @@ pub fn normalize_path(s: &str, env: &dyn PathEnv) -> String {
     }
 }
 
+/// Whether `s` has a `..` segment (separators `/` and `\`), as written or after `~` and
+/// variable expansion. Lexical normalisation cancels such a segment against the one before
+/// it, but on disk the one before it may be a symlink that points anywhere
+/// (design/theory-gap.md E3), so the live path never auto-allows such a value
+/// (task/decide-tighten).
+pub fn has_parent_segment(s: &str, env: &dyn PathEnv) -> bool {
+    let raw = s.strip_prefix("file://").unwrap_or(s);
+    let dotdot = |t: &str| t.split(['/', '\\']).any(|seg| seg == "..");
+    dotdot(raw) || dotdot(&expand(raw, env))
+}
+
+/// The variables (and the home directory) `s` refers to that `env` does not define and whose
+/// absence changes the expansion of `s`; empty when `s` expands fully. Used to refuse a policy
+/// whose path pattern would otherwise silently never match (task/decide-tighten).
+pub fn undefined_vars(s: &str, env: &dyn PathEnv) -> Vec<String> {
+    struct Recording<'a> {
+        inner: &'a dyn PathEnv,
+        missing: core::cell::RefCell<Vec<String>>,
+        filled: bool,
+    }
+    impl PathEnv for Recording<'_> {
+        fn var(&self, name: &str) -> Option<String> {
+            let v = self.inner.var(name);
+            if v.is_some() {
+                return v;
+            }
+            if self.filled {
+                return Some(alloc::format!("\u{0}{name}\u{0}"));
+            }
+            self.missing.borrow_mut().push(name.to_string());
+            None
+        }
+        fn flavor(&self) -> Flavor {
+            self.inner.flavor()
+        }
+    }
+    let s = s.strip_prefix("file://").unwrap_or(s);
+    let rec = Recording {
+        inner: env,
+        missing: core::cell::RefCell::new(Vec::new()),
+        filled: false,
+    };
+    let plain = expand(s, &rec);
+    let missing = rec.missing.into_inner();
+    if missing.is_empty() {
+        return missing;
+    }
+    let filled = Recording {
+        inner: env,
+        missing: core::cell::RefCell::new(Vec::new()),
+        filled: true,
+    };
+    if expand(s, &filled) == plain {
+        Vec::new()
+    } else {
+        missing
+    }
+}
+
 /// `policy._is_pathlike`.
 pub fn is_pathlike(s: &str) -> bool {
     !s.is_empty()
