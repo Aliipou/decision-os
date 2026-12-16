@@ -123,6 +123,20 @@ grep sorry|admit|native_decide                   0
 #print axioms on all 161 (scratch copy)          148 [propext, Classical.choice, Quot.sound], 3 [propext, Classical.choice], 6 [propext], 4 none
 ```
 
+cargo-mutants 27 (installed in a throwaway root), `--in-place -p dos-consent -f
+crates/dos-consent/src/gate.rs --timeout 300`, toolchain 1.96.0-gnu (in-place is serial,
+so `-j` does not apply):
+
+```
+run 1 (at 7a3ae02)   68 mutants in 16m: 50 caught, 6 missed, 12 unviable     exit 2
+  missed: reason_text -> String::new() / "xyzzy" (line 141); issued_ms > t -> == / >=
+  (217); t < since -> <= (220); revocation check `||` -> `&&` (288)
+fix 16f305a: vectors issued_and_since_at_now, issued_in_future, revocation_wrong_person;
+  test reason_text_names_verdict_reason_and_detail (new only)
+cargo test -p dos-consent --offline   exit 0: consent_props 24, gate_vectors 1 (63 vectors), rv_render_fields 3
+run 2 (at 16f305a)   68 mutants in 15m: 57 caught, 0 missed, 11 unviable     exit 0
+```
+
 ## Rust and Lean agree on
 
 The order of `check_record` was changed so that the Rust rule is the Lean rule: a record denies
@@ -138,7 +152,8 @@ record of a person is scanned, so a signed waiver after a valid record still den
 - A durable consent service, its file format, and the CLI switch that enables the gate for a
   gateway home (E-B4). `build_proxy_with_consent` and `MemoryConsent` are the seam.
 - Differential test Lean model against the crate (formal README step 2).
-- Red-team and verifier rounds: the lead's bug-hunter round.
+- Round 2 of the bug-hunter review and the verifier round (lead). cargo-mutants on
+  `dos-gateway/src/consent.rs` (FileUseLog, HighWaterClock) was not run.
 
 ## Open risks
 

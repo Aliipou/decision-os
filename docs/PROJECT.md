@@ -74,7 +74,7 @@ lines are everything under `tests/`. Tests are the results of one full workspace
 | `dos-decision` | gateway policy: TOML rules, profiles, learned choices | 2,116 | 494 | 32 | 0 | 0 |
 | `dos-exec` | stdio MCP proxy that gates every `tools/call` | 1,437 | 1,014 | 35 | 0 | 0 |
 | `dos-gateway` | wiring: policy engine, approvals, signed audit | 350 | 848 | 21 | 0 | 0 |
-| `dos-consent` (ws/consent, 2026-12-15, not in the totals) | consent v2: fingerprint-bound records, WYSIWYS rendering, disclosure, right class, capacity, revocation, fraud, duress | 1,416 | 2,058 | 27 (60 vectors) | 0 | 0 |
+| `dos-consent` (ws/consent, 2026-12-15, not in the totals) | consent v2: fingerprint-bound records, WYSIWYS rendering, disclosure, right class, capacity, revocation, fraud, duress | 1,416 | 2,124 | 28 (63 vectors) | 0 | 0 |
 | `dos-llm` | model gateway: OpenAI chat, Responses, Anthropic Messages | 1,908 | 292 | 9 | 0 | 0 |
 | `dos-install` | MCP client config wrap, unwrap, byte-exact restore | 2,573 | 914 | 30 | 0 | 0 |
 | `dos-ui` | loopback dashboard, approvals, shared home formats | 883 | 881 | 25 | 0 | 0 |
