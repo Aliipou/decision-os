@@ -4,7 +4,7 @@ Every premise the stack (Decision OS + the Sluicegate kernel) rests on that is n
 metaphysical, empirical or otherwise not checkable by a machine. For each: what it means in
 plain words, what breaks if it is false, and how it is checked today.
 
-"How checked" uses three values only:
+The *How checked* column uses three values only:
 
 - **model**: a machine-checked consistency model shows the premise does not contradict the
   others. This says nothing about whether it is true.
@@ -30,7 +30,7 @@ enforce; the shadow is listed so the reader can see what is and is not inherited
 | id | assumption | plain meaning | what breaks if false | operational shadow (enforced, see AXIOM_TABLE) | how checked |
 |---|---|---|---|---|---|
 | A0.1 | Every person is owned by God, exclusively: a human being is "owned by God, not by another human" (part-8 L3719; FORMAL-CORE `Person(h) -> OwnedByGod(h)`) | No human, institution or machine owns a person | The book's *reason* for the rule that persons are not owned goes away; the rule itself can still be adopted on other grounds (see the A0-free core) | No human or machine owns a person; trust anchors carry a human owner (OWNER-DOMAIN) | model (sluicegate `OntologicalRootModel.lean` on branch `nazariye-azadi`; finite model (two humans, one machine) of the whole axiom set on local branch `ws/a0-model`, reviewed, not merged) |
-| A0.2 | Tawhid: no human has ultimate authority over another (J5-20, part-5 L2376) | Nobody is a superuser over anyone else | Justification for "no superuser" changes; the operator-root problem remains either way | Authority only by owned-only delegation chains; no break-glass (planned, workstream D) | model; code for the chain part |
+| A0.2 | Tawhid: no human has ultimate authority over another (J5-20, part-5 L2376) | Nobody is a superuser over anyone else | Justification for *no superuser* changes; the operator-root problem remains either way | Authority only by owned-only delegation chains; no break-glass (planned, workstream D) | model; code for the chain part |
 | A0.3 | Ma'ad: a final, hidden time at which every act is answerable (J5-21, part-5 L2387-2388; J1-02, part-1 L2186) | Every act will be judged, at a time nobody can compute | The book's game-theoretic answer to last-round defection fails for AI agents, which have no hereafter (J6-30, part-6 L2855-2856) | Attribution of every effect to a signed principal chain; audit with no expiry; liability outliving the agent session (planned, workstream E) | model for consistency; nothing for the "hidden" part |
 | A0.4 | Prophethood closes the axiom set (J1-01, part-1 L3916, L3895) | No one may add a new axiom | Without it, amendment of the core has no principled limit | Closed axiom core, conservative extension only (E42, planned, workstream G) | nothing |
 | A0.5 | Mahdism is a final foundation among the axioms (J7-37, part-7 L1615-1616, L1975-1979) | A hidden future guide completes the system | The book says dropping it leaves the system "incomplete"; so the book's "formal system" and the stack's Lean core are **different objects** | none; out of scope | nothing |
@@ -69,7 +69,7 @@ enforce; the shadow is listed so the reader can see what is and is not inherited
 | F2 | Consistency implies the axioms are objective or true (J4-31, part-4 L743-745) | Not accepted | Nothing: the stack never argues from consistency to truth | nothing (rejected premise) |
 | F3 | One unique consistent axiom set exists (J2-32, part-2 L1494-1495; J1-19) | All honest derivations reach the same system | Two federations can be locally consistent and disagree; federation needs a constitution-hash handshake that refuses on mismatch | nothing today; planned, workstream G |
 | F4 | The Lean model matches the Rust code. **Our assumption**; the book only states "the precedence of theory over data" (part-3 L50-51, J3-27), which we do not read as support for it | What is proved of the model holds of the program | Proofs say nothing about the shipped binary | code, partial: tests, conformance vectors and Kani on pure helpers ([`formal/README.md`](../formal/README.md)). No refinement proof |
-| F5 | Machines halt on contradiction; AI "cannot sin" (J5-32, part-5 L2142-2143, L2293-2294) | Rejected: neither LLMs nor rule engines halt on contradiction | The stack assumes the opposite: the model may propose, never permit | nothing (rejected premise) |
+| F5 | Machines halt on contradiction; AI "does not sin" (J5-32, part-5 L2482, L2142-2143, L2293-2294) | Rejected: neither LLMs nor rule engines halt on contradiction | The stack assumes the opposite: the model may propose, never permit | nothing (rejected premise) |
 | F6 | Finite axioms stop jailbreaks; a machine judge makes no deals (J5-35, part-5 L2214-2221, L2575-2576) | Rejected | Implementation exploits remain; only the deterministic verifier judges, and it can be wrong | nothing (rejected premise; see claims rules in [`README-draft.md`](README-draft.md)) |
 
 ## Economics, outcomes and politics

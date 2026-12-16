@@ -308,3 +308,12 @@ decision 2026-12-15; the owner may override any of them.
 6. **A0 model** lives on Sluicegate local branch `ws/a0-model` (commits 4291bfe, 3061f15), off
    `nazariye-azadi`; not pushed. The owner decides whether it goes to `nazariye-azadi` or to
    a separate theory repository.
+7. **Reviewer test that cannot pass (2026-12-16, round 2).**
+   `tests/docs/test_cites_review.py::test_equal_per_capita_quote_exists_in_book` (added
+   unchanged in a762054) asserts `"equal percapita access to shared wealth" not in book` and
+   then `norm("equal per-capita access to shared wealth") in book`; `norm` turns the second into
+   the first, so one of the two always fails. It also requires THEORY.md to keep the quote
+   `"equal per-capita access`, which is not in the book. The reviewer's own
+   `test_cites_review2.py` replaces it (the per-capita quote THEORY.md now uses is verbatim at
+   part-4 L2261-2262 and passes). Needs: the owner or reviewer deletes or rewrites the round-1
+   test; the agent may not edit it. Until then `pytest tests/docs` is 1 failed, 122 passed.

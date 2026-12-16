@@ -32,6 +32,28 @@ Branch `ws/docs` off `origin/rust/integrate` (7c82417), worktree `D:\dos-wt\ws-d
   owns the second). Reviewer `review_a0_vacuity.ps1` still fails by construction: its witness
   claims `Ent.machine` is a person.
 
+## Evidence (after review round 2, 2026-12-16)
+
+- a762054: the 7 round-2 reviewer tests added unchanged; `__pycache__` deleted.
+- Checkers made stricter, not special-cased: `test_book_quotes.py` now checks quotations of two
+  or more words, curly single quotes (apostrophes do not close them), quotations inside inline
+  code, and quotations of any length within a paragraph. `test_claims.py` adds four overclaim
+  families (proof verb + absolute quality: "proven correct", "proved the system secure";
+  foolproof/airtight/ironclad; "no X can escape/bypass"; "cannot fail/never malfunction"), and a
+  quotation is exempt only when a book cite follows it or a rejection/attribution comes
+  right before it, so 'we say "provably safe"' is checked like prose.
+- Docs fixed: F5 now quotes "does not sin" at part-5 L2482 (verbatim) instead of "cannot sin";
+  POLICY-BRIEF and POSITION-PAPER carry the anchor hedge on truncation/deletion; three two-word
+  labels that were not book quotes are set in italics; POLICY-BRIEF's "aligned" advice now reads
+  as a rejected term.
+- `python -m pytest tests/docs -q -p no:cacheprovider --basetemp <scratch>`: exit 1,
+  1 failed, 122 passed. The one failure is `test_cites_review.py::test_equal_per_capita_quote_exists_in_book`,
+  which contradicts itself (ESCALATION E-DOCS-1 item 7); 14 of the 15 earlier failures now pass.
+- Self-mutation (scratch copy of POSITION-PAPER.md, 3 new overclaims + 3 new fabricated quotes
+  in backticks, curly single quotes with an apostrophe, and a two-word quote across a line
+  break): 6 of 6 caught, unmutated control passes, exit 0. The first run caught 5 of 6
+  ("Nothing an agent sends could ever get past"), which widened the "no X can" window.
+
 ## Open
 
 - Branch is based on 7c82417; origin/rust/integrate has since moved (main merged, #6). Rebase before merge (ESCALATION.md will conflict).

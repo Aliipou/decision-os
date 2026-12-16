@@ -78,8 +78,9 @@ to allow. This is the formal shape of the rule that constraints can only narrow 
 to the exact request, spends a one-time token, writes the audit entry, and only then runs the
 effect; any failure refuses. One-time spend and its failure modes are modelled in Lean.
 
-**Record.** A hash-chained, signed, anchored audit log makes edits, forks and truncation
-visible.
+**Record.** A hash-chained, signed audit log makes edits, reordering and forks visible. Tail
+truncation is visible only against the anchor, and today the anchor is a file next to the log, so
+whoever can rewrite both is not detected; an anchor on a separate host is planned (PR #12).
 
 A limit must be stated plainly: at the time of writing, the shipped command-line product routes
 calls through a gateway policy and the audit log, while the delegation and enforcement crates

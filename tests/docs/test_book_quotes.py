@@ -1,6 +1,8 @@
 """H (docs): every quotation in the governance documents is real.
 
-For every quoted phrase of three or more words (straight or curly double quotes, outside code):
+For every quoted phrase of two or more words (straight or curly double quotes, or curly single
+quotes; inside inline code too, since a backticked quotation is still a quotation; no length cap
+within a paragraph):
 
 - if a book cite `part-N Lx[-y][, Lz...]` follows it in the same table cell or paragraph
   (before the next quotation), every `...`-separated piece of the quote must appear in the
@@ -30,7 +32,14 @@ EXTERNAL = {
     "enough, and as good": "Second Treatise",
 }
 
-QUOTE = re.compile(r"[\"\u201c]([^\"\u201d\n]{3,300}(?:\n[^\"\u201d\n]{0,300})?)[\"\u201d]")
+# A quotation runs to the matching close mark within one paragraph (single line breaks allowed,
+# blank lines not). Curly single quotes close only on a right quote not followed by a letter,
+# so apostrophes ("don’t") do not end the quotation.
+QUOTE = re.compile(
+    r"[\"\u201c]((?:[^\"\u201d\n]|\n(?![ \t]*\n))+?)[\"\u201d]"
+    r"|\u2018((?:[^\u2018\u2019\n]|\u2019(?=[A-Za-z])|\n(?![ \t]*\n))+?)\u2019(?![A-Za-z])"
+)
+OPEN = re.compile(r"[\"\u201c\u2018]")
 CITE = re.compile(r"part-(\d) (L\d+(?:-\d+)?(?:, L\d+(?:-\d+)?)*)")
 
 
@@ -64,14 +73,16 @@ def docs() -> list[Path]:
 
 
 def quotes(path: Path) -> list[tuple[str, re.Match[str] | None]]:
-    text = re.sub(r"`[^`\n]*`", " ", path.read_text(encoding="utf-8").replace("\r\n", "\n"))
+    text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
+    # Inline code: drop it unless it holds a quotation, which is then checked like any other.
+    text = re.sub(r"`([^`\n]*)`", lambda m: m.group(1) if OPEN.search(m.group(1)) else " ", text)
     out = []
     for m in QUOTE.finditer(text):
-        q = m.group(1)
-        if len(q.split()) < 3:
+        q = m.group(1) if m.group(1) is not None else m.group(2)
+        if len(q.split()) < 2:
             continue
         after = text[m.end() : m.end() + 220]
-        nxt = re.search(r"[\"\u201c]", after)
+        nxt = OPEN.search(after)
         seg = re.split(r"\n\n|\|", after[: nxt.start()] if nxt else after)[0]
         out.append((q, CITE.search(seg)))
     return out

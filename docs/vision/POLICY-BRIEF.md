@@ -30,7 +30,9 @@ In practice:
 - **When in doubt, a person decides.** Where the rules do not settle a question, the action
   waits for the people affected. Silence never counts as permission.
 - **Everything is on the record.** Each action is logged before it happens, in a log that shows
-  any later editing or deletion.
+  any later editing. Deleting the newest entries shows only against a separate checkpoint of the
+  log's end; today that checkpoint is kept next to the log, so someone who can rewrite both is
+  not detected until it moves to a separate host (planned (PR #12)).
 - **The model never approves itself.** The AI may suggest; it can never grant permission.
 
 ## What has been checked
@@ -78,7 +80,7 @@ false.
 3. **Forbid *silence means yes*.** Unanswered requests for approval should lapse, not proceed.
 4. **Ask for an assumptions register.** Vendors claiming safety should publish what their
    safety claims depend on and what they cannot detect, not only what they prevent.
-5. **Prefer "contained" to "aligned" in claims.** A system can demonstrate that an agent stayed
+5. **Say "contained" rather than "aligned" in claims.** A system can demonstrate that an agent stayed
    within granted authority; no one can currently demonstrate that an agent's values are
    right.
 

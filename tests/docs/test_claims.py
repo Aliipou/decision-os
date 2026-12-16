@@ -70,6 +70,20 @@ FORBIDDEN = [
     (r"\b100\s?%", "100%"),
     (NEG + r"\b(is|are|always|completely|totally|perfectly|fully|absolutely)\s+(secure|safe)\b", "secure/safe as an absolute"),
     (NEG + r"\bbug[- ]free\b", "bug-free"),
+    # "proven correct", "verified correct end to end", "proved the system secure": a proof verb
+    # followed, within a few words, by an absolute quality.
+    (NEG + r"\b(prov(e|ed|en|es)|verified|certified)\s+(\w+\s+){0,3}?(correct|secure|safe|sound|bug[- ]free|flawless)\b",
+     "proven correct/secure (say what was checked, by what, for which model)"),
+    (NEG + r"\b(fool|bullet|attack|hack|exploit)[- ]?proof\b|\b(airtight|watertight|ironclad|infallible|flawless|unfailing)\b",
+     "foolproof/airtight"),
+    # "no agent can escape", "nothing could bypass"
+    (r"\b(no|nothing|nobody|no one)\s+(\w+\s+){0,4}?(can|could|will|may|is able to)\s+(ever\s+)?"
+     r"(escape|bypass|circumvent|evade|defeat|subvert|break|forge|fool|get past)\b",
+     "no X can escape (say what is enforced, and where)"),
+    # "cannot fail", "will never fail", "can't be wrong"
+    (r"\b(cannot|can ?not|can't|could not|couldn't|will never|never|won't|will not)\s+(ever\s+)?"
+     r"(fail|err|be wrong|be compromised|go wrong|malfunction)\b(?!\s+(open|closed|to\b))",
+     "cannot fail"),
 ]
 
 QUOTED = re.compile(r"\"([^\"\n]{0,300}(?:\n[^\"\n]{0,300})?)\"|“([^”\n]{0,300}(?:\n[^”\n]{0,300})?)”")
@@ -77,22 +91,43 @@ SENTENCE_BREAK = re.compile(r"[^.]\.\s+[A-Z]")
 
 
 def strip_quoted(text: str) -> str:
-    """Remove fenced code, inline code, short quotations and attributed book blockquotes.
+    """Remove fenced code, inline code, exempt quotations and attributed book blockquotes.
 
     Quotations of the book or of claims we reject may contain forbidden words. A quotation is
-    exempt only if it is short, wraps at most one line and contains no sentence break, so an
-    unbalanced quote mark cannot swallow the prose after it. A blockquote is exempt only when
-    it carries a book cite (`part-N Lx`)."""
+    exempt only if (1) it is short, wraps at most one line and contains no sentence break, so an
+    unbalanced quote mark cannot swallow the prose after it, and (2) it is attributed: a book
+    cite (`part-N Lx`) follows it in the same sentence or table cell, or a negation or rejection
+    word ("not", "never", "reject", "avoid", ...) comes shortly before it. A quotation that the
+    document itself asserts ('we say "X"') is checked like prose. A blockquote is exempt only
+    when it carries a book cite (`part-N Lx`).
+
+    Inline code is removed only when it holds no quotation mark: a quotation in backticks is
+    still a quotation."""
     text = re.sub(r"```.*?```", " ", text, flags=re.S)
-    text = re.sub(r"`[^`\n]*`", " ", text)
+    text = re.sub(r"`([^`\n]*)`", lambda m: m.group(1) if re.search(r"[\"\u201c\u201d]", m.group(1)) else " ", text)
 
     def drop(m: re.Match[str]) -> str:
         inner = m.group(1) if m.group(1) is not None else m.group(2)
-        return m.group(0) if SENTENCE_BREAK.search(inner) else " "
+        if SENTENCE_BREAK.search(inner):
+            return m.group(0)
+        after = re.split(r"(?<=[.;])\s|\||\n\n", text[m.end() : m.end() + 160])[0]
+        before = text[max(m.start() - 60, 0) : m.start()]
+        cited = re.search(r"\bpart-\d,? L\d+", after) is not None
+        rejected = re.search(QUOTE_REJECT, before, flags=re.I) is not None
+        return " " if (cited or rejected) else m.group(0)
 
     text = QUOTED.sub(drop, text)
     text = re.sub(r"(?m)^>.*\bpart-\d L\d+.*$", " ", text)
     return text
+
+
+# Words that, shortly before a quotation, mark it as a phrase the document does not assert.
+QUOTE_REJECT = (
+    r"(\b(not|never|no|nor|without|avoid\w*|reject\w*|instead of|rather than|drop\w*|replace\w*|"
+    r"forbid\w*|ban\w*|retract\w*|overclaim\w*|wrong|false)\b[^.\n]{0,40}"
+    r"|\b(book|author|text|he|she|they|others|critics|vendors|marketing)\s+(says?|said|calls?|called|claims?|writes?|wrote)\b[^.\n]{0,30}"
+    r"|\b(the|a)\s+(word|phrase|term)\s*)$"
+)
 
 
 @pytest.mark.parametrize("path", FILES, ids=ids(FILES))
