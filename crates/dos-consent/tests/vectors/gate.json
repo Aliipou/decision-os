@@ -479,22 +479,22 @@
   },
   {
    "name": "stale_with_waiver",
-   "verdict": "DEFER",
-   "reason": "consent_sources_stale",
+   "verdict": "DENY",
+   "reason": "inalienable_right",
    "detail": null,
    "asks": []
   },
   {
    "name": "corrupt_revocation_and_other_waiver",
-   "verdict": "DEFER",
-   "reason": "consent_sources_stale",
+   "verdict": "DENY",
+   "reason": "inalienable_right",
    "detail": null,
    "asks": []
   },
   {
    "name": "other_waiver_scanned_before_corrupt_revocation",
-   "verdict": "DEFER",
-   "reason": "consent_sources_stale",
+   "verdict": "DENY",
+   "reason": "inalienable_right",
    "detail": null,
    "asks": []
   },
