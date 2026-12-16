@@ -1,4 +1,4 @@
-﻿//! Round-3 review of PR #16 (dbecf02). Each test must pass once the hole is closed.
+//! Round-3 review of PR #16 (dbecf02). Each test must pass once the hole is closed.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use std::path::PathBuf;
@@ -89,12 +89,20 @@ fn c3_brace_in_joined_name() {
 fn c4_path_key_that_is_not_the_search_root() {
     let cwd = std::env::current_dir().unwrap();
     let env = FixedEnv {
-        flavor: if cfg!(windows) { Flavor::Nt } else { Flavor::Posix },
+        flavor: if cfg!(windows) {
+            Flavor::Nt
+        } else {
+            Flavor::Posix
+        },
         vars: vec![],
     };
     let p = SelfProtection::new(&[cwd.join(".decision-os")], env);
     // Control: without `path` it is denied.
-    assert!(denied(&p, "search", json!({"include": ".dec*/policy.toml"})));
+    assert!(denied(
+        &p,
+        "search",
+        json!({"include": ".dec*/policy.toml"})
+    ));
     assert!(
         denied(
             &p,
@@ -165,14 +173,28 @@ fn c7_brace_edges() {
 #[test]
 fn c8_no_false_denies() {
     for (tool, a) in [
-        ("write_file", json!({"path": "/home/ali/p/a.js", "content": "const x = {a: 1, b: [1,2]}; // done"})),
-        ("grep", json!({"pattern": "fn \\w+\\(.*\\) \\{", "path": "/home/ali/p"})),
+        (
+            "write_file",
+            json!({"path": "/home/ali/p/a.js", "content": "const x = {a: 1, b: [1,2]}; // done"}),
+        ),
+        (
+            "grep",
+            json!({"pattern": "fn \\w+\\(.*\\) \\{", "path": "/home/ali/p"}),
+        ),
         ("fetch", json!({"url": "https://example.com/a?b=1&c=[2]"})),
-        ("run_command", json!({"command": "ls {a,b}/c && echo ${HOME} && git log --format=%H"})),
-        ("run_command", json!({"command": "grep -rn 'TODO' src/ | head -20"})),
-        ("write_file", json!({"path": "/home/ali/p/a.md", "content": "see ~/notes and .config/{x,y}"})),
+        (
+            "run_command",
+            json!({"command": "ls {a,b}/c && echo ${HOME} && git log --format=%H"}),
+        ),
+        (
+            "run_command",
+            json!({"command": "grep -rn 'TODO' src/ | head -20"}),
+        ),
+        (
+            "write_file",
+            json!({"path": "/home/ali/p/a.md", "content": "see ~/notes and .config/{x,y}"}),
+        ),
     ] {
         assert!(!denied(&posix(), tool, a.clone()), "{a}");
     }
 }
-
