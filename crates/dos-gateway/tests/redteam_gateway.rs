@@ -11,7 +11,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -86,28 +86,62 @@ fn rt_fail_corrupt_learned_file_must_not_lift_an_always_deny() {
 
 /// RT-GW-02. Two identical Ask calls in flight share one approval record (the id is derived
 /// from server, tool and arguments). One human approval releases both.
+///
+/// No fixed sleep (C9): each step waits for an event it can see. First the first wait's
+/// record is on disk as `pending`. Then the second wait for the same id has either returned
+/// or written its own record over the first one's (its reason shows: it shares the record).
+/// Only then does the human approve, once.
 #[test]
 fn rt_fail_one_approval_releases_one_call() {
+    fn until(what: &str, mut ok: impl FnMut() -> bool) {
+        let end = Instant::now() + Duration::from_secs(30);
+        while !ok() {
+            assert!(Instant::now() < end, "{what} after 30 s");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
     let mut double = 0;
+    let mut shared = 0;
     for round in 0..15 {
         let dir = tmpdir(&format!("appr{round}"));
-        let fa = Arc::new(FileApprovals::new(&dir, Duration::from_secs(5)));
+        // long enough that no wait expires while the test is still setting up
+        let fa = Arc::new(FileApprovals::new(&dir, Duration::from_secs(60)));
         let id = "ask-0123456789abcdef";
+        let rec = dos_ui::approvals::record_path(&dir, id).unwrap();
         let approved = Arc::new(AtomicUsize::new(0));
-        let mut hs = Vec::new();
-        for _ in 0..2 {
+        let spawn = |reason: &'static str| {
             let (fa, approved) = (fa.clone(), approved.clone());
-            hs.push(std::thread::spawn(move || {
-                let r = fa.wait(&req("write_file"), id, "ask", &CancelToken::new());
+            let done = Arc::new(AtomicBool::new(false));
+            let d = done.clone();
+            let h = std::thread::spawn(move || {
+                let r = fa.wait(&req("write_file"), id, reason, &CancelToken::new());
                 if r == ApprovalOutcome::Approved {
                     approved.fetch_add(1, Ordering::SeqCst);
                 }
-            }));
+                d.store(true, Ordering::SeqCst);
+            });
+            (h, done)
+        };
+        let (ha, _) = spawn("ask-a");
+        until("the first wait wrote no pending record", || {
+            dos_ui::approvals::state(&rec).as_deref() == Some("pending")
+        });
+        let (hb, b_done) = spawn("ask-b");
+        let b_shares = || {
+            dos_ui::approvals::pending(&dir)
+                .iter()
+                .any(|p| p.id == id && p.reason == "ask-b")
+        };
+        until(
+            "the second wait neither returned nor took the record",
+            || b_done.load(Ordering::SeqCst) || b_shares(),
+        );
+        if b_shares() {
+            shared += 1;
         }
-        // wait until both are waiting, then the human approves once
-        std::thread::sleep(Duration::from_millis(300));
+        // the human approves once
         assert!(dos_ui::approvals::resolve(&dir, id, true).is_some());
-        for h in hs {
+        for h in [ha, hb] {
             h.join().unwrap();
         }
         if approved.load(Ordering::SeqCst) > 1 {
@@ -115,6 +149,10 @@ fn rt_fail_one_approval_releases_one_call() {
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
+    assert_eq!(
+        shared, 0,
+        "a second wait for the same id shared the first one's record in {shared}/15 rounds"
+    );
     assert_eq!(
         double, 0,
         "one approval released two calls in {double}/15 rounds"
