@@ -1,9 +1,5 @@
 # Escalation: decisions only Ali can make
 
-Status 2026-11-27: Ali accepted E1 and E7 for Phase 0 and authorized the merge of PR #1
-(merge commit 353008e) and the `oracle-v0` tag. Both stay open as risks until a
-non-admin agent account exists.
-
 Raised under CLAUDE.md "Stop and ask Ali". Nothing here is worked around; each item
 waits for a decision.
 
@@ -89,6 +85,43 @@ Options (any of them closes it; 1 is the root cause, shared with E1):
 3. `check-protected.sh` fails closed after Phase 0 when the tag is missing (for
    example, when `oracle/` exists and no `oracle-v*` tag is found, exit 1 unless the
    branch is the Phase 0 import).
+
+## Owner decisions 2026-12-14
+
+Decided by Ali on 2026-12-14. Recorded as given; each was checked against the options
+already written for that item and none conflicts. E8-E16 are written on `rust/integrate`
+and `design/theory-gap`, E33 on `task/trusted-path-1`; this section is the decision, not
+the implementation.
+
+- **E9:** bump wasmtime 49.0.6 (from 49.0.5) as an oracle change (option 1).
+- **E5:** option 1. The requirement is the same verdict and fingerprint; each
+  implementation verifies its own signatures.
+- **E6:** (1) consent is decided by policy, never taken from the request; (2) the
+  sovereignty flags are dropped; (3) per-session cumulative ceilings are out of scope.
+- **E8:** accept the fail-closed divergence.
+- **E11:** accept the fail-closed divergences.
+- **E12:** accept the fail-closed divergences (this rules out option 3, "do not diverge";
+  supersession versus editing the vectors, and sub-questions (a) and (b), are not decided
+  here).
+- **E10:** the audit anchor lives on a separate host (E-A1); one canonical log path (E-A2);
+  compat mode (`--python-compat`) is for migration only (E-A3).
+- **E15:** `verify_chain` is owned-only.
+- **E16:** adopt `not_before` and a depth counter.
+- **E33:** option 1. The two legacy tests (`crates/dos-gateway/tests/wire.rs`,
+  `crates/dos-cli/tests/e2e.rs`) may be changed so that MCP defaults to the trusted path.
+- **Consent:** a delegator of the actor may not consent for it.
+- **T1:** machines never deceive.
+- **T2:** confiscation only as a typed remedy, by an arbiter.
+- **T3:** block or refuse, never retaliate.
+- **T4:** no ownership of persons.
+- **T5:** individual rights need unanimity.
+- **T6:** no opt-out delegation.
+- **T7:** consent is always revocable; settlement terms apply.
+- **T8:** justice is non-violation.
+
+Not decided here and still open: E1-E4 and E7 (the kit fixes are a separate PR; a
+non-admin agent account is still the root fix), E12's mechanism, E13 follow-ups, E14's Lean
+gap, and the E17/E18 items on the task branches.
 
 ## E8 (PR #2, executor): Rust drops client lines the oracle forwards raw
 
@@ -283,6 +316,69 @@ This changes U-EXPIRY and U-CHAIN, so it needs the owner's approval before any c
   ignore, expiry 2026-12-29) and `scripts/check-oracle-lock-expiry.sh`. To adopt it, point the
   `supply-chain` job in `oracle-sluicegate-ci.yml` at that file and add `--ignore RUSTSEC-2026-0573`
   to its `cargo audit` step.
+
+## E17-LOCK (PR #6 CI, 2026-12-14): Windows race in the oracle's cross-process file lock
+
+`tests/gateway/test_engine.py::test_audit_chain_holds_across_processes` failed once on
+`Gateway on windows-latest` (run 49290387461, attempt 1) and passed on rerun (attempt 2). Other
+branches pass it; PR #6 does not touch Python. It is a flake, not a regression, but the cause is a
+real bug in `oracle/decision-os-min/decision_os_min/gateway/locking.py`, `file_lock`:
+
+```python
+fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+if os.name == "nt":
+    if os.fstat(fd).st_size == 0:
+        os.write(fd, b"\0")   # line 48: PermissionError [Errno 13]
+```
+
+Two processes open a new lock file. B sees size 0; A then writes its byte and locks byte 0; B's
+`os.write` lands on a byte another process has locked, and Windows refuses it with
+ERROR_LOCK_VIOLATION (Python: `PermissionError` errno 13). The child gateway dies in
+`Gateway.__init__` (`spent.lock`) and the test sees a non-zero exit. Both steps were reproduced
+locally (Python 3.13, Windows 10): a forced interleaving gives that exact error, and a lock on
+byte 0 of an empty file still excludes a second process, so the padding write is unnecessary
+("msvcrt needs at least one byte" is wrong: `LockFile` may lock past end of file).
+
+Fix (one line, oracle only): delete the `st_size == 0` / `os.write` padding and keep the `lseek(0)`.
+Agents may not edit `oracle/`, so this needs an `oracle-change/*` PR and your review. Until then
+the race can fail any Windows run that starts several gateways at once on a fresh home.
+
+**Resolved 2026-12-15:** the owner approved the fix; PR #30 (`oracle-change/e17-lock-padding`) removed the padding write and is merged into main and rust/integrate. Renamed from E17 because PR #26 also uses E17.
+
+Status 2026-11-27: Ali accepted E1 and E7 for Phase 0 and authorized the merge of PR #1
+(merge commit 353008e) and the `oracle-v0` tag. Both stay open as risks until a
+non-admin agent account exists.
+
+## E35 (PR #25, TD3 review F3): no grant plus a missing proxy, DENY or DEFER? DECIDED 2026-12-14
+
+Numbered E35 because other open branches already use E17 to E34.
+
+The spec of PR #25 (`spec/core-v2-decisive.md`) contradicted itself. TD3.2 said a known absence
+("no grant, no machine owner") "stays `DENY(no_grant)`". The TD3.3 order table checked missing
+binding proxies (row 3) before the core's no-grant check (row 4), so a request with no grant and
+one missing proxy got `DEFER(effects_unattested)` and an `attest` ask. Review evidence:
+`F_nogrant.lean` (`decideP db0 {ev0 with effects := none} {} {a0.request with chain := []}` was
+`DEFER`, not `DENY(no_grant)`).
+
+Options:
+1. TD3.2 wins: check "no grant" (decidable from the request and the fact base alone) right after
+   the hard deny and before every evidence check (stale sources, missing proxies).
+2. TD3.3 wins: keep the order and change the TD3.2 prose. A request with no grant and a missing
+   proxy is then DEFER, which escalates and asks for evidence.
+
+Recommended: 1. With no grant the outcome can never be ALLOW, whatever evidence arrives. Asking
+for evidence is pointless, it tells the asker which evidence is missing, and it turns a refusal
+into an escalation.
+
+**Decided by the owner on 2026-12-14: option 1.** Done in PR #25: `NoGrantR` (the chain is empty,
+its leaf is not issued to the actor, or a link is not a stored grant over the requested
+resource) is row 2 of the TD3.3 order in `decideP`. Theorems `td3_no_grant_denied` (DENY under
+any evidence and any model output, unless a hard deny applies) and `td3_no_grant_sound` (no
+bound action of such a request is ALLOWed by the core, so the early check refuses nothing the
+core would allow). Vector: `v_td3_no_grant_before_gap`. `decideP_allow_iff` keeps its statement.
+Grant problems that need evidence to see (expired at the kernel clock, op class or purpose not
+covered, amount over the limit) still come after the evidence checks, because they cannot be
+decided without it.
 
 ## E-SSE (fix/fail-closed-lossy): the Rust model gateway refuses a stream the oracle passes
 
