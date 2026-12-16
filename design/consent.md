@@ -55,10 +55,14 @@ much, never allow more than the policy and the authority already do.
 | 7 | a needed person has no valid record | `DEFER(consent_missing)` with a typed detail |
 | 8 | otherwise | `ALLOW`, naming the consents relied on |
 
+The gate reads every record of every needed person before it applies rows 4 to 8, so the
+verdict does not depend on the order of persons or records (review round 1; E-B7 asks
+whether row 5 should move before row 4).
+
 Needed persons: owners of touched resources other than the principal; for an irreversible action
 also the principal, per-act only (core 4.3). The validity rule of one record is section 3 of the
 spec (`ValidV2` in Lean). After ALLOW the caller spends one use per consent relied on
-(`consume`, atomic in the use log) before the effect; a per-act consent has exactly one use.
+(`consume`: all or nothing over every consent relied on, `UseLog::try_use_all`) before the effect; a per-act consent has exactly one use.
 
 Wiring: `ConsentEngine` wraps the gateway's `PolicyEngine` (`build_proxy_with_consent`). A gate
 DEFER or DENY becomes the executor's `Deny` whose reason starts with `DEFER(` or `DENY(` and

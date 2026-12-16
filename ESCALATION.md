@@ -362,3 +362,26 @@ Owner items:
 - **E-B6. Semantic part is an assumption (D3).** Real free will, real understanding and the
   real absence of coercion are not decided; the proxies and the duress and fraud remedies are
   the design. Recorded for the assumptions register (workstream H).
+- **E-B7. A verified waiver before a stale source? (review round 1, 2026-12-16.)** The
+  fix round found the gate (7e6501f) was scan-order dependent: with one needed person's record
+  corrupt (an unverifiable revocation, DEFER(consent_sources_stale)) and another needed
+  person's verified, bound waiver of an inalienable right (DENY), the verdict depended on
+  which person was read first. Fixed in the design order (row 4 stale before row 5 signed
+  waiver, Lean `decideN`): every record is read first, then stale wins; pinned by vectors
+  `stale_with_waiver`, `corrupt_revocation_and_other_waiver`,
+  `other_waiver_scanned_before_corrupt_revocation` and Lean `v_cv2_stale_before_waiver`.
+  An earlier fix attempt instead put the verified waiver first (DENY even when a source is
+  stale). That changes the design table, the Lean `decideN` order and two theorem statements
+  (`cv2_stale_defers` gains the hypothesis "no needed person signed a waiver";
+  `cv2_inalienable_record_denied` drops `W.current = true`), so it is not done. Options:
+  (1) keep stale first (DEFER: the waiver still denies once the source is repaired);
+  (2) waiver first (DENY at once; a corrupt record elsewhere cannot delay it). Both refuse;
+  neither can ALLOW. Recommended: 2 (a verified waiver is decisive whatever else is
+  unreadable), as a Lean and design change approved by the owner.
+- **E-B8. A reviewer test fails the clippy gate.** `crates/dos-consent/tests/rv_render_fields.rs`
+  is committed unchanged (rustfmt only) and passes, but `clippy --all-targets -D warnings`
+  fails on it: 11 `clippy::indexing_slicing` errors (`m.risks[0]...`), because its
+  `#![allow(...)]` omits that lint (the gateway reviewer file lists it). The rule forbids
+  editing it. Options: (1) the lead or owner approves adding `clippy::indexing_slicing` to
+  its allow list (lint only, no assertion changes); (2) the reviewer rewrites it. Until then
+  clippy for dos-consent is run on `--lib --test consent_props --test gate_vectors`.

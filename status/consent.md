@@ -15,7 +15,7 @@ Not pushed. Design `design/consent.md`, spec `spec/consent-v2.md`.
   decision path), `RequirementTable`, `MemoryConsent` backend, `canonical_action`;
   `build_proxy_with_consent` in `lib.rs` (`build_proxy` unchanged).
 - `formal/core-v2/CoreV2.lean`: a third block `ConsentV2`, additions only: 38 theorems
-  (122 to 160 in the file).
+  (122 to 160 in the file; 161 after review round 1).
 - Docs: `design/consent.md`, `spec/consent-v2.md`, this file, `ESCALATION.md` (E-B1 to E-B6),
   `docs/PROJECT.md`, `formal/README.md`.
 
@@ -80,6 +80,48 @@ vector was added for it); L07 disavowal ignored; L08 model may be principal; L09
 per-act; L10 omission unchecked; L11 fraud attestor dedupe dropped; L12 signed waiver not
 denied; L13 standing binds anything; L14 principal of irreversible not needed; L15 term
 uncapped; L16 uses unchecked.
+
+## Review round 1 (bug-hunter, 2026-12-16): S3 B1-B3
+
+Reviewer tests committed unchanged (rustfmt only) in 4a3ae21:
+`crates/dos-gateway/tests/rv_consent_review.rs`, `crates/dos-consent/tests/rv_render_fields.rs`.
+
+- **B1** (a refused multi-person `consume` burned the first consent): `UseLog::try_use_all`,
+  all or nothing; `consume` uses it. `MemoryConsent` and a new durable `FileUseLog`
+  (append-only, `fsync` per spend, torn last line dropped on open, any other bad line refuses
+  to open) implement it. Tests `rv_b1_*`, `consume_is_all_or_nothing`,
+  `a_restart_does_not_give_a_used_consent_a_second_use`.
+- **B2** (a clock step back resurrected a revoked consent): `ConsentEngine` reads a
+  `HighWaterClock`; `MemoryConsent::receive_revocation` / `receive_disavowal` stamp receipt
+  at least at the high-water mark. Tests `rv_b2_*`,
+  `received_revocations_are_stamped_at_the_high_water_mark`,
+  `a_disavowal_is_not_undone_by_a_clock_step_back`.
+- **B3** (render mutants survived the suite): the reviewer's three render tests pass unchanged.
+- Found while fixing: the gate was scan-order dependent (one person's corrupt record and
+  another's signed waiver gave DEFER or DENY by read order). Every record is now read before
+  rules 4-6 apply, in the design and Lean order. Vectors `stale_with_waiver`,
+  `corrupt_revocation_and_other_waiver`, `other_waiver_scanned_before_corrupt_revocation`,
+  Lean `v_cv2_stale_before_waiver`. Waiver-before-stale is owner item E-B7.
+
+No existing test, vector or theorem statement changed; the only edit to an existing test file
+is the test `World` implementing the new trait method `try_use_all` (needed to compile).
+
+Evidence (2026-12-16, Windows, toolchain 1.96.0-gnu, target D:\dos-target-shared\consent):
+
+```
+cargo test -p dos-consent --offline            exit 0: consent_props 23, gate_vectors 1 (60 vectors), rv_render_fields 3
+cargo test -p dos-gateway --offline            exit 0: unit 2, consent_gate 15, fixes 4, redteam_gateway 7, rv_consent_review 2, wire 8
+  (a second full run had rt_fail_one_approval_releases_one_call fail once (300 ms sleep race in
+   dos-ui approvals, untouched here); 3 reruns of redteam_gateway: 7 passed each, exit 0)
+cargo clippy -p dos-gateway --offline --all-targets -- -D warnings                      exit 0
+cargo clippy -p dos-consent --offline --lib --test consent_props --test gate_vectors -- -D warnings   exit 0
+cargo clippy -p dos-consent --offline --test rv_render_fields -- -D warnings           exit 101 (11 x indexing_slicing in the reviewer file, E-B8)
+cargo fmt -p dos-consent -p dos-gateway -- --check                                     exit 0
+lean formal/core-v2/CoreV2.lean                exit 0, no output (no lakefile for core-v2; formal/README: `lean <file>`)
+grep -cE '^\s*(private |protected )?theorem ' CoreV2.lean   161
+grep sorry|admit|native_decide                   0
+#print axioms on all 161 (scratch copy)          148 [propext, Classical.choice, Quot.sound], 3 [propext, Classical.choice], 6 [propext], 4 none
+```
 
 ## Rust and Lean agree on
 
