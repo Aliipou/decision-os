@@ -9,7 +9,8 @@ use dos_core::canon::{self, Value};
 use dos_core::sign::{Domain, SigningKey, hex_encode};
 use dos_core::store::{AuditReceipt, AuditSink, KeyStore, StoreError};
 
-use crate::anchor::{Anchor, FileAnchor, Head};
+use crate::anchor::{AnchorSink, Head};
+use crate::config::AnchorConfig;
 use crate::entry::{
     GENESIS, RESERVED, field, hash_of, legacy_hash_of, seq_field, seq_value, signing_bytes,
     str_field,
@@ -30,7 +31,7 @@ pub struct FileSink {
     path: PathBuf,
     lock_path: PathBuf,
     key: SigningKey,
-    anchor: Option<Box<dyn Anchor>>,
+    anchor: Option<Box<dyn AnchorSink>>,
     /// Allow the first append to a non-empty log that has no anchor yet (an oracle log).
     adopt_unanchored: bool,
     /// Serializes appends within the process; the file lock does it across processes.
@@ -44,15 +45,27 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 }
 
 impl FileSink {
-    /// Opens (creating if needed) the log at `path` with the default anchor: a signed
-    /// head file at `<path>.anchor`, written with the same key.
+    /// Opens (creating if needed) the log at `path` with the anchor the environment
+    /// configures (`AnchorConfig::from_env`): by default the dev-only signed head file
+    /// `<path>.anchor`; with `DOS_AUDIT_ANCHOR_URL` an external anchor (the file stays as a
+    /// mirror). A configuration that must not start (production with only the file anchor,
+    /// an unknown mode, a bad URL) is refused.
     pub fn open(path: impl Into<PathBuf>, secret: &[u8; 32]) -> Result<FileSink, StoreError> {
+        let cfg = AnchorConfig::from_env().map_err(|_| StoreError::Unavailable)?;
+        FileSink::open_configured(path, secret, &cfg)
+    }
+
+    /// Like `open` with an explicit configuration.
+    pub fn open_configured(
+        path: impl Into<PathBuf>,
+        secret: &[u8; 32],
+        cfg: &AnchorConfig,
+    ) -> Result<FileSink, StoreError> {
         let path = path.into();
-        let anchor = FileAnchor::new(
-            with_suffix(&path, ".anchor"),
-            SigningKey::from_bytes(secret),
-        );
-        FileSink::open_with_anchor(path, secret, Some(Box::new(anchor)))
+        let anchor = cfg
+            .build(&with_suffix(&path, ".anchor"), secret)
+            .map_err(|_| StoreError::Unavailable)?;
+        FileSink::open_with_anchor(path, secret, Some(anchor))
     }
 
     /// Uses `lock_path` for the cross-process lock instead of the default (the log path with
@@ -77,19 +90,31 @@ impl FileSink {
     pub fn open_with_anchor(
         path: impl Into<PathBuf>,
         secret: &[u8; 32],
-        anchor: Option<Box<dyn Anchor>>,
+        anchor: Option<Box<dyn AnchorSink>>,
     ) -> Result<FileSink, StoreError> {
         let path = path.into();
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
             fs::create_dir_all(dir).map_err(|_| StoreError::Unavailable)?;
         }
-        OpenOptions::new()
+        let file = OpenOptions::new()
             .create(true)
             .append(true)
             .open(&path)
             .map_err(|_| StoreError::Unavailable)?;
+        // E-A2: one file, one name, one lock. The default lock is derived from the canonical
+        // path (symlinks, `.`/`..` and case resolved), checked to be the very file that was
+        // opened. A second hard link would give the same file a second canonical name and so
+        // a second lock: every write checks, on its handle and under the lock, that the file
+        // has exactly one link, and refuses otherwise (`single_link`).
+        let canonical = fs::canonicalize(&path).map_err(|_| StoreError::Unavailable)?;
+        let same = same_file::Handle::from_path(&canonical)
+            .and_then(|a| same_file::Handle::from_file(file).map(|b| a == b))
+            .map_err(|_| StoreError::Unavailable)?;
+        if !same {
+            return Err(StoreError::Unavailable);
+        }
         Ok(FileSink {
-            lock_path: path.with_extension("lock"),
+            lock_path: canonical.with_extension("lock"),
             path,
             key: SigningKey::from_bytes(secret),
             anchor,
@@ -104,6 +129,8 @@ impl FileSink {
     /// left alone, and appends keep refusing it.
     pub fn repair_torn_tail(&self) -> Result<u64, StoreError> {
         self.locked(|| {
+            // E-A2: never write through a hard-linked log, even to repair it.
+            single_link(&File::open(&self.path).map_err(|_| StoreError::Unavailable)?)?;
             let bytes = fs::read(&self.path).map_err(|_| StoreError::Unavailable)?;
             if bytes.is_empty() || bytes.last() == Some(&b'\n') {
                 return Ok(0);
@@ -247,41 +274,137 @@ impl FileSink {
         result
     }
 
-    /// Refuses to continue a log that does not match the anchor: truncated (fewer entries
-    /// than the anchored head), wiped, or replaced by another log. A log that is longer than
-    /// the anchor (an anchor write failed earlier) must verify in full: strict, signed by
-    /// this key, with the anchored entry in place.
-    fn check_against_anchor(&self, st: &State) -> Result<(), StoreError> {
+    /// Where an entry whose anchor publish failed is kept after it is taken out of the log.
+    fn pending_path(&self) -> PathBuf {
+        with_suffix(&self.path, ".pending")
+    }
+
+    /// Strict verification of `bytes` with this sink's own key against `anchor`.
+    fn verify_own(&self, bytes: &[u8], anchor: Head) -> Result<(), StoreError> {
+        let keys = OwnKey(self.key.kid().to_hex(), self.key.verifying_key().to_bytes());
+        let opts = VerifyOptions {
+            keys: &keys,
+            now_unix_ms: 0,
+            python_compat: false,
+            anchor: Some(anchor),
+        };
+        verify_bytes(bytes, &opts)
+            .map(|_| ())
+            .map_err(|_| StoreError::Unavailable)
+    }
+
+    /// Reconciles the log with the anchor before an append (design/e10-audit.md, failure
+    /// modes, E10-RT2), and returns the possibly advanced `(len, state)`:
+    ///
+    /// - anchor == local head: nothing to do.
+    /// - log ahead of the anchor (a publish whose outcome was unknown, or an older writer):
+    ///   the whole log must verify strictly under this key with the anchored entry in
+    ///   place; then the local head is published again, so the anchor catches up.
+    /// - anchor exactly one entry ahead: only a publish that reached the anchor although it
+    ///   reported failure leaves this. The entry was taken out of the log and kept in
+    ///   `<log>.pending`; it is put back only if it is exactly the anchored entry (same seq,
+    ///   chained to the local head, same `entry_hash`, signature valid under this key).
+    /// - anything else (anchor further ahead, no or another pending entry, a fork): refused.
+    ///   That is a truncated or replaced log, and it stays refused.
+    fn reconcile_with_anchor(
+        &self,
+        f: &mut File,
+        len: u64,
+        st: State,
+    ) -> Result<(u64, State), StoreError> {
         let Some(anchor) = &self.anchor else {
-            return Ok(());
+            return Ok((len, st));
         };
         let head_seq = st.next_seq.checked_sub(1);
-        match anchor.latest()? {
-            None => {
-                // A non-empty log with no anchor was never ours (or its anchor was deleted).
-                if head_seq.is_some() && !self.adopt_unanchored {
-                    return Err(StoreError::Unavailable);
-                }
-                Ok(())
+        let Some(a) = anchor.latest()? else {
+            // A non-empty log with no anchor was never ours (or its anchor was deleted).
+            if head_seq.is_some() && !self.adopt_unanchored {
+                return Err(StoreError::Unavailable);
             }
-            Some(a) => match head_seq {
-                Some(h) if h == a.seq && st.last_hash == a.entry_hash => Ok(()),
-                Some(h) if h > a.seq => {
-                    let bytes = fs::read(&self.path).map_err(|_| StoreError::Unavailable)?;
-                    let keys = OwnKey(self.key.kid().to_hex(), self.key.verifying_key().to_bytes());
-                    let opts = VerifyOptions {
-                        keys: &keys,
-                        now_unix_ms: 0,
-                        python_compat: false,
-                        anchor: Some(a),
-                    };
-                    verify_bytes(&bytes, &opts)
-                        .map(|_| ())
-                        .map_err(|_| StoreError::Unavailable)
-                }
-                _ => Err(StoreError::Unavailable),
-            },
+            return Ok((len, st));
+        };
+        match head_seq {
+            Some(h) if h == a.seq && st.last_hash == a.entry_hash => Ok((len, st)),
+            Some(h) if h > a.seq => {
+                let bytes = fs::read(&self.path).map_err(|_| StoreError::Unavailable)?;
+                self.verify_own(&bytes, a)?;
+                anchor.publish(&Head {
+                    seq: h,
+                    entry_hash: st.last_hash.clone(),
+                })?;
+                Ok((len, st))
+            }
+            _ if a.seq == st.next_seq => self.restore_pending(f, len, &st, a),
+            _ => Err(StoreError::Unavailable),
         }
+    }
+
+    /// Puts the pending entry back at the end of the log if it is exactly the anchored head
+    /// `a`, which is one entry past `st`. Anything else is refused.
+    fn restore_pending(
+        &self,
+        f: &mut File,
+        len: u64,
+        st: &State,
+        a: Head,
+    ) -> Result<(u64, State), StoreError> {
+        use std::io::{Read as _, Seek as _, SeekFrom};
+        // R2-2: read through a checked handle (no symlink, junction, directory or second
+        // hard link), bounded in size.
+        let mut line = Vec::new();
+        open_plain_pending(&self.pending_path())?
+            .take(MAX_TAIL_BYTES as u64 + 1)
+            .read_to_end(&mut line)
+            .map_err(|_| StoreError::Unavailable)?;
+        if line.len() > MAX_TAIL_BYTES {
+            return Err(StoreError::Unavailable);
+        }
+        let body = line.strip_suffix(b"\n").ok_or(StoreError::Unavailable)?;
+        if body.contains(&b'\n') {
+            return Err(StoreError::Unavailable);
+        }
+        let (seq, prev, hash) = parse_tail_line(body)?;
+        if seq != a.seq || prev != st.last_hash || hash != a.entry_hash {
+            return Err(StoreError::Unavailable);
+        }
+        // The whole log plus the entry must verify strictly under this key and reach the
+        // anchored head (this also checks the signature of the pending entry).
+        let mut all = fs::read(&self.path).map_err(|_| StoreError::Unavailable)?;
+        if all.len() as u64 != len {
+            return Err(StoreError::Unavailable);
+        }
+        all.extend_from_slice(&line);
+        self.verify_own(&all, a.clone())?;
+        f.seek(SeekFrom::Start(len))
+            .map_err(|_| StoreError::Unavailable)?;
+        f.write_all(&line).map_err(|_| StoreError::Unavailable)?;
+        f.sync_all().map_err(|_| StoreError::Unavailable)?;
+        let _ = remove_plain_pending(&self.pending_path());
+        let next_seq = a.seq.checked_add(1).ok_or(StoreError::Unavailable)?;
+        Ok((
+            len + line.len() as u64,
+            State {
+                next_seq,
+                last_hash: a.entry_hash,
+            },
+        ))
+    }
+
+    /// Keeps `line` in `<log>.pending` (synced), so it can be restored if the anchor turns
+    /// out to hold it. R2-2: never writes through anything planted at that name. An
+    /// existing entry is removed only if it is a plain regular file with one link (checked
+    /// on its handle); a directory, symlink, junction or hard-linked file is refused. The
+    /// new file is created with `create_new` (fails on any existing entry, including a
+    /// dangling link) and opened without following reparse points.
+    fn save_pending(&self, line: &[u8]) -> Result<(), StoreError> {
+        let path = self.pending_path();
+        remove_plain_pending(&path)?;
+        let mut p = no_follow(OpenOptions::new().write(true).create_new(true))
+            .open(&path)
+            .map_err(|_| StoreError::Unavailable)?;
+        check_plain(&p)?;
+        p.write_all(line).map_err(|_| StoreError::Unavailable)?;
+        p.sync_all().map_err(|_| StoreError::Unavailable)
     }
 
     fn append_locked(&self, entry_jcs: &[u8]) -> Result<AuditReceipt, StoreError> {
@@ -296,12 +419,14 @@ impl FileSink {
                 .write(true)
                 .open(&self.path)
                 .map_err(|_| StoreError::Unavailable)?;
+            // A hard link made after open is caught before anything is written.
+            single_link(&f)?;
             let len = f.metadata().map_err(|_| StoreError::Unavailable)?.len();
             // Always re-read the tail: a cached head could be stale, or the file swapped
             // for another of the same length.
             let tail = read_tail(&mut f, len).map_err(|_| StoreError::Unavailable)?;
             let st = scan_tail(&tail)?;
-            self.check_against_anchor(&st)?;
+            let (len, st) = self.reconcile_with_anchor(&mut f, len, st)?;
             let (line, hash) = self.build_line(entry_jcs, &st)?;
             let receipt = AuditReceipt {
                 seq: st.next_seq,
@@ -311,22 +436,35 @@ impl FileSink {
                 f.seek(SeekFrom::Start(len))
                     .map_err(|_| StoreError::Unavailable)?;
                 f.write_all(&line).map_err(|_| StoreError::Unavailable)?;
-                f.sync_all().map_err(|_| StoreError::Unavailable)?;
-                // Publish under the lock so heads reach the anchor in order.
-                if let Some(a) = &self.anchor {
-                    a.publish(&Head {
-                        seq: receipt.seq,
-                        entry_hash: receipt.entry_hash.clone(),
-                    })?;
-                }
-                Ok(())
+                f.sync_all().map_err(|_| StoreError::Unavailable)
             })();
             if let Err(e) = written {
-                // Err must mean "no entry": take back what was written (best effort).
+                // Nothing was published: take back what was written (best effort).
                 let _ = f.set_len(len);
                 let _ = f.sync_all();
                 return Err(e);
             }
+            // Publish under the lock so heads reach the anchor in order.
+            if let Some(a) = &self.anchor {
+                let published = a.publish(&Head {
+                    seq: receipt.seq,
+                    entry_hash: receipt.entry_hash.clone(),
+                });
+                if let Err(e) = published {
+                    // E10-RT2: the anchor may or may not hold the head (a stored PUT whose
+                    // reply was lost). Err must mean "no entry in the log", so the entry is
+                    // always taken out; first it is kept in `<log>.pending`, so that if the
+                    // anchor did store it, the next append restores it instead of refusing
+                    // forever. R2-1: if the pending copy cannot be saved (something planted
+                    // at that name), the entry is still taken out: fail closed.
+                    let _ = self.save_pending(&line);
+                    let _ = f.set_len(len);
+                    let _ = f.sync_all();
+                    return Err(e);
+                }
+            }
+            // A pending entry from an earlier failed publish is now superseded.
+            let _ = remove_plain_pending(&self.pending_path());
             Ok(receipt)
         })
     }
@@ -401,4 +539,105 @@ fn has_python_line_break(line: &[u8]) -> bool {
         || line
             .windows(3)
             .any(|w| w == [0xE2, 0x80, 0xA8] || w == [0xE2, 0x80, 0xA9])
+}
+
+/// Opens `opts` without following a symlink or junction at the final component (Windows:
+/// `FILE_FLAG_OPEN_REPARSE_POINT`, so the handle is the link itself and `check_plain`
+/// refuses it). On Unix, `create_new` (`O_EXCL`) never follows a link, and an opened
+/// handle is checked against `symlink_metadata` by `open_plain_pending`.
+fn no_follow(opts: &mut OpenOptions) -> &mut OpenOptions {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    opts
+}
+
+/// A plain regular file with exactly one link, not a reparse point. Checked on the handle.
+fn check_plain(f: &File) -> Result<(), StoreError> {
+    let md = f.metadata().map_err(|_| StoreError::Unavailable)?;
+    if !md.is_file() || md.file_type().is_symlink() || is_reparse(&md) {
+        return Err(StoreError::Unavailable);
+    }
+    single_link(f)
+}
+
+#[cfg(windows)]
+fn is_reparse(md: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt as _;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    md.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(not(windows))]
+fn is_reparse(_md: &fs::Metadata) -> bool {
+    false
+}
+
+/// Opens an existing pending file for reading, refusing anything but a plain file: the
+/// name itself must not be a link (`symlink_metadata`), and the opened handle must be a
+/// plain single-link file that is the same file as the name.
+fn open_plain_pending(path: &Path) -> Result<File, StoreError> {
+    let lmd = fs::symlink_metadata(path).map_err(|_| StoreError::Unavailable)?;
+    if !lmd.is_file() || lmd.file_type().is_symlink() || is_reparse(&lmd) {
+        return Err(StoreError::Unavailable);
+    }
+    let f = no_follow(OpenOptions::new().read(true))
+        .open(path)
+        .map_err(|_| StoreError::Unavailable)?;
+    check_plain(&f)?;
+    let lmd2 = fs::symlink_metadata(path).map_err(|_| StoreError::Unavailable)?;
+    if !lmd2.is_file() || lmd2.file_type().is_symlink() || is_reparse(&lmd2) {
+        return Err(StoreError::Unavailable);
+    }
+    let same = same_file::Handle::from_path(path)
+        .and_then(|a| {
+            f.try_clone()
+                .and_then(same_file::Handle::from_file)
+                .map(|b| a == b)
+        })
+        .map_err(|_| StoreError::Unavailable)?;
+    if !same {
+        return Err(StoreError::Unavailable);
+    }
+    Ok(f)
+}
+
+/// Removes a stale pending file if there is one. `Ok` when the name is free afterwards;
+/// `Err` (nothing removed) when it holds anything but a plain single-link regular file.
+fn remove_plain_pending(path: &Path) -> Result<(), StoreError> {
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err(StoreError::Unavailable),
+        Ok(_) => {}
+    }
+    drop(open_plain_pending(path)?);
+    fs::remove_file(path).map_err(|_| StoreError::Unavailable)
+}
+
+/// Refuses a file with more than one hard link (E-A2). Checked on the open handle.
+fn single_link(f: &File) -> Result<(), StoreError> {
+    if link_count(f).map_err(|_| StoreError::Unavailable)? == 1 {
+        Ok(())
+    } else {
+        Err(StoreError::Unavailable)
+    }
+}
+
+#[cfg(unix)]
+fn link_count(f: &File) -> std::io::Result<u64> {
+    use std::os::unix::fs::MetadataExt as _;
+    Ok(f.metadata()?.nlink())
+}
+
+#[cfg(windows)]
+fn link_count(f: &File) -> std::io::Result<u64> {
+    Ok(winapi_util::file::information(f)?.number_of_links())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn link_count(_f: &File) -> std::io::Result<u64> {
+    Err(std::io::Error::other("link count unknown on this platform"))
 }

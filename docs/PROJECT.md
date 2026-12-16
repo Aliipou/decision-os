@@ -69,7 +69,7 @@ lines are everything under `tests/`. Tests are the results of one full workspace
 | `dos-core` | canonical form (JCS), fingerprint, verdict lattice, Ed25519 | 994 | 2,517 | 125 | 0 | 4 |
 | `dos-pep` | policy enforcement point: verify, bind, expire, spend once, audit, run | 520 | 1,428 | 49 | 0 | 0 |
 | `dos-authority` | signed capabilities, attenuation, delegation, builtin PDP | 1,030 | 2,645 | 137 | 0 | 0 |
-| `dos-audit` | hash-chained, signed audit log, verifier, anchors | 839 | 2,822 | 74 | 0 | 4 |
+| `dos-audit` | hash-chained, signed audit log, verifier, pluggable anchors (file, remote, transparency log), oracle-log migration | 1,741 | 3,266 | 102 | 0 | 0 |
 | `dos-store` | one-time spend of token ids (memory, file, sqlite) | 624 | 1,232 | 32 | 0 | 0 |
 | `dos-decision` | gateway policy: TOML rules, profiles, learned choices | 2,116 | 494 | 32 | 0 | 0 |
 | `dos-exec` | stdio MCP proxy that gates every `tools/call` | 1,437 | 1,014 | 35 | 0 | 0 |
@@ -77,7 +77,7 @@ lines are everything under `tests/`. Tests are the results of one full workspace
 | `dos-llm` | model gateway: OpenAI chat, Responses, Anthropic Messages | 1,908 | 292 | 9 | 0 | 0 |
 | `dos-install` | MCP client config wrap, unwrap, byte-exact restore | 2,573 | 914 | 30 | 0 | 0 |
 | `dos-ui` | loopback dashboard, approvals, shared home formats | 883 | 881 | 25 | 0 | 0 |
-| `dos-cli` | the `decision-os` binary | 396 | 959 | 16 | 0 | 0 |
+| `dos-cli` | the `decision-os` binary (adds `audit migrate`, production-mode check) | 459 | 1,170 | 20 | 0 | 0 |
 | `dos-conformance` | runs vectors against any adapter and diffs | 2,076 | 1,861 | 36 | 5 | 0 |
 | `dos-core-adapter` | Rust adapter for the conformance runner | 902 | 0 | 8 | 0 | 0 |
 | **Total** | | **16,648** | **17,907** | **629** | **5** | **8** |
@@ -185,7 +185,8 @@ but the Lean model of composition still does not state it.
 ## 7. State and open work
 
 - **PR #2** (`rust/integrate`) is a draft. Every check is green except the supply chain job.
-- **Open escalations** (16 entries, E1 to E16): E1 to E7, E9, E10, E13, E15 (when `verify_chain`
+- **E10 implemented** on `task/e10-audit` (pluggable anchor, file identity lock, compat trust root; the four ignored audit tests now pass; `dos-audit` and `dos-cli` rows of section 3 re-measured 2026-12-04, the workspace-wide totals below were not re-run). Remaining: no built-in TLS, only a mock transparency-log client, deployments must set `DOS_AUDIT_MODE=production` and `DOS_AUDIT_ANCHOR_URL`.
+- **Open escalations** (16 entries, E1 to E16): E1 to E7, E9, E13, E15 (when `verify_chain`
   becomes owned-only) and E16 need an owner decision. E14 is fixed (option 1, 9b92e58). The one
   that blocks the merge is E9: the supply-chain job in the frozen oracle's CI fails on
   RUSTSEC-2026-0573. A time-boxed ignore under `conformance/oracle-locks/` is prepared but not

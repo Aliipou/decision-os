@@ -45,7 +45,7 @@ Domain `audit-head` is reused for entry signatures (payloads are structurally di
 - The sink accepts a Python-written tail (same chain, ASCII-escaped hash) so Rust can continue an oracle log. Entries over 1 MiB are refused.
 - Signatures: Ed25519 over the JCS of the entry without `sig` and `entry_hash`, domain `audit-head` (shared with the anchor; payloads are structurally distinct: an entry always has `prev_hash`, a head never does).
 - Extra surface: `dos-audit verify` CLI; conformance area `audit` (16 vectors, answered by `dos-core-adapter`); Lean models in `formal/audit/`.
-- Known limits: a key holder can rewrite log and anchor together; rolling both back to an older matching pair is undetectable without an external anchor; `python_compat` accepts unsigned entries; keys are checked at verify time, not entry time; no directory fsync after create or rename.
+- Known limits: a key holder can rewrite log and anchor together; rolling both back to an older matching pair is undetectable with the file anchor alone (an external anchor closes it, E-A1); `python_compat` accepts unsigned entries; keys are checked at verify time, not entry time; no directory fsync after create or rename.
 
 ## After red team 2
 
@@ -53,4 +53,9 @@ Domain `audit-head` is reused for entry signatures (payloads are structurally di
 - The tail check reads the last two lines and chains them; the tail read is capped at 4 MiB. Appends are written without append mode and rolled back with `set_len` if any later step (including the anchor publish) fails.
 - Entries with U+2028, U+2029 or U+0085 are refused (Python `splitlines`). Default lock file: log path with extension `lock`.
 - Verification: with an anchor demanded, a missing anchor is `anchor_missing`; unsigned entries after the anchored head are refused even in compat mode. CLI: `<log>.anchor` is used automatically.
-- Accepted limits: ESCALATION.md E-A1 to E-A3.
+## After the E10 decisions (2026-12-02), see `design/e10-audit.md`
+
+- E-A1: `Anchor` is now the trait `AnchorSink` (the old name stays as an alias). Sinks: `FileAnchor` (dev only, warns once), `RemoteAnchor` (HTTP object store, feature `remote-anchor`, on by default), `TlogAnchor` (transparency-log client trait, mock-tested only), `MirroredAnchor` (external primary plus best-effort mirrors). External heads sign a `log_id`, so a head of another log is refused. `DOS_AUDIT_MODE=production` refuses to start with only the file anchor (`FileSink::open`, `decision-os proxy|mcp-proxy`). `audit verify --anchor-url` reads the external head and never falls back to the file.
+- E-A2: the default lock file is derived from the canonical path and checked with `same-file` to be the opened file; a log whose hard-link count is above 1 refuses every append and torn-tail repair (checked on the handle under the lock). No `unsafe` (std `nlink` on Unix, `winapi-util` on Windows).
+- E-A3: `verify --python-compat` refuses (exit 2) without `--anchor-file`/auto anchor, `--anchor-url` or `--import-manifest`. `decision-os audit migrate` turns a verified oracle log into a signed, anchored Rust log plus a signed manifest `<out>.import.json`.
+- Remaining limits: the file anchor alone still cannot detect a joint rollback (documented by `h04_file_only_limit_is_documented`); the remote store must refuse lower seqs; no TLS client is built in; no real transparency log client exists.
