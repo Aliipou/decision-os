@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 mod approvals;
+mod budget;
 mod engine;
 pub mod selfprotect;
 mod spell;

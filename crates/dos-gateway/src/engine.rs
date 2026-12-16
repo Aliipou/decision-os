@@ -48,8 +48,19 @@ pub fn clock_tmp(clock: &std::path::Path) -> std::path::PathBuf {
 }
 
 impl ObserveClock {
+    /// Why observe is off because of the clock (unreadable mark, or a save that failed), for
+    /// the audit. A poisoned lock still yields its value: the note must never be lost.
     fn failure(&self) -> Option<String> {
-        self.failed.lock().ok().and_then(|f| f.clone())
+        if self.bad {
+            return Some(format!(
+                "observe clock {} unreadable, observe mode off",
+                self.path.display()
+            ));
+        }
+        self.failed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     fn open(path: std::path::PathBuf) -> Self {
@@ -101,9 +112,10 @@ impl ObserveClock {
                 eprintln!("decision-os: {m}; observe mode is off until it is (fail-closed)");
                 m
             });
-            if let Ok(mut f) = self.failed.lock() {
-                *f = note;
-            }
+            *self
+                .failed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = note;
         }
         self.high.load(Ordering::SeqCst).max(high)
     }
@@ -159,7 +171,6 @@ impl PolicyEngine {
     fn observe_today(&self) -> Option<CivilDate> {
         match &self.clock {
             None => Some(today()),
-            Some(c) if c.bad => None,
             Some(c) => {
                 let t = c.tick();
                 c.failure().is_none().then(|| CivilDate::from_unix_secs(t))

@@ -36,9 +36,10 @@ rule). A call is denied, and the denial is audited, when:
    `\\host\share` (a local admin share maps back to its drive), on POSIX the path is checked
    as local. A C-string server opens what precedes a NUL, so that prefix is checked too. On
    POSIX repeated leading slashes collapse (`//x` and `///x` are `/x`; exactly `//` is read as
-   the root). On Windows a single line starting with exactly `//` is a UNC path only when it
-   parses as `//host/share/...` (valid host, a share, something after it, no spaces) or is a
-   `//./` or `//?/` device path; otherwise it is text (`// TODO`, `//cdn.example.com/x.js`).
+   the root). On Windows a single line starting with exactly `//` is a UNC path when its first
+   two segments are a valid host and a share with no whitespace and something follows them
+   (whitespace later in the path does not matter), or when it is a `//./` or `//?/` device
+   path; otherwise it is text (`// TODO`, `//cdn.example.com/x.js`).
    Every value is also checked in its Windows best-fit reading (fullwidth `／` `＼` `．` and the
    other fullwidth ASCII forms, `∕`, `∖`, `⁄`, the yen and won signs): a server that opens
    files through an ANSI (`...A`) API sees separators and dots there;
@@ -46,18 +47,26 @@ rule). A call is denied, and the denial is audited, when:
    to every absolute one (`{"directory": "/home/u", "name": ".decision-os/policy.toml"}`).
    Path-like means no line break, segments of at most 255 characters, and no whitespace
    unless the text has a `..` segment, a component of a protected root (a user name with a
-   space) or a protected name; content such as `let a = 1;` is not joined. Pairs are checked
-   in full, links resolved, up to 16 384, and lexically up to 2^20. Chains over three to five
-   arguments (an absolute value, then up to four relative segments in any order, since JSON
-   object order is not reliable) are followed lexically and pruned as soon as the path cannot
-   lead into a protected root. Only a pathological call (over 2^20 pairs, 64 MiB to join, or
-   200 000 chain steps) is refused for its size;
+   space) or a protected name; content such as `let a = 1;` is not joined. A relative name's
+   brace groups are expanded and a name with a wildcard is checked as a pattern. Pairs are
+   checked in full, links resolved, up to 16 384, and lexically beyond. A relative value with
+   whitespace that is not path-like is still followed through the file system, segment by
+   segment, and resolved when a segment that exists is a link (a junction named `my alias`).
+   Chains over three to five arguments (an absolute value, then up to four relative segments
+   in any order, since JSON object order is not reliable) are followed lexically and pruned as
+   soon as the path cannot lead into a protected root. A pathological call (over 2^20 pairs,
+   64 MiB to join, or 200 000 chain steps) is refused for its size;
 3. a value with a wildcard (`*`, `?`, `[`, cmd's `<` `>`), in any tool (search, multi-read),
    whose pattern could reach a protected path, alone or joined to an absolute argument. A
-   relative pattern is resolved against the call's directory arguments (`path`, `dir`, `cwd`,
-   `root`, ...) when it has any, else the working directory. A brace group in a pattern or a
-   path-like value (`.{decision-os,x}`, `.decision-{os,zz}`, `{a..e}`) is expanded, at most
-   256 names; a larger one is checked with every group read as `*`;
+   relative pattern is resolved against every directory argument of the call (`path`, `dir`,
+   `cwd`, `root`, ...) and against the working directory, since a `path` may be an output file
+   rather than the search root. A search pattern (`pattern`, `regex`, `query`, `search`,
+   `grep`, `text`) next to a directory argument is resolved against the directory arguments
+   only, not the working directory (a regular expression `.*` beside `"path": "src"` is not a
+   glob of cwd). A brace group in a pattern or a path-like value
+   (`.{decision-os,x}`, `.decision-{os,zz}`, `{a..e}`) is expanded, at most 256 names and
+   4096 steps counted before duplicates are dropped; a larger or out-of-range one
+   (`{a,a}{a,a}...`, `{1..99999999999999999999}`) is checked with every group read as `*`;
 4. for shell-like tools (tool name with `run`, `exec`, `shell`, `bash`, `cmd`, ... or an
    argument named `command`, `script`, `args`, ...), the command text contains a protected
    path, the home directory name, or runs `decision-os approve|deny|approvals|policy|install|
@@ -66,6 +75,12 @@ rule). A call is denied, and the denial is audited, when:
    and in the `cmd` reading (`^`, `"`), braces expanded, and each word checked as above. This
    is still best effort: shell text can be obfuscated (`$(printf ...)`, base64, variables set
    earlier).
+
+The whole check runs on a per-call budget: 4 000 000 work steps (normalising, brace-expansion
+nodes, glob comparisons, file-system lookups, chain steps) and 2 seconds. A call whose
+arguments cannot be checked within it is denied ("could not be checked within the
+self-protection work budget"), never allowed. On a heavily loaded machine the time bound can
+deny a large but benign call; that is the fail-closed direction.
 
 Owner sovereignty is untouched: the owner uses the `decision-os` CLI and the dashboard
 directly; the check only sees calls an agent makes through a governed MCP server.
@@ -88,8 +103,12 @@ The window is judged on a clock high-water mark, not the raw clock: the gateway 
 highest time it has seen in `<audit>.clock` (protected, raised at start and on every call,
 written once per new day), so rolling the system clock back after `observe_until` does not
 re-open the window, even across a restart. An unreadable or corrupt mark turns observe off
-(enforce). So does a mark that cannot be saved: until a save succeeds, every verdict's reason,
-and so every audit entry, ends with `[observe clock ... not saved: ...]`. Limits: the mark
+(enforce), and so does a mark that cannot be saved. Either way every verdict's reason, and so
+every audit entry, ends with `[observe clock ... unreadable, observe mode off]` or
+`[observe clock ... not saved: ...]` (a failed save is retried on the next call). Two proxies
+share `<audit>.clock.tmp`; if their saves collide, one save fails and is retried, observe
+staying off meanwhile. A mark far in the future (a clock that once ran ahead) keeps observe
+off until the real clock passes it; the owner removes the file to reset it. Limits: the mark
 only knows times the gateway saw; a clock that was already wrong the first time the gateway
 ran, or a same-user process that deletes or rewrites the file
 outside the gateway, defeats it (the same OS-permission limit as below).

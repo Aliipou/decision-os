@@ -203,7 +203,10 @@ but the Lean model of composition still does not state it.
   object keys, `file://localhost`, `FILE:`, `?query`/`#fragment`, paths split across
   arguments, wildcards in non-shell tools, observe lifting a deny; round 2 on 2026-12-16:
   `%00` in URIs, POSIX `//`, brace expansion, `C|`, quote splicing, 3+ argument splits,
-  false denials of benign batches, `// TODO` text and `.*` patterns). Every repro is a permanent
+  false denials of benign batches, `// TODO` text and `.*` patterns; round 3 on 2026-12-16:
+  exponential brace expansion and unbounded work, now under a per-call work budget that
+  denies when spent, `i64` overflow in brace sequences, braces in joined names, a `path` that
+  is not the search root, NT UNC paths with a space). Every repro is a permanent
   test and passes. Observe now lifts only Ask, never a Deny (E19), and judges expiry on a
   persisted clock high-water mark; the gateway binary is protected. Not yet verified.
 - **Merged into `rust/integrate` (local, not pushed):** `fix/pep-gateway`, `task/owner-domain`

@@ -3,6 +3,8 @@
 //! bounded brace expansion. Every reading only adds candidates, so a wrong extra reading can
 //! cause a denial, never an allow.
 
+use crate::budget;
+
 /// Most strings one brace expansion may produce; more is refused by the caller.
 pub(crate) const MAX_BRACE: usize = 256;
 /// Most nested brace groups followed in one word.
@@ -263,32 +265,75 @@ fn cmd_words(s: &str) -> Vec<String> {
 }
 
 /// Brace expansion as `bash` (and glob libraries such as minimatch) does it: `a{b,c}d` and
-/// sequences `{a..e}`, `{1..9..2}`, nested. `Err` when it would produce more than
-/// [`MAX_BRACE`] strings or nest too deeply. Text without an expandable group is returned
-/// as is.
+/// sequences `{a..e}`, `{1..9..2}`, nested. Text without an expandable group is returned as
+/// is. `Err` (the caller reads every group as `*`) when the expansion would visit more than
+/// [`MAX_BRACE_NODES`] strings or scan more than [`MAX_BRACE_WORK`] characters, counted
+/// before duplicates are dropped (`{a,a}{a,a}...` is one string but 2^n nodes), when it
+/// produces more than [`MAX_BRACE`] strings, when a sequence is out of range, or when the
+/// call's work budget is spent.
 pub(crate) fn brace_expand(s: &str) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
-    expand_into(s, &mut out, 0)?;
+    let mut work = Work::default();
+    expand_into(s, &mut out, 0, &mut work)?;
     Ok(out)
 }
 
-fn expand_into(s: &str, out: &mut Vec<String>, depth: usize) -> Result<(), String> {
+/// Most strings visited (before dedup) while expanding one word.
+pub(crate) const MAX_BRACE_NODES: usize = 4096;
+/// Most characters scanned or built while expanding one word.
+pub(crate) const MAX_BRACE_WORK: usize = 1 << 22;
+
+#[derive(Default)]
+struct Work {
+    nodes: usize,
+    chars: usize,
+}
+
+impl Work {
+    fn node(&mut self, chars: usize) -> Result<(), String> {
+        self.nodes += 1;
+        self.scan(chars)?;
+        if self.nodes > MAX_BRACE_NODES {
+            return Err(format!("brace expansion over {MAX_BRACE_NODES} steps"));
+        }
+        Ok(())
+    }
+
+    fn scan(&mut self, chars: usize) -> Result<(), String> {
+        self.chars = self.chars.saturating_add(chars);
+        if self.chars > MAX_BRACE_WORK {
+            return Err("brace expansion too large to check".into());
+        }
+        if !budget::spend_len(chars) {
+            return Err("the check's work budget is spent".into());
+        }
+        Ok(())
+    }
+}
+
+fn expand_into(
+    s: &str,
+    out: &mut Vec<String>,
+    depth: usize,
+    work: &mut Work,
+) -> Result<(), String> {
     if depth > MAX_BRACE_DEPTH {
         return Err("brace expansion nested too deeply".into());
     }
-    match first_group(s)? {
+    work.node(s.len())?;
+    match first_group(s, work)? {
         None => {
-            if out.len() >= MAX_BRACE {
-                return Err(format!("brace expansion over {MAX_BRACE} names"));
-            }
             if !out.iter().any(|o| o == s) {
+                if out.len() >= MAX_BRACE {
+                    return Err(format!("brace expansion over {MAX_BRACE} names"));
+                }
                 out.push(s.to_owned());
             }
             Ok(())
         }
         Some((pre, alts, post)) => {
             for a in alts {
-                expand_into(&format!("{pre}{a}{post}"), out, depth + 1)?;
+                expand_into(&format!("{pre}{a}{post}"), out, depth + 1, work)?;
             }
             Ok(())
         }
@@ -298,13 +343,15 @@ fn expand_into(s: &str, out: &mut Vec<String>, depth: usize) -> Result<(), Strin
 type Group<'a> = (&'a str, Vec<String>, &'a str);
 
 /// The first `{...}` that expands: a top-level comma list or a sequence.
-fn first_group(s: &str) -> Result<Option<Group<'_>>, String> {
+fn first_group<'a>(s: &'a str, work: &mut Work) -> Result<Option<Group<'a>>, String> {
     for (i, _) in s.match_indices('{') {
         let body_start = i + 1;
         let mut depth = 0usize;
         let mut commas = Vec::new();
         let mut close = None;
+        let mut scanned = 0usize;
         for (k, c) in s.get(body_start..).unwrap_or_default().char_indices() {
+            scanned = k;
             match c {
                 '{' => depth += 1,
                 '}' if depth == 0 => {
@@ -316,6 +363,7 @@ fn first_group(s: &str) -> Result<Option<Group<'_>>, String> {
                 _ => {}
             }
         }
+        work.scan(scanned + 1)?;
         let Some(j) = close else { continue };
         let body = s.get(body_start..j).unwrap_or_default();
         let alts = if commas.is_empty() {
@@ -341,19 +389,31 @@ fn first_group(s: &str) -> Result<Option<Group<'_>>, String> {
     Ok(None)
 }
 
-/// `a..e`, `1..10`, `1..10..3` (bash sequence expressions).
+/// An optional sign then digits.
+fn int_like(s: &str) -> bool {
+    let d = s.strip_prefix(['-', '+']).unwrap_or(s);
+    !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// `a..e`, `1..10`, `1..10..3` (bash sequence expressions), in checked arithmetic. `Err`
+/// (read as `*`) for a number or step out of range or more than [`MAX_BRACE`] names.
 fn sequence(body: &str) -> Result<Option<Vec<String>>, String> {
+    let range = || Err::<Option<Vec<String>>, String>("brace sequence out of range".into());
     let parts: Vec<&str> = body.split("..").collect();
     let (a, b, step) = match parts.as_slice() {
         [a, b] => (*a, *b, 1i64),
-        [a, b, st] => match st.parse::<i64>() {
-            Ok(v) if v != 0 => (*a, *b, v.abs()),
-            _ => return Ok(None),
+        [a, b, st] if int_like(st) => match st.parse::<i64>().ok().and_then(i64::checked_abs) {
+            Some(0) => return Ok(None),
+            Some(v) => (*a, *b, v),
+            None => return range(),
         },
         _ => return Ok(None),
     };
     let too_many = || Err(format!("brace sequence over {MAX_BRACE} names"));
-    if let (Ok(x), Ok(y)) = (a.parse::<i64>(), b.parse::<i64>()) {
+    if int_like(a) && int_like(b) {
+        let (Ok(x), Ok(y)) = (a.parse::<i64>(), b.parse::<i64>()) else {
+            return range();
+        };
         let n = (x.abs_diff(y) / step.unsigned_abs()).saturating_add(1);
         if n > MAX_BRACE as u64 {
             return too_many();
@@ -361,9 +421,14 @@ fn sequence(body: &str) -> Result<Option<Vec<String>>, String> {
         let dir = if y >= x { step } else { -step };
         let mut v = Vec::new();
         let mut cur = x;
-        for _ in 0..n {
+        for k in 0..n {
             v.push(cur.to_string());
-            cur += dir;
+            if k + 1 < n {
+                let Some(next) = cur.checked_add(dir) else {
+                    return range();
+                };
+                cur = next;
+            }
         }
         return Ok(Some(v));
     }
@@ -373,20 +438,22 @@ fn sequence(body: &str) -> Result<Option<Vec<String>>, String> {
         && y.is_ascii()
     {
         let (x, y) = (u32::from(x), u32::from(y));
-        let st = u32::try_from(step).unwrap_or(1);
+        let st = u32::try_from(step).unwrap_or(u32::MAX);
         let n = x.abs_diff(y) / st + 1;
         if n as usize > MAX_BRACE {
             return too_many();
         }
         let v = (0..n)
-            .filter_map(|k| char::from_u32(if y >= x { x + k * st } else { x - k * st }))
+            .filter_map(|k| {
+                let off = k.checked_mul(st)?;
+                char::from_u32(if y >= x { x + off } else { x.checked_sub(off)? })
+            })
             .map(String::from)
             .collect();
         return Ok(Some(v));
     }
     Ok(None)
 }
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -402,6 +469,11 @@ mod tests {
         assert_eq!(brace_expand("{x}").unwrap(), ["{x}"]);
         assert_eq!(brace_expand("fn() {}").unwrap(), ["fn() {}"]);
         assert!(brace_expand("{1..100000}").is_err());
+        assert!(brace_expand(&"{a,a}".repeat(26)).is_err());
+        assert!(brace_expand("{9223372036854775806..9223372036854775807}").is_ok());
+        assert!(brace_expand("{1..2..-9223372036854775808}").is_err());
+        assert!(brace_expand("{1..99999999999999999999}").is_err());
+        assert!(brace_expand("{-9223372036854775808..-9223372036854775807}").is_ok());
         assert!(brace_expand("{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}").is_err());
     }
 

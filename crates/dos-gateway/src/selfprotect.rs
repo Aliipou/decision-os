@@ -20,6 +20,7 @@ use dos_decision::path::is_pathlike;
 use dos_decision::{FixedEnv, Flavor, normalize_path};
 use serde_json::{Map, Value};
 
+use crate::budget;
 use crate::spell::{best_fit, brace_expand, percent_decode, shell_words};
 
 const MAX_DEPTH: usize = 32;
@@ -93,6 +94,9 @@ const PATH_KEYS: &[&str] = &[
     "search_path",
     "location",
 ];
+/// Argument names that hold a search pattern (content, not a path) when the call also names
+/// the directory to search.
+const CONTENT_KEYS: &[&str] = &["pattern", "regex", "query", "search", "grep", "text"];
 /// `decision-os <word>` that approve, change or bypass the gateway.
 const CONTROL_WORDS: &[&str] = &[
     "approve",
@@ -146,9 +150,11 @@ fn strip_verbatim(s: &str) -> &str {
     s.strip_prefix("\\\\?\\").unwrap_or(s)
 }
 
-/// Starts with exactly two forward slashes and does not parse as `//host/share/...` (a valid
-/// host, a share and something after it, no spaces), and is not a `//?/` or `//./` device
-/// path: on NT that is text (`// TODO`, `//cdn.example.com/x.js`), not a UNC path.
+/// Starts with exactly two forward slashes and does not parse as `//host/share/...`, and is
+/// not a `//?/` or `//./` device path: on NT that is text (`// TODO`, `//cdn.example.com/x.js`),
+/// not a UNC path. UNC-ness is decided by the first two segments only (a valid host, a share,
+/// no whitespace in either, and something after them): whitespace later in the path
+/// (`//host/C$/x y/..`) does not make it text.
 fn plain_double_slash(t: &str) -> bool {
     let Some(r) = t.strip_prefix("//") else {
         return false;
@@ -168,7 +174,7 @@ fn plain_double_slash(t: &str) -> bool {
     let share_ok = parts
         .get(1)
         .is_some_and(|s| !s.is_empty() && !s.contains(char::is_whitespace));
-    !(host_ok && share_ok && parts.len() >= 3 && !r.contains(char::is_whitespace))
+    !(host_ok && share_ok && parts.len() >= 3)
 }
 
 /// Each `/`- or `\`-separated segment of `t`.
@@ -179,6 +185,8 @@ fn segments(t: &str) -> impl Iterator<Item = &str> {
 impl SelfProtection {
     /// `paths`: everything that must stay out of the agent's reach.
     pub fn new(paths: &[PathBuf], env: FixedEnv) -> Self {
+        // Roots are added with no budget: every spelling of every root must be present.
+        budget::stop();
         let cwd = std::env::current_dir()
             .ok()
             .map(|p| p.to_string_lossy().into_owned());
@@ -234,6 +242,7 @@ impl SelfProtection {
     /// POSIX repeated leading slashes are collapsed: Linux and macOS open `//x` and `///x` as
     /// `/x` (POSIX leaves exactly `//` implementation-defined; read as the root here).
     fn norm(&self, s: &str) -> String {
+        budget::spend_len(s.len());
         let n = self.norm_raw(s);
         if !self.is_nt() && n.starts_with("//") {
             format!("/{}", n.trim_start_matches('/'))
@@ -321,7 +330,7 @@ impl SelfProtection {
     /// Every length is checked: the normalisation is linear and collapses `.` and `..` at any
     /// length (Win32 opens paths up to 32767 characters).
     fn path_hit(&self, s: &str) -> Option<String> {
-        if s.is_empty() {
+        if s.is_empty() || !budget::spend(1) {
             return None;
         }
         // No OS opens a name with NUL in it, but a C-string server opens what precedes it.
@@ -485,16 +494,23 @@ impl SelfProtection {
     }
 
     /// A path split over arguments (`{"dir": "/home/u", "name": ".decision-os/x"}`, or over
-    /// three or more). Every path-like relative string is joined to every absolute one and
-    /// checked in full (lexically, Win32 form, links resolved). Longer chains, an absolute
-    /// value then up to [`MAX_CHAIN`] relative segments in any order (JSON object order is not
-    /// reliable), are followed lexically and pruned as soon as the path cannot lead into a
-    /// protected root. Only a pathological call (more than [`MAX_LEXICAL_PAIRS`] pairs or
-    /// [`MAX_CHAIN_NODES`] chain steps) is refused for its size.
+    /// three or more). Every path-like relative string, with its brace groups expanded, is
+    /// joined to every absolute one and checked in full (lexically, Win32 form, links resolved;
+    /// a name with a wildcard as a pattern). A relative string with whitespace that is not
+    /// path-like is still followed through links that exist (a junction named `my alias`).
+    /// Longer chains, an absolute value then up to [`MAX_CHAIN`] relative segments in any order
+    /// (JSON object order is not reliable), are followed lexically and pruned as soon as the
+    /// path cannot lead into a protected root. Only a pathological call (more than
+    /// [`MAX_LEXICAL_PAIRS`] pairs or [`MAX_CHAIN_NODES`] chain steps) is refused for its size;
+    /// the call's work budget bounds everything else.
     fn split_path_hit(&self, strings: &[String]) -> Option<String> {
         let mut abs: Vec<String> = Vec::new();
-        let mut rel: Vec<&str> = Vec::new();
+        let mut rel: Vec<String> = Vec::new();
+        let mut spaced: Vec<&str> = Vec::new();
         for s in strings {
+            if budget::exhausted() {
+                return None;
+            }
             let t = s.split('\0').next().unwrap_or_default().trim();
             if t.is_empty() || t.contains(['\n', '\r']) {
                 continue;
@@ -504,18 +520,27 @@ impl SelfProtection {
                 if !abs.contains(&n) {
                     abs.push(n);
                 }
-            } else if self.rel_segment(t) && !rel.contains(&t) {
-                rel.push(t);
+            } else if self.rel_segment(t) {
+                for r in brace_readings(t) {
+                    if !rel.contains(&r) {
+                        rel.push(r);
+                    }
+                }
+            } else if t.len() <= 4096
+                && segments(t).all(|g| g.chars().count() <= 255)
+                && !spaced.contains(&t)
+            {
+                spaced.push(t);
             }
         }
-        if abs.is_empty() || rel.is_empty() {
+        if abs.is_empty() || (rel.is_empty() && spaced.is_empty()) {
             return None;
         }
         let pairs = abs.len().saturating_mul(rel.len());
         let bytes = rel
             .len()
             .saturating_mul(abs.iter().map(String::len).sum::<usize>())
-            .saturating_add(abs.len().saturating_mul(rel.iter().map(|r| r.len()).sum()));
+            .saturating_add(abs.len().saturating_mul(rel.iter().map(String::len).sum()));
         if pairs > MAX_LEXICAL_PAIRS || bytes > MAX_JOIN_BYTES {
             return Some(format!(
                 "{pairs} directory/name argument pairs ({bytes} bytes) are too many to check, refused (self-protection)"
@@ -524,18 +549,38 @@ impl SelfProtection {
         let deep = pairs <= MAX_PAIRS;
         for a in &abs {
             for r in &rel {
+                if budget::exhausted() {
+                    return None;
+                }
                 if let Some(hit) = self.joined_hit(a, r, deep) {
                     return Some(format!("{r} joined to {a} {hit}"));
                 }
             }
+            // Only under a directory that exists (one lookup per absolute value), so content
+            // next to file paths costs nothing.
+            if !spaced.is_empty()
+                && budget::spend(1)
+                && std::fs::metadata(a).is_ok_and(|m| m.is_dir())
+            {
+                for s in &spaced {
+                    if let Some(hit) = self.link_hit(a, s) {
+                        return Some(format!("{s} joined to {a} {hit}"));
+                    }
+                }
+            }
         }
-        // Chains of three or more arguments.
+        // Chains of three or more arguments (wildcard segments are covered as pairs above).
+        let rel: Vec<&str> = rel
+            .iter()
+            .map(String::as_str)
+            .filter(|r| !r.contains(WILDCARDS))
+            .collect();
         let ups = rel
             .iter()
             .map(|r| segments(r).filter(|g| *g == "..").count())
             .sum::<usize>()
             .min(64);
-        let mut budget = MAX_CHAIN_NODES;
+        let mut steps = MAX_CHAIN_NODES;
         let mut used = vec![false; rel.len()];
         for a in &abs {
             let mut starts = vec![a.clone()];
@@ -549,7 +594,7 @@ impl SelfProtection {
                 if !self.alive(s, ups) {
                     continue;
                 }
-                match self.chain(s, &rel, &mut used, 0, ups, &mut budget) {
+                match self.chain(s, &rel, &mut used, 0, ups, &mut steps) {
                     Ok(Some(hit)) => return Some(format!("{hit} (arguments joined to {a})")),
                     Ok(None) => {}
                     Err(()) => {
@@ -564,7 +609,8 @@ impl SelfProtection {
         None
     }
 
-    /// Depth-first over relative segments not yet used, pruned by [`Self::alive`].
+    /// Depth-first over relative segments not yet used, pruned by [`Self::alive`]. `Err` when
+    /// the chain step bound or the call's work budget is spent.
     fn chain(
         &self,
         cur: &str,
@@ -572,7 +618,7 @@ impl SelfProtection {
         used: &mut [bool],
         depth: usize,
         ups: usize,
-        budget: &mut usize,
+        steps: &mut usize,
     ) -> Result<Option<String>, ()> {
         if depth >= MAX_CHAIN {
             return Ok(None);
@@ -581,7 +627,10 @@ impl SelfProtection {
             if used.get(i).copied().unwrap_or(true) {
                 continue;
             }
-            *budget = budget.checked_sub(1).ok_or(())?;
+            *steps = steps.checked_sub(1).ok_or(())?;
+            if !budget::spend(1) {
+                return Err(());
+            }
             let r = rel.get(i).copied().unwrap_or_default();
             let next = self.norm(&format!("{cur}/{r}"));
             let forms: Vec<String> = std::iter::once(next.clone())
@@ -596,7 +645,7 @@ impl SelfProtection {
                 if let Some(u) = used.get_mut(i) {
                     *u = true;
                 }
-                let hit = self.chain(&next, rel, used, depth + 1, ups, budget);
+                let hit = self.chain(&next, rel, used, depth + 1, ups, steps);
                 if let Some(u) = used.get_mut(i) {
                     *u = false;
                 }
@@ -607,11 +656,13 @@ impl SelfProtection {
         }
         Ok(None)
     }
+
     /// Whether `base/rel` lands inside a protected root (lexically, in its Win32 form, or
-    /// with links resolved). Never refuses for being uncheckable: one side is only a guess.
+    /// with links resolved). A name with a wildcard is checked as a pattern. Never refuses for
+    /// being uncheckable: one side is only a guess.
     fn joined_hit(&self, base: &str, rel: &str, deep: bool) -> Option<String> {
         if rel.contains(WILDCARDS)
-            && let Some(r) = self.glob_hit(&format!("{base}/{rel}"), false, false, &[])
+            && let Some(r) = self.glob_hit(&format!("{base}/{rel}"), false, false, &[], true)
         {
             return Some(format!("as a pattern: {r}"));
         }
@@ -643,6 +694,34 @@ impl SelfProtection {
         None
     }
 
+    /// `base/rel` for a relative value that is not path-like (it has whitespace): followed
+    /// segment by segment through the file system, and resolved only when a segment that
+    /// exists is a link (symlink, junction, mount point). Stops at the first missing segment.
+    fn link_hit(&self, base: &str, rel: &str) -> Option<String> {
+        let mut p = PathBuf::from(base);
+        for seg in segments(rel) {
+            if seg.is_empty() || seg == "." {
+                continue;
+            }
+            if !budget::spend(1) {
+                return None;
+            }
+            p.push(seg);
+            match std::fs::symlink_metadata(&p) {
+                Ok(m) if m.file_type().is_symlink() => {
+                    let full = self.norm(&format!("{base}/{rel}"));
+                    let form = self.win32_form(&full).unwrap_or(full);
+                    return self
+                        .resolved(&form)
+                        .and_then(|x| self.inside(&x))
+                        .map(|r| format!("resolves inside {r}"));
+                }
+                Ok(_) => {}
+                Err(_) => return None,
+            }
+        }
+        None
+    }
     /// The host names that are this computer.
     fn is_local_host(&self, host: &str) -> bool {
         let computer = self
@@ -756,7 +835,10 @@ impl SelfProtection {
         let mut base = PathBuf::from(form);
         let mut rest: Vec<std::ffi::OsString> = Vec::new();
         loop {
-            if let Ok(c) = std::fs::canonicalize(&base) {
+            if budget::exhausted() {
+                return None;
+            }
+            if let Some(c) = budget::canonical(&base) {
                 let mut p = c;
                 for r in rest.iter().rev() {
                     p.push(r);
@@ -789,11 +871,28 @@ impl SelfProtection {
         PathBuf::from(self.norm(s))
     }
 
-    /// Why `tool` with `args` must be denied, or `None`.
+    /// Why `tool` with `args` must be denied, or `None`. The check runs on a per-call work
+    /// and time budget (`budget`); a call it cannot finish checking within it is denied.
     pub fn check(&self, tool: &str, args: &Map<String, Value>) -> Option<String> {
         if self.roots.is_empty() {
             return None;
         }
+        budget::start();
+        let hit = self.check_inner(tool, args);
+        let spent = budget::exhausted();
+        budget::stop();
+        match hit {
+            Some(r) => Some(r),
+            None if spent => Some(format!(
+                "the arguments could not be checked within the self-protection work budget ({} steps, {} s), refused",
+                budget::MAX_STEPS,
+                budget::MAX_TIME.as_secs()
+            )),
+            None => None,
+        }
+    }
+
+    fn check_inner(&self, tool: &str, args: &Map<String, Value>) -> Option<String> {
         let shell = dos_decision::tool_tokens(tool)
             .iter()
             .any(|t| SHELL_WORDS.contains(&t.as_str()));
@@ -801,12 +900,15 @@ impl SelfProtection {
         let mut strings: Vec<String> = Vec::new();
         for (k, v) in args {
             // Keys are checked like values: a multi-file tool may be keyed by path.
-            if let Some(r) = self.leaf(k, shell, &bases) {
+            if let Some(r) = self.leaf(k, shell, &bases, false) {
                 return Some(r);
             }
             strings.push(k.clone());
-            let key_shell = SHELL_KEYS.contains(&k.to_lowercase().as_str());
-            if let Some(r) = self.walk(v, shell || key_shell, 0, &bases, &mut strings) {
+            let low = k.to_lowercase();
+            let key_shell = SHELL_KEYS.contains(&low.as_str());
+            // A search pattern next to a directory argument is resolved against it, not cwd.
+            let content = !bases.is_empty() && CONTENT_KEYS.contains(&low.as_str());
+            if let Some(r) = self.walk(v, shell || key_shell, 0, &bases, content, &mut strings) {
                 return Some(r);
             }
         }
@@ -816,7 +918,8 @@ impl SelfProtection {
     }
 
     /// The directories a tool is told to work in (`path`, `dir`, `cwd`, `root`, ...), made
-    /// absolute: a relative pattern of the same call is resolved against them, not cwd.
+    /// absolute: a relative pattern of the same call is resolved against each of them and
+    /// against the working directory.
     fn bases(&self, args: &Map<String, Value>) -> Vec<String> {
         let mut out = Vec::new();
         for (k, v) in args {
@@ -857,26 +960,30 @@ impl SelfProtection {
         shell: bool,
         depth: usize,
         bases: &[String],
+        content: bool,
         strings: &mut Vec<String>,
     ) -> Option<String> {
         if depth > MAX_DEPTH {
             return Some("arguments nested too deeply to check".into());
         }
+        if budget::exhausted() {
+            return None;
+        }
         match v {
             Value::String(s) => {
                 strings.push(s.clone());
-                self.leaf(s, shell, bases)
+                self.leaf(s, shell, bases, content)
             }
             Value::Array(a) => a
                 .iter()
-                .find_map(|x| self.walk(x, shell, depth + 1, bases, strings)),
+                .find_map(|x| self.walk(x, shell, depth + 1, bases, content, strings)),
             Value::Object(m) => m.iter().find_map(|(k, x)| {
-                if let Some(r) = self.leaf(k, shell, bases) {
+                if let Some(r) = self.leaf(k, shell, bases, content) {
                     return Some(r);
                 }
                 strings.push(k.clone());
                 let ks = shell || SHELL_KEYS.contains(&k.to_lowercase().as_str());
-                self.walk(x, ks, depth + 1, bases, strings)
+                self.walk(x, ks, depth + 1, bases, content, strings)
             }),
             _ => None,
         }
@@ -884,21 +991,24 @@ impl SelfProtection {
 
     /// One string, as written and in its Windows best-fit reading (`／` `＼` `∕` `．` and
     /// other lookalikes become `/` `\` `.` for a server that opens files through an ANSI API).
-    fn leaf(&self, s: &str, shell: bool, bases: &[String]) -> Option<String> {
-        if let Some(r) = self.leaf_once(s, shell, bases) {
+    /// `content`: a search pattern (`pattern`, `regex`, ...) next to a directory argument; a
+    /// relative one is resolved against the directory arguments only, not also the working
+    /// directory (a regular expression such as `.*` is not a glob of cwd).
+    fn leaf(&self, s: &str, shell: bool, bases: &[String], content: bool) -> Option<String> {
+        if let Some(r) = self.leaf_once(s, shell, bases, content) {
             return Some(r);
         }
         let v = best_fit(s)?;
-        self.leaf_once(&v, shell, bases)
+        self.leaf_once(&v, shell, bases, content)
             .map(|r| format!("{r} (Windows best-fit reading of {s})"))
     }
 
-    fn leaf_once(&self, s: &str, shell: bool, bases: &[String]) -> Option<String> {
+    fn leaf_once(&self, s: &str, shell: bool, bases: &[String], content: bool) -> Option<String> {
         if let Some(r) = self.path_hit(s) {
             return Some(r);
         }
         if !shell {
-            return self.pattern_hit(s, bases);
+            return self.pattern_hit(s, bases, !content);
         }
         let low = s.to_lowercase().replace('\\', "/");
         for r in &self.roots {
@@ -928,7 +1038,7 @@ impl SelfProtection {
         if let Some(r) = s
             .split(|c: char| c.is_whitespace() || "\"'`;|&()=,{}".contains(c))
             .filter(|t| t.contains(WILDCARDS))
-            .find_map(|t| self.glob_hit(t, true, true, &[]))
+            .find_map(|t| self.glob_hit(t, true, true, &[], true))
         {
             return Some(r);
         }
@@ -951,7 +1061,7 @@ impl SelfProtection {
                     // Too large to expand: read every brace group as a wildcard instead.
                     let wild = braces_as_wildcard(w);
                     return self
-                        .glob_hit(&wild, true, true, &[])
+                        .glob_hit(&wild, true, true, &[], true)
                         .or_else(|| self.names_hit(&wild))
                         .map(|r| format!("{r} ({w}: {e})"));
                 }
@@ -961,7 +1071,7 @@ impl SelfProtection {
                     return Some(format!("{r} (shell word {w})"));
                 }
                 if e.contains(WILDCARDS)
-                    && let Some(r) = self.glob_hit(e, true, true, &[])
+                    && let Some(r) = self.glob_hit(e, true, true, &[], true)
                 {
                     return Some(format!("{r} (shell word {w})"));
                 }
@@ -984,7 +1094,7 @@ impl SelfProtection {
     /// path-like value or a pattern, a brace group (glob libraries such as minimatch expand
     /// them). Unexpanded variables are refused only in a value written as a path, so a regular
     /// expression such as `^\$[a-z]*` is not.
-    fn pattern_hit(&self, s: &str, bases: &[String]) -> Option<String> {
+    fn pattern_hit(&self, s: &str, bases: &[String], with_cwd: bool) -> Option<String> {
         let t = s.split('\0').next().unwrap_or_default().trim();
         if t.contains(['\n', '\r']) {
             return None;
@@ -1000,7 +1110,7 @@ impl SelfProtection {
                 Err(e) => {
                     let w = braces_as_wildcard(t);
                     return self
-                        .glob_hit(&w, self.pathlike(&w), false, bases)
+                        .glob_hit(&w, self.pathlike(&w), false, bases, with_cwd)
                         .map(|r| format!("{r} ({t}: {e})"));
                 }
             }
@@ -1014,7 +1124,7 @@ impl SelfProtection {
                 return Some(format!("{r} (brace expansion of {t})"));
             }
             if e.contains(WILDCARDS)
-                && let Some(r) = self.glob_hit(e, self.pathlike(e), false, bases)
+                && let Some(r) = self.glob_hit(e, self.pathlike(e), false, bases, with_cwd)
             {
                 return Some(r);
             }
@@ -1031,13 +1141,19 @@ impl SelfProtection {
         refuse_vars: bool,
         bare_relative: bool,
         bases: &[String],
+        with_cwd: bool,
     ) -> Option<String> {
         // On POSIX a backslash is a file-name byte (or a shell escape), but a Windows-side
         // reader takes it as a separator: check that reading too (it has no backslash left).
         if !self.is_nt()
             && tok.contains('\\')
-            && let Some(r) =
-                self.glob_hit(&tok.replace('\\', "/"), refuse_vars, bare_relative, bases)
+            && let Some(r) = self.glob_hit(
+                &tok.replace('\\', "/"),
+                refuse_vars,
+                bare_relative,
+                bases,
+                with_cwd,
+            )
         {
             return Some(format!("{r} (read as a Windows path: {tok})"));
         }
@@ -1054,24 +1170,28 @@ impl SelfProtection {
                 "{tok}: a wildcard with an unexpanded variable cannot be checked, refused"
             ));
         }
+        if !budget::spend(1) {
+            return None;
+        }
         // A relative pattern is compared bare only for shell text (its working directory is
-        // unknown); elsewhere it is resolved against the call's directory arguments (`path`,
-        // `dir`, ...) when it has any, else the working directory, and in `joined_hit`
-        // against every absolute argument.
+        // unknown); elsewhere it is resolved against every directory argument of the call
+        // (`path`, `dir`, ...) and against the working directory (a `path` argument may be an
+        // output file, not the search root), and in `joined_hit` against every absolute
+        // argument. A search pattern next to a directory argument (`with_cwd` false) is
+        // resolved against the directory arguments only.
         let mut cands = if bare_relative || abs_like(&n) {
             vec![n.clone()]
         } else {
             Vec::new()
         };
         if !abs_like(&n) {
-            if bases.is_empty() {
-                if let Some(cwd) = &self.cwd {
-                    cands.push(self.norm(&format!("{cwd}/{n}")));
-                }
-            } else {
-                for b in bases {
-                    cands.push(self.norm(&format!("{b}/{n}")));
-                }
+            for b in bases {
+                cands.push(self.norm(&format!("{b}/{n}")));
+            }
+            if (with_cwd || bases.is_empty())
+                && let Some(cwd) = &self.cwd
+            {
+                cands.push(self.norm(&format!("{cwd}/{n}")));
             }
         }
         if self.is_nt()
@@ -1122,6 +1242,25 @@ fn control_command(t: &str, next: Option<&str>) -> Option<String> {
     ((stem == "decision-os" || stem == "decision_os")
         && CONTROL_WORDS.contains(&next.to_lowercase().as_str()))
     .then(|| format!("command runs `decision-os {next}`"))
+}
+
+/// `t` and, when it has a brace group, its expansions (or, when too large to expand, its
+/// reading with every group as `*`).
+fn brace_readings(t: &str) -> Vec<String> {
+    let mut v = vec![t.to_owned()];
+    if t.contains('{') {
+        match brace_expand(t) {
+            Ok(e) => {
+                for x in e {
+                    if !v.contains(&x) {
+                        v.push(x);
+                    }
+                }
+            }
+            Err(_) => v.push(braces_as_wildcard(t)),
+        }
+    }
+    v
 }
 
 /// Every top-level `{...}` group replaced by `*`: brace text too large to expand, read as a

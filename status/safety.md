@@ -350,3 +350,52 @@ cargo clippy -p dos-gateway --all-targets -- -D warnings (1.96.0 gnu): exit 0
 New limits (docs/SELF-PROTECTION.md): chains of 3+ arguments are lexical from the absolute
 value and its resolved form; above 16 384 pairs the joins are lexical; lookalikes follow the
 best-fit mappings listed, not every code page.
+
+## Round 5: third independent review of the PR #16 fixes (dbecf02), 2026-12-16
+
+The reviewer's `tests/rv16c_probe.rs` was committed unchanged (583a31b), then formatted in a
+separate layout-only commit (1a8d1b5). Against the src of 1a8d1b5 (fixes stashed, probe tests
+kept):
+
+```
+cargo +1.96.0-x86_64-pc-windows-gnu test -p dos-gateway --test rv16c_probe   exit 101
+c1 FAILED (316 s), c2 FAILED (panic spell.rs:366, i64 overflow), c3 FAILED, c4 FAILED,
+c5 FAILED; c6, c7, c8 ok. test result: FAILED. 3 passed; 5 failed
+```
+
+| Item | Fix (`crates/dos-gateway/src/`) | Proving tests | Mutant (fix reverted alone) |
+|---|---|---|---|
+| N1 exponential brace expansion (`{a,a}` x26) and unbounded work in general | `spell::brace_expand` counts nodes before dedup (4096) and characters scanned (2^22); new `budget.rs`: a per-call budget of 4 000 000 steps and 2 s spent by normalising, brace nodes, globs, file-system lookups (memoised `canonical`) and chain steps; a call that spends it is denied ("work budget"), never allowed | `rv16c_probe::c1_brace_dedup_exponential_time`; `safety_fix16c::n1_adversarial_inputs_finish_in_bounded_time`, `n1_exhausted_budget_denies` | node limit off alone: c1 still passes (budget bounds it, 0.40 s); budget off alone: c1 passes (node limit, 0.02 s) but `safety_fix16c n1_` did not finish in 900 s (killed); both off (the baseline above): c1 fails after 316 s |
+| N2 `i64` overflow in brace sequences | checked `abs` of the step, checked `cur + dir`, out-of-range numbers read as `*` | `c2_brace_sequence_near_i64_max_does_not_panic`; `safety_fix16c::n2_sequence_edges`; `spell::tests` | unchecked add and `abs`: c2 FAILED ("panicked on i64::MIN step") |
+| N3 braces in a relative name joined to a directory argument | `split_path_hit` joins every brace reading of a relative value (`brace_readings`), wildcard names checked as patterns; non-path-like relatives with whitespace followed through links that exist (`link_hit`, a junction named `my alias`) | `c3_brace_in_joined_name`; `safety_fix16c::n3_*`, `junction_named_with_a_space_is_resolved` | no brace readings: c3 FAILED |
+| N4 a `path` that is not the search root hid the cwd reading | a relative glob is resolved against every directory argument and the working directory; a search-pattern key (`pattern`, `regex`, `query`, `search`, `grep`, `text`) next to a directory argument is resolved against the directory arguments only, so `.*` beside `"path": "src"` is not a glob of cwd | `c4_path_key_that_is_not_the_search_root`, `c8_no_false_denies`; `safety_fix16b::r7_no_path_argument_uses_cwd` (unchanged); `safety_fix16c::n4_*` | cwd only without directory arguments (old rule): c4 FAILED |
+| N5 NT `//host/share/...` with whitespace later read as text | `plain_double_slash` decides UNC-ness from host and share only | `c5_unc_alias_with_space_is_not_text`; `safety_fix16c::n5_*` | whitespace anywhere makes it text again: c5 FAILED |
+| observe clock note | an unreadable clock mark is now also appended to every verdict reason; a poisoned lock still yields the note | existing `safety_fix16b` / `safety_wire` clock tests | not mutated |
+
+Corrections to the interrupted agent's uncommitted draft (it died before building):
+- It had changed an existing assertion in `tests/safety_fix16b.rs` (`r7`: `{"pattern":
+  "*/policy.toml", "path": "."}` must be denied) to use `glob`, because its N4 fix treated a
+  `pattern` next to a directory argument as content. That edit was reverted; N4 was redone so a
+  search pattern is resolved against the directory arguments only, and the original `r7`
+  assertion passes unchanged. No existing test file is modified by this round.
+- It refused any whitespace-free path-like value over 32 767 bytes. That broke the existing
+  `safety_fix16::long_values_are_checked_not_skipped_and_not_refused_for_length` (a 40 000-byte
+  benign path must be allowed), so it was removed; the budget bounds long values instead. The
+  matching case in the new `safety_fix16c` now expects the 1 MB benign path to be allowed.
+
+Evidence (Windows, toolchain 1.96.0 gnu, `CARGO_TARGET_DIR=D:\dos-target-shared\safety`):
+
+```
+cargo test -p dos-gateway --no-fail-fast                                  exit 0
+lib 15 ok; fixes 4 ok; redteam_gateway 7 ok; redteam_safety2_observe 2 ok;
+redteam_safety2_paths 6 ok; redteam_safety_paths 8 ok; rv16_observe_deny 1 ok;
+rv16_selfprotect_bypass 7 ok; rv16_selfprotect_realfs 3 ok; rv16b_probe 11 ok;
+rv16c_probe 8 ok; safety_fix16 9 ok; safety_fix16b 10 ok; safety_fix16c 7 ok;
+safety_paths_more 4 ok; safety_untested 5 ok; safety_wire 9 ok; wire 8 ok
+cargo fmt -p dos-gateway -- --check                                       exit 0
+cargo clippy -p dos-gateway --all-targets -- -D warnings                  exit 0
+```
+
+Not done this round: `dos-cli safety_e2e` was not re-run; `rv16c_probe` takes about 27 s in a
+debug build, almost all in `c5` (26.7 s alone; likely the NT UNC host lookups, not
+investigated). No verifier round yet.
