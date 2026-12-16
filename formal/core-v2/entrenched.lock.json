@@ -1,0 +1,1055 @@
+{
+  "allowed_axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+  ],
+  "files": {
+    "formal/core-v2/Amendment.lean": {
+      "entrenched": {
+        "Amend.Act": "79a93a0a907e8ece70aaa41ce71bb9ec126103ee3acd6d4bcc228a2be094ef02",
+        "Amend.Admissible": "5de2fc86e78b2f21e7482845b372a6b16fd77961c36bcae2f312381cc8d1266e",
+        "Amend.Amendment": "d4cd428cc8ea30632fb304e5a53f872c6828b9a93143051ce8606125f5d30cb2",
+        "Amend.ClarityOK": "673acbdf30a3cbd7c20a2d7f18502a81206463b9962640d4f1efa75ef5aaa0d9",
+        "Amend.Clear": "b35d333bd7f3337a2243cd54880032a3f7da9b6a4ba914df3c0e35620716d0d0",
+        "Amend.Denied": "7fcdb442e11d534e0ed1a30af74e1bbb6214e4143774d0fd4a1913b6800aee5d",
+        "Amend.Deny": "6165fedb76b80de47cb44f490b5b6447e0dd612713e7810ab050d80fd9afd451",
+        "Amend.DenyMatches": "125781654447e49b4934ce68b602ef17f57f91945b1744675342ac3da124006a",
+        "Amend.Forbidden": "ca9fb70dc1ee4a23da81ad1efad841e3e73846d1c4b9c113a7b1aba423e4170b",
+        "Amend.Grant": "9832ee4a92045efad632d4efb0413b2f727572dfa1ac39e83d6ce785fe352e0a",
+        "Amend.IsRight": "3d3e954ec7ac11f7479b2e19f9e7a4c2da840c3507d338518c74b14d68dbf950",
+        "Amend.Matter": "bd3a200ac4cee9858a6a301d3ccaf0112e604becd25eb6f8295acec53c778aff",
+        "Amend.NoticeOK": "81c4086f6f51f8cdb5ba0bde416648fc2893d3ab6e8aa553f0ccba971bb93269",
+        "Amend.Op": "048c0e3a8c4771bf613524dd0ca0cca840bc5a78e7d8c24fddf673436a305de6",
+        "Amend.Op.isRight": "93f1cd248ce981b30cc4c18cd51e71b2201f5964f04305be789fd538174dffbe",
+        "Amend.Op.matterOf": "de477ced93ecdec8e8de95920722343abd88cf6c51ebe9dd60397f1c74f59b67",
+        "Amend.Owned": "08c1c981806de1499d4a0fa449214890d1903b07c53dbb78085ffcdb377822cf",
+        "Amend.OwnersConsent": "139d408ac81382a3027ebe0fdd799cc1d8f2a04daf9b5d651a45be09a05e6b2f",
+        "Amend.Permits": "aa549bd905d57a31c07e07f126fcc5128a457fdd681b660164a2dbb32329cf8e",
+        "Amend.Policy": "3bd3a2efd1520ed76818cca88d3cd6113fa3a068108e6f1c308478c12a5c7856",
+        "Amend.PolicyAt": "f4c78fda773c6799ee1d61b5a335739fc04cf9ecf6a4c5085842549bbf3e70db",
+        "Amend.Reduces": "89a64434b0bc0e14227372104571028e7820db5d02660dbe5b788786dcb0fa0e",
+        "Amend.Registry": "8ab564771e2522a6672436ccf0da6759be2595aefba2e1e5f868058ebc7a413f",
+        "Amend.RightOp": "08872ff555afa60991854778300bbd64657f5977403c76d54423ea2dac483458",
+        "Amend.Tightens": "cb566f993e1b325e32c1dd24a834f5ff4c225ba4244414491fc164ac707dc028",
+        "Amend.TransitionOK": "3e82a8e69bb46c8395c196a54f03fcb388ff88bff17e7a7f75feecff74ec8064",
+        "Amend.Unanimous": "97437be91990ec0a0327c7ef541e02c0bd54e53c911ddd0ba8810abc8dd33c5d",
+        "Amend.ValidAmendment": "5c9237f53f84b1a8cd17c57f6379d4b43b8208aab67aa087f94c1713dbef8429",
+        "Amend.VestedOK": "930065885b336d68877d4b5d21dbf568d2136473f529a6cbbeb2000715f7d9ac",
+        "Amend.Votable": "e6f7fd0ff779412807ddabd3ed457d6f9e2dd45de5439da26f95d5c53dd350c8",
+        "Amend.VotePasses": "ead3a09b780bce626f2de08c559ee4046da5dccd0c91d763f01b17703cc3f921",
+        "Amend.VoteRule": "8d5c1afdbc6b9b01eded973d696af8aec1ed51a05942949ec08356f1ed24be29",
+        "Amend.admissible_core_denied": "6c2a4d2cf6a62f9df44264b2baacc86c595e177cb806e4542a1928998cc70e37",
+        "Amend.admissible_right_not_votable": "61a0b39ac123844f135ad75d010e18af3fbf9be20ab84d54409f795c516e6409",
+        "Amend.allRights": "989bb5f1a68935b035f09aac09b3be79c02c310babeb26390f7b3886cfcbb8ea",
+        "Amend.allRights_complete": "c2370341eaab24e6d1d43bf038039eb5fc23fd4282aa740e45e62b5a02a6830a",
+        "Amend.amendment_preserves_core": "28eceeb1d5ad00575d4f4e9905d822af192caba265f6a661d6671a54fbcd441d",
+        "Amend.clarity_count_mono": "8720335b432e56472a83119948b1ad9e9d3c6e03df8f8bfae678bbc1b12b8881",
+        "Amend.core": "99b443f194c1580637f5bcb98d47779e1101318a8eae6f33a0327bf90d58ee91",
+        "Amend.coreDenies": "908bf813a66becac72de25ac826fba4889030d2e5c141acf13d95238a8e1b085",
+        "Amend.core_admissible": "7a363fbf631b63b8eec24be26ebec334d362d0ed34dec706c6b79d42e7ac8c5f",
+        "Amend.dedup": "84de2f98d52e8f5456d673899d24d394807aa4d5026d53b38011c9d1e8812e8c",
+        "Amend.distinct": "820a872cf35bf1198a714fe1f0cf5a10bb78672d0eb79eb29a3138b3e2ef50f6",
+        "Amend.loosening_waits": "a37d2bd57fa7737beb3f3d2b315911133f63bbc9c60fcc8d6df7558f56dcb9d9",
+        "Amend.minNotice": "91239ea8d9b59f75cf24220218a1e7041c1d4ef80e6a814d9a9fc37611c15589",
+        "Amend.no_widening_before_notice": "2fe95dcb96589e69ff9da89bef87c76d3b1d6796be8983f5b3fd1a1a52adbeba",
+        "Amend.right_needs_every_owner": "129a83d4af6d0a2a64496582263b81e957f9c1b823ba4839674e0374b1e5af2a",
+        "Amend.tighten_never_widens": "1854e1e669185fff221e08f34925fd01875c33a51dffe2e18e70bb3e8bc06467",
+        "Amend.tightening_immediate": "a5942d744962a8c5e6dbf8aa55d257368cbde799644077c71e96663901d31f9f",
+        "Amend.transition_count_mono": "43a1bf0a32b69253a2a7f748bb30d027d7ee4a59962936602021e8f03ff5b9b3",
+        "Amend.transition_keeps_owners": "395f92646b98c209c7182fa4663ee5728fe9c4ee13ce2c191e2e15da5f0f7030",
+        "Amend.vested_not_reduced": "03d3ed6163ae5603a428e89bcf9db330704abbb8d0dd599151395c05ab525a69",
+        "Amend.votable_rights_disjoint": "5e8e9c9557e5be7df99f1ebabf01d73a9f025a32b397ebe18a4717edb9031d15",
+        "Amend.vote_binds_only_consenters": "809d17d4e909fdee352e1ac97a35f88273aba819b1e55e9b3d028f1047c55a85",
+        "Amend.vote_never_permits_right": "84245a7631bd4cbb516b9a2336a89ca8898ad604a22dcf0913a93ef0ff4d1a03",
+        "Amend.vote_void_on_owned": "ab7a5b686ac44cfbd3493287ffa9570af9baf9a8cec399d763e8709c94415e2b",
+        "Amend.yesCount": "3db5731ad3e71451be6dbe252149b142d8dab254670de593f52ee93df1977eeb"
+      },
+      "inventory": {
+        "Amend.admissible_core_denied": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "Amend.admissible_right_not_votable": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "Amend.allRights_complete": [
+          "propext"
+        ],
+        "Amend.amendment_preserves_core": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "Amend.clarity_count_mono": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "Amend.core_admissible": [
+          "propext"
+        ],
+        "Amend.filter_length_mono": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "Amend.loosening_after_notice": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "Amend.loosening_waits": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "Amend.no_widening_before_notice": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "Amend.right_needs_every_owner": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "Amend.tighten_never_widens": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "Amend.tightening_immediate": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "Amend.tightens_refl": [
+          "propext"
+        ],
+        "Amend.tightens_trans": [
+          "propext"
+        ],
+        "Amend.transition_count_mono": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "Amend.transition_keeps_owners": [],
+        "Amend.transition_trans": [],
+        "Amend.vested_not_reduced": [],
+        "Amend.votable_rights_disjoint": [
+          "Classical.choice",
+          "propext"
+        ],
+        "Amend.vote_binds_only_consenters": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "Amend.vote_never_permits_right": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "Amend.vote_void_on_owned": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "Amend.w_clarity_regression": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "Amend.w_core_admissible": [
+          "propext"
+        ],
+        "Amend.w_floor_drop_rejected": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "Amend.w_loose_is_loosening": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "Amend.w_loose_valid": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "Amend.w_new_axiom_rejected": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "Amend.w_right_needs_owner": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "Amend.w_short_notice_rejected": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "Amend.w_tight_is_tightening": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "Amend.w_tight_valid": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "Amend.w_time_lock": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "Amend.w_vested_rejected": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "Amend.w_vote_binds_nonvoter_rejected": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "Amend.w_vote_over_owned_rejected": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "Amend.w_vote_owned_void": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "Amend.w_vote_passes": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ]
+      }
+    },
+    "formal/core-v2/CoreV2.lean": {
+      "entrenched": {
+        "CoreV2.Achieved": "3ec379b3a5d88279ad1a170ec134c0373910fb41f5cbcae89a2049cbcef6cfa9",
+        "CoreV2.Action": "0fd9f0c26176aee9e5ff822541ab8cfbbb4c42602a0f878a4ef783041ec341bf",
+        "CoreV2.Active": "538c272ba7d5bedea1116bab5fb1744ea551a22996ecb6cf98691925c6f3c710",
+        "CoreV2.Authorized": "a52a7394e29580184178bebdd88cb9830b80baf9284582fa097bdcf4b13f9cee",
+        "CoreV2.Axioms": "562c642539cc54bb4bea3c12d47664f911503c380c6310fc982ef72559aa1e22",
+        "CoreV2.Breached": "602c7f143f933c349d4bd557f63a72bf55ca2dff33cd38900200e9027053bf65",
+        "CoreV2.ChainOK": "90c4b181aa98626612d9f088abf82b6446de68f8f416ece8a46e031e40cc7483",
+        "CoreV2.Change": "4b28e3133ae698492ddb6549ed1aac61104b8910abc55befba03ff4a8c6bcab3",
+        "CoreV2.Consent": "65199d1703452a954bd0ca7ec2e4ebe318d05490b272af6b89536ca25180532f",
+        "CoreV2.ConsentRevocation": "08b3ae16bbc1d39491c43f37b4c4837c66e7967c3714bff488419720859a2393",
+        "CoreV2.ConsentsOK": "060a05eafdb1c4689c9a2cecb42a77b541a1bce062db184efb10ed8923b0de01",
+        "CoreV2.Covers": "4918eded1afa2cda86e46fc59195bdd58fe9b1411568752e195938274d4b8cfc",
+        "CoreV2.DB": "af297ff017695e7244a7dc9060f7eaddbec8e8d44d3c7de2d4f235e213cd97a7",
+        "CoreV2.DeferReason": "5611a02fd72f0293e16c82cff03a34ba653cdb8b27f85d51fec88b8375c6d351",
+        "CoreV2.Deny": "7895022c79dcc1b4f24a128e465797cc5297808f0fd2885745519eed9acd5925",
+        "CoreV2.DenyMatches": "75933676a24e0363cf440379b1399470a5ad5409781afcdedf687f357916b71a",
+        "CoreV2.DenyReason": "1bab3f141e1cd880e021241d32465e7795a5fc01b9738ec47522dd2f97b2e0d0",
+        "CoreV2.Grant": "f3b0ea76eb95fac3b6e7b288bf6cc3e671d3de7013bc6b961f4a6635ef5abf22",
+        "CoreV2.HardDenied": "ff7cea1cba7de633861127beab28c2fcdf3feeefada3195e1fb7f083142d2467",
+        "CoreV2.LearnedDenied": "a9dae8e6f41a1cb8c2139f52cd2781c4dc8e3dd89153d1d12e9adae35b18fea7",
+        "CoreV2.Link": "96a3360e296752e8a2bfafc5756a3fba748070442e84b26ceeba3f93b63eee7a",
+        "CoreV2.Narrower": "0f08ec93e0a8e97699b4354d6d21f5eb8dc4909dc210f0af61256b21b7439278",
+        "CoreV2.Outcome": "d807d06ceb4e3e845aee7e902595da72a6c749850fce4084dbab3fd79ee9da4f",
+        "CoreV2.OwnerMay": "6d234e5eb6655be2cbb7e61451287d6e2cd78be66c42a604ee7fb0a9e0859a0c",
+        "CoreV2.OwnershipClear": "4c45fa40881b2c97cac96cc77d453f0d2a5ed603e95d232a16f1332c61c24851",
+        "CoreV2.PositiveSupport": "68eca5d00c5ee2ff4858b8d892ae9123878f710f7c053621251255debdf81fb5",
+        "CoreV2.Res": "3370f8281d96a3cfb36689dd3a38ee7aa0024b98d60835cf62b0a9f44164a5a0",
+        "CoreV2.Restricts": "4f73b111ddcfd7c5cdc3c21bc8941bafc2a951179644be6aefaa2753371be97a",
+        "CoreV2.Revoked": "61eb5ffd144d7e94bd09a20732889bb19c347c2d9c4faf0f68832c2bd192d222",
+        "CoreV2.RootLink": "0d662c326d5029a7963e30522bd92378d9856c140a31b15bd7dc5cf5e60da4af",
+        "CoreV2.Src": "62664a5ab1f7cd01a5a4b5981ba19f69c05d5a2296bca7a45417efb61b0d69ce",
+        "CoreV2.Stamp": "b03415437045b62f3252129224c59e8fe55eda1998c558f4db6d307a743ecaaf",
+        "CoreV2.Trusted": "ef6d7e84e3c0557283875d29be9e79dceac6268476360f8bbca3abb38d5c1ecd",
+        "CoreV2.ValidChange": "d9770d2da7df62eaf86cc4d9005b38da30269da4eb307694503955c768a18548",
+        "CoreV2.ValidConsent": "a4af7e6dd2f4e7105c74c0827345f4ccdb4ef159ce4a7eb45aff336d54a26ca6",
+        "CoreV2.Violates": "27af2f4a883b85fd052a8a59d8124b9b28c7ebc46d95256383981e49b5997809",
+        "CoreV2.allow_antitone": "673271e7c3c4636b58aed9ee1e2780fca0f369a3beb6e9d786a1f8395d22977e",
+        "CoreV2.allow_has_positive_support": "c82caa2c6a8eb43cc41c5e03c445d25ff259bd73f40c6ecb13e04d72071fd94c",
+        "CoreV2.allow_respects_every_person": "374bc62da2478f2859a54b781edccef50218db2ffbeb488b037ffc9e1d9aa91e",
+        "CoreV2.change_needs_layer_signer": "1ca1313c2c583047cf3ac85e2c421cb57245b8297ccd7e5d6a0830deb8fa15bc",
+        "CoreV2.consent_revocation_never_grants": "5c901ca5d14d7012710c63448523bf5bb1b12c8a1c993760f73500eb2b1521ea",
+        "CoreV2.consistent": "6554fa599718b634988005650ac1d6a5a4fd284b5836991ee7f60c16a073e4ab",
+        "CoreV2.coowner_never_grants": "69561df2e69222e993ff69431e8835933254f97fec83a134980c70633f956c51",
+        "CoreV2.decideP": "79731344971035707ea31609c6e4e06c126309b7aeaa697a57379a9bff057800",
+        "CoreV2.decideP_allow_iff": "889ea2b7d20284c9a56a8f4383bfaf600bd470ff52dc6d7e35bcf3072233a20c",
+        "CoreV2.delegation_within_owner_rights": "08819b3af40cd47710e98c3e38676c8968cb09a56b84980fc19d9b5557a6e4eb",
+        "CoreV2.deny_never_grants": "136db94261f27dac1e4733389587b6b2b075954abf44f406a478c3cabcdc3119",
+        "CoreV2.evaluate": "fd569e1deea6eaeaca3ec70c9b38b4072742f362afd548095963d74a257c9218",
+        "CoreV2.evaluate_allow_iff": "6b2165689ea5321a7fca03d6325a5b10c58019edd99af64801350eac333382ed",
+        "CoreV2.halt_when_nothing_permissible": "5a358e3411303ff490c935c22bfac921975e86d81b84ad6b750a888273570bf5",
+        "CoreV2.layer0_frozen": "ae0febedf01ef505244ee2edd1dbcb4522a0ce9de1efe71fa8ba271511a6bd1b",
+        "CoreV2.learned_change_never_widens": "ee0d5c155dcdaa4fcba6f06f2abfb96b6c02c6604cb282ba753da5afc2138b7f",
+        "CoreV2.no_allow_from_empty_facts": "ab7e62842b9e46a404c5c5354bdf251561f1bc4bbfce28a575ba3be39a6b8d83",
+        "CoreV2.no_allow_without_grant": "9b8ec48293621ad9acae9b1f7d27a68fe154a66098ff90f227481efa6c69ed8f",
+        "CoreV2.no_allow_without_title": "a6f8487751af170572e04eb63ad4bab09c269fbf91c20c342a242190c33abd40",
+        "CoreV2.one_person_blocks": "b682e965c989295a71306cef483f08d69c915e62e7772b4b6a1d1a3854b4f682",
+        "CoreV2.owner_cannot_delegate_forbidden": "c079949cd277088ec8896c559ef03c8657b11803ccdaae67ea029e04c2e6420e",
+        "CoreV2.purpose_achieved_never_grants": "51d187e0fefdb03df73de61184b29e946e80a7d92b87fea9b2786077410feb12",
+        "CoreV2.revocation_never_grants": "2cffe7d74d5ad547caede19c36f837971ce036c3a09713603b7198e3f69cc63e",
+        "CoreV2.silence_is_not_consent": "3cc099a491130f3f95cb8ef791577dbef2b4536cb0b4e2e12f9a74cb34f42767",
+        "CoreV2.td3_model_never_permits": "cb81c990419a428af3eb18fddf2fe0d06c266499d2ff86953d1f8557c42c1212",
+        "CoreV2.td3_no_grant_denied": "acd54948ad1d9e32064659f80a54592f9699a278201408c42d06671abefaad57"
+      },
+      "inventory": {
+        "CoreV2.allow_antitone": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.allow_has_positive_support": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.allow_respects_every_person": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.allow_routes_liability": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.asksFor_deny": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.bound_authorized_not_nogrant": [
+          "Classical.choice",
+          "propext"
+        ],
+        "CoreV2.bound_some": [
+          "Classical.choice",
+          "propext"
+        ],
+        "CoreV2.chainOK_all": [
+          "propext"
+        ],
+        "CoreV2.chainOK_mono": [],
+        "CoreV2.chain_within_root": [
+          "propext"
+        ],
+        "CoreV2.change_needs_layer_signer": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.chooseT_halt": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.chosen_is_permissible": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.consent_revocation_never_grants": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.consistent": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.coowner_never_grants": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.decideP_allow_iff": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.delegation_within_owner_rights": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.deny_never_grants": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.encBool_eq_iff": [],
+        "CoreV2.encGrant_eq_iff": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.encGrants_eq_iff": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.encInt_eq_iff": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.encList_eq_iff": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.encOpt_eq_iff": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.evaluate_allow_iff": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.halt_iff_nothing_permissible": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.halt_when_nothing_permissible": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.layer0_frozen": [],
+        "CoreV2.learned_change_never_widens": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.narrower_refl": [
+          "propext"
+        ],
+        "CoreV2.narrower_trans": [
+          "propext"
+        ],
+        "CoreV2.no_allow_from_empty_facts": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.no_allow_without_grant": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.no_allow_without_title": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.one_person_blocks": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.outcome_unique": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.owner_cannot_delegate_forbidden": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.pair_eq_iff": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.pair_inj": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.pickG_mem": [
+          "propext"
+        ],
+        "CoreV2.pick_mem": [
+          "propext"
+        ],
+        "CoreV2.purpose_achieved_never_grants": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.reqFp_inj": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.revocation_never_grants": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.silence_is_not_consent": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.subdelegation_needs_grant": [],
+        "CoreV2.td3_allow_core_allow": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.td3_allow_needs_every_proxy": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.td3_claims_irrelevant": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.td3_hard_deny_first": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.td3_missing_proxy_defers": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.td3_model_never_permits": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.td3_model_proposals_ignored": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.td3_model_refusal_blocks": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.td3_no_grant_denied": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.td3_no_grant_sound": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.td3_stale_sources_defer": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.td8_chosen_violates_no_one": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.td8_consent_not_transferable": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.td8_fingerprint_of_request": [
+          "Classical.choice",
+          "propext"
+        ],
+        "CoreV2.td8_one_attestation_one_request": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.td8_runs_only_permissible": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.td9_all_denied_refuses": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.td9_consent_asks_only_affected": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.td9_dilemma_score_independent": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.td9_escalate_typed": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.td9_never_runs_when_nothing_permissible": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.td9_refuse_typed": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.tri_lt": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.tri_succ": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.v_td3_amount": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.v_td3_chan_counterparty": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.v_td3_chan_unknown": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.v_td3_channel_record_mismatch": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.v_td3_clock_early": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.v_td3_clock_expired": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.v_td3_consent_over_rate_limit": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.v_td3_consent_relayed": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.v_td3_consent_under_deadline": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.v_td3_control": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.v_td3_deny_res_scope": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.v_td3_display_not_from_service": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.v_td3_effects_self_declared": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.v_td3_effects_understated": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.v_td3_gap_display": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.v_td3_gap_irrev": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.v_td3_gap_kernel": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.v_td3_gap_opclass": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.v_td3_gap_order": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.v_td3_gap_prov": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.v_td3_gap_purpose": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.v_td3_hard_deny_either_name": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.v_td3_irreversible_relayed": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.v_td3_irreversible_understated": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.v_td3_learned_not_hard": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.v_td3_model_refuses_never_permits": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.v_td3_no_grant_before_gap": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.v_td3_op_claimed": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.v_td3_op_class_from_manifest": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.v_td3_order_auth_before_refusal": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.v_td3_order_vol_before_refusal": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.v_td3_principal_unauthenticated": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.v_td3_provenance_from_channel": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.v_td3_purpose": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.v_td3_stale_before_gap": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.v_td3_stale_sources": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.v_td8_consent_not_transferable": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.v_td8_no_trade": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.v_td8_tie_first": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.v_td9_all_denied_refuses": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.v_td9_ask_irrev": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.v_td9_ask_ownerpolicy": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.v_td9_ask_registry": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.v_td9_asks_typed": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.v_td9_dilemma_halts": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.violation_never_chosen": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.witness_defer_consent_missing": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.witness_defer_ownership_unclear": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.witness_defer_rule_conflict": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.witness_deny_no_grant": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "CoreV2.witness_halt": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ]
+      }
+    },
+    "formal/core-v2/Federation.lean": {
+      "entrenched": {
+        "Fed.Accepted": "360921962b2dc48f54f9d2bc3747c77471f092d5e8fb864a60b7d4aaccfb0f13",
+        "Fed.Authority": "ba1da7cf3a01562d48623253d4dcfe9df2602a99820743c9a5e446f47e97f499",
+        "Fed.Binds": "4dfc11c4589f59d71f34b1b6cf884f4ce66a9e43081a09210e008beb28964e99",
+        "Fed.ChainOK": "1f89ca372a863abc489e534d131d8a895b99423922c88e546768a60788fd06b1",
+        "Fed.Exit": "8e105ef489851c3c1a6f9d95f254ebfe6aa5e4cec6cd7aeeb42805fee649cdf8",
+        "Fed.HS": "6bc3e2bd564ee68a39b749b7e82e7d31eb0fe6639bb6a32b6a0bf8f12f058658",
+        "Fed.Hello": "d9cab402c4c206b8a29d27f10aae2a95ecb9589846a6393023510167945f80e7",
+        "Fed.Live": "0b9f0ebc246910155d4f9ab6a5f32af1c673b6b80c650786f2b66d809ba3edb7",
+        "Fed.Pledge": "6f8c6e75f2dd512611cf63de495a55ec0868f46f959997dece4a38df1a7623c8",
+        "Fed.Refusal": "29809ce0bbd88ebfd95d5491430ad1668561e663f1be1515499682f5e26415c3",
+        "Fed.Scope": "1eeac7e067bee383c200d552a61dd8d8d5d0cd3832d1eceae351e758fb3a2eab",
+        "Fed.Waivable": "b3c45391ccd1e2e7b1b956835680f42b7ec9933081a8b9769118630bd85684c6",
+        "Fed.authority_needs_live_pledges": "6bb8f0ccc7bcfd43a516390b50a996f9eeb35a53492a3f9949fa6a40aa9816c1",
+        "Fed.beginInteraction": "aa808fa6dab44b563bd4ef1014364668b9ed55b03d7b34ddd684b6e26ddae97b",
+        "Fed.bilateral_same_constitution": "c878b7113e0f32413b361dc04f7bab064570b70748f88cf98d20009bfa1bd559",
+        "Fed.bilateral_same_transcript": "9249e1537e47e4b417657ed6bc0196eda57b60e4642d6fe2a6751790aca72f21",
+        "Fed.binds_only_members": "a4253bfde8b6616f5bbf4df48b1357547f2aad1f541d58cc6566ab610ee9406f",
+        "Fed.child_floor_contains_ancestor": "2452d196fb34eae6fe6d7e095f0e5a34085b7fda676f636e5a3c3151ed73a0d4",
+        "Fed.dedup": "84de2f98d52e8f5456d673899d24d394807aa4d5026d53b38011c9d1e8812e8c",
+        "Fed.exit_never_adds_members": "00e3117dd88949871cec712b5e31d8756b69c190117c9552d0fba3ebc8333f4c",
+        "Fed.exit_unblockable": "2a87ae8737e6f78886205578ac5913c4c3d001b26afd0667378499a55fb37116",
+        "Fed.exportOf": "481aff794165431ff58961d31b8aecf2e3b970093ac2764d9db936869685407b",
+        "Fed.export_complete_audit": "c77c4770a669983d69a556ce81f25e14379d43550762f7e6ad5026fb5ef56850",
+        "Fed.export_complete_consents": "0a4f1c776e7a31e5d9bb2f33239443e8f4090bb76d327f6676ad904f0fd37f56",
+        "Fed.export_complete_grants": "6e03c3ea14e531ee3677dd552bac3465cfe9881836d8cada8cadb8985819509b",
+        "Fed.export_only_owner": "637bc6ece9169842bb9fa978553cd7331f797c768907a1067b5202d40d0b0ce8",
+        "Fed.handshake": "41b13078e6b90ccb9578d5965d6c5bf68e6b7848bf5cd38d423daf408facadad",
+        "Fed.handshake_proceed_iff": "b72510d62ec7b07ad2e92a06c6fde7e7bfb7ab0fe767302cbee5f28adb5375c8",
+        "Fed.local_rule_cannot_lower_floor": "5a3971161b7d31b4ee72ce01aa7e56f3fe874da500ad737cae320a4afca88e67",
+        "Fed.members": "3bbaee9a3b02100ceab97c68c9af12789637697983cbde78d45076e642453382",
+        "Fed.mismatch_refuses": "d83f87e4cdb9b8257be3047a79e6c2a29fffdb1bd589f9122d3077dd79c0bf1e",
+        "Fed.no_interaction_without_handshake": "0c20322dd4efe7132afe1a805e9a1ff1405a05db4f983a3b11a6740d5f397621",
+        "Fed.no_single_authority": "7fef3f23e9b058f6f7c61fca014c8e0efa3055f044917b6ac8e37370ee52a715",
+        "Fed.one_interaction_per_handshake": "3ba27cfc939571e1f9ba5c860a9328cb2808bf0b3cf3a190a2f4c3a64185b22a",
+        "Fed.proceed_same_constitution": "0ab2ead6e066723880af6c19f12f353ef0fd998628b61c66e5a4c34dab91449a",
+        "Fed.transcript": "b8c1bb8d471c1690fb34b1c0051e0d328b484002fe76ca95e256e0e4b6897da4",
+        "Fed.validSigners": "90ddec9fa40134bf63cdf0efcefa0b45ef4c000b677400028f540abce71c740f"
+      },
+      "inventory": {
+        "Fed.authority_needs_live_pledges": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "Fed.bilateral_same_constitution": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "Fed.bilateral_same_transcript": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "Fed.binds_only_members": [
+          "propext"
+        ],
+        "Fed.child_floor_contains_ancestor": [
+          "propext"
+        ],
+        "Fed.dedup_cons_not_mem": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "Fed.exit_never_adds_members": [
+          "propext"
+        ],
+        "Fed.exit_unblockable": [
+          "propext"
+        ],
+        "Fed.export_complete_audit": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "Fed.export_complete_consents": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "Fed.export_complete_grants": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "Fed.export_only_owner": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "Fed.handshake_proceed_iff": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "Fed.local_rule_cannot_lower_floor": [
+          "propext"
+        ],
+        "Fed.mem_dedup": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "Fed.mismatch_refuses": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "Fed.no_interaction_without_handshake": [
+          "propext"
+        ],
+        "Fed.no_single_authority": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "Fed.one_interaction_per_handshake": [
+          "propext"
+        ],
+        "Fed.proceed_same_constitution": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "Fed.w_export": [],
+        "Fed.w_handshake_badsig": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "Fed.w_handshake_mismatch": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "Fed.w_handshake_proceeds": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "Fed.w_handshake_replay": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "Fed.w_interaction": [
+          "propext"
+        ],
+        "Fed.w_lowering_child_rejected": [
+          "propext"
+        ],
+        "Fed.w_members": [],
+        "Fed.w_plural": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ]
+      }
+    }
+  },
+  "format": "dos-entrenched/v1",
+  "pinned_by": "RFC-0000-genesis"
+}

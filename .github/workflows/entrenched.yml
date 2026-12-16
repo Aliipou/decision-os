@@ -1,0 +1,36 @@
+name: entrenched
+
+# Entrenched core of Formal Core v2 (decision E42, design/amendment.md). Fails if an axiom is
+# added, the axiom ceiling is raised, an entrenched definition (veto clauses, the closed
+# veto-reason list, rights non-votability, handshake and scope rules) changes, a pinned
+# theorem disappears or uses a new axiom, or a theorem is not in the pinned inventory.
+# The mutant job proves the gate catches each of these.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  LEAN_VERSION: "4.36.0"
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install Lean
+        run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+            | sh -s -- -y --default-toolchain "leanprover/lean4:v${LEAN_VERSION}"
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Entrenched core and axiom inventory unchanged
+        run: python3 scripts/entrenched_gate.py --lean lean check
+      - name: Gate mutants are all killed
+        run: python3 scripts/entrenched_gate_mutants.py --lean lean
