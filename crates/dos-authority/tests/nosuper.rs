@@ -80,9 +80,16 @@ fn sov(
 
 #[test]
 fn operator_root_over_an_owners_object_is_refused() {
-    let c = issue_root(&operator(), &grant("agent:x", &["files:alice/*"], &X, FAR, 1)).unwrap();
+    let c = issue_root(
+        &operator(),
+        &grant("agent:x", &["files:alice/*"], &X, FAR, 1),
+    )
+    .unwrap();
     // The owner-domain check alone accepts it (domain `*`): the gap this closes.
-    assert!(dos_authority::verify_chain_owned(&[c.clone()], &Anchors, &Revs::clean(), NOW).is_ok());
+    assert!(
+        dos_authority::verify_chain_owned(std::slice::from_ref(&c), &Anchors, &Revs::clean(), NOW)
+            .is_ok()
+    );
     assert_eq!(
         sov(&[c], "files:alice/diary.txt").err(),
         Some(SovereigntyError::PrivilegedOverride(Role::Operator))
@@ -91,7 +98,11 @@ fn operator_root_over_an_owners_object_is_refused() {
 
 #[test]
 fn owner_root_is_accepted_and_operator_may_act_only_as_owners_delegate() {
-    let c0 = issue_root(&root(), &grant(&kid_of(&operator()), &["files:alice/*"], &DX, FAR, 1)).unwrap();
+    let c0 = issue_root(
+        &root(),
+        &grant(&kid_of(&operator()), &["files:alice/*"], &DX, FAR, 1),
+    )
+    .unwrap();
     let c1 = delegate(
         &c0,
         &operator(),
@@ -116,17 +127,29 @@ fn operator_owns_its_own_objects_only() {
 #[test]
 fn unknown_owner_defers_and_store_error_refuses() {
     let c = issue_root(&operator(), &grant("agent:x", &["misc:thing"], &X, FAR, 1)).unwrap();
-    let e = sov(&[c.clone()], "misc:thing").err().unwrap();
+    let e = sov(std::slice::from_ref(&c), "misc:thing").err().unwrap();
     assert_eq!(e, SovereigntyError::OwnerUnknown);
     assert_eq!(e.verdict(), Verdict::Defer);
-    let r = verify_chain_sovereign(&[c], &Anchors, &Revs::clean(), &Failing, &Infra, "misc:thing", NOW);
+    let r = verify_chain_sovereign(
+        &[c],
+        &Anchors,
+        &Revs::clean(),
+        &Failing,
+        &Infra,
+        "misc:thing",
+        NOW,
+    );
     assert_eq!(r.err(), Some(SovereigntyError::StoreUnavailable));
 }
 
 #[test]
 fn pdp_with_sovereignty_never_allows_an_operator_override() {
     let pdp = BuiltinPdp::new(Vec::new(), false);
-    let c = issue_root(&operator(), &grant("agent:x", &["files:alice/*"], &X, FAR, 1)).unwrap();
+    let c = issue_root(
+        &operator(),
+        &grant("agent:x", &["files:alice/*"], &X, FAR, 1),
+    )
+    .unwrap();
     let req = Request {
         actor: "agent:x",
         resource: "files:alice/diary.txt",
@@ -137,11 +160,27 @@ fn pdp_with_sovereignty_never_allows_an_operator_override() {
     };
     // The plain owned PDP allows it; the sovereign one denies it.
     assert_eq!(
-        pdp.decide_owned(&[c.clone()], &req, &Anchors, &Revs::clean(), NOW).verdict,
+        pdp.decide_owned(
+            std::slice::from_ref(&c),
+            &req,
+            &Anchors,
+            &Revs::clean(),
+            NOW
+        )
+        .verdict,
         Verdict::Allow
     );
     assert_eq!(
-        decide_sovereign(&pdp, &[c], &req, &Anchors, &Revs::clean(), &Owners, &Infra, NOW),
+        decide_sovereign(
+            &pdp,
+            &[c],
+            &req,
+            &Anchors,
+            &Revs::clean(),
+            &Owners,
+            &Infra,
+            NOW
+        ),
         (Verdict::Deny, "privileged_override")
     );
 }
@@ -179,7 +218,16 @@ fn signed(
     from: i64,
     to: i64,
 ) -> (Vec<u8>, String) {
-    let b = attestation_bytes(kind, person, "files:alice/diary.txt", value, from, to, &kid_of(signer)).unwrap();
+    let b = attestation_bytes(
+        kind,
+        person,
+        "files:alice/diary.txt",
+        value,
+        from,
+        to,
+        &kid_of(signer),
+    )
+    .unwrap();
     let s = signer.sign(Domain::Consent, &b).to_hex();
     (b, s)
 }
@@ -193,7 +241,10 @@ fn consent_only_from_the_person_never_from_the_operator() {
     let alice = kid_of(&key(ALICE));
     let (b, s) = signed(&key(ALICE), FactKind::ConsentGiven, &alice, true, 0, FAR);
     let a = check(&b, &s).unwrap();
-    assert_eq!((a.kind(), a.value(), a.person()), (FactKind::ConsentGiven, true, alice.as_str()));
+    assert_eq!(
+        (a.kind(), a.value(), a.person()),
+        (FactKind::ConsentGiven, true, alice.as_str())
+    );
     // The operator signs "alice consented": refused as an infrastructure issuer.
     let (b, s) = signed(&operator(), FactKind::ConsentGiven, &alice, true, 0, FAR);
     assert_eq!(check(&b, &s), Err(AttestError::PrivilegedIssuer));
@@ -207,7 +258,14 @@ fn ownership_only_from_the_registry_never_from_the_operator() {
     let alice = kid_of(&key(ALICE));
     let (b, s) = signed(&key(REGISTRY), FactKind::IsOwner, &alice, true, 0, FAR);
     assert!(check(&b, &s).is_ok());
-    let (b, s) = signed(&operator(), FactKind::IsOwner, &kid_of(&operator()), true, 0, FAR);
+    let (b, s) = signed(
+        &operator(),
+        FactKind::IsOwner,
+        &kid_of(&operator()),
+        true,
+        0,
+        FAR,
+    );
     assert_eq!(check(&b, &s), Err(AttestError::PrivilegedIssuer));
     let (b, s) = signed(&key(99), FactKind::IsThirdParty, &alice, false, 0, FAR);
     assert_eq!(check(&b, &s), Err(AttestError::NotAuthoritative));
@@ -221,13 +279,27 @@ fn attestation_is_strict() {
     let other = key(REGISTRY).sign(Domain::Decision, &b).to_hex();
     assert_eq!(check(&b, &other), Err(AttestError::BadSignature));
     // A flipped value under the old signature.
-    let flipped = String::from_utf8(b.clone()).unwrap().replace("\"value\":true", "\"value\":false");
-    assert_eq!(check(flipped.as_bytes(), &s), Err(AttestError::BadSignature));
+    let flipped = String::from_utf8(b.clone())
+        .unwrap()
+        .replace("\"value\":true", "\"value\":false");
+    assert_eq!(
+        check(flipped.as_bytes(), &s),
+        Err(AttestError::BadSignature)
+    );
     // An extra member.
-    let extra = String::from_utf8(b.clone()).unwrap().replacen('{', "{\"admin\":true,", 1);
+    let extra = String::from_utf8(b.clone())
+        .unwrap()
+        .replacen('{', "{\"admin\":true,", 1);
     assert_eq!(check(extra.as_bytes(), &s), Err(AttestError::Malformed));
     // Time window.
-    let (b2, s2) = signed(&key(REGISTRY), FactKind::IsOwner, &alice, true, NOW + 1, FAR);
+    let (b2, s2) = signed(
+        &key(REGISTRY),
+        FactKind::IsOwner,
+        &alice,
+        true,
+        NOW + 1,
+        FAR,
+    );
     assert_eq!(check(&b2, &s2), Err(AttestError::NotYetValid));
     let (b3, s3) = signed(&key(REGISTRY), FactKind::IsOwner, &alice, true, 0, NOW);
     assert_eq!(check(&b3, &s3), Err(AttestError::Expired));
@@ -243,11 +315,23 @@ fn model_asserted_or_unattested_facts_defer() {
     for v in [true, false] {
         let g = gate(&[
             Input::Attested(&a),
-            Input::ModelAsserted { kind: FactKind::ConsentGiven, value: v },
+            Input::ModelAsserted {
+                kind: FactKind::ConsentGiven,
+                value: v,
+            },
         ]);
         assert_eq!(g.verdict(), Some(Verdict::Defer));
-        let g = gate(&[Input::Unattested { kind: FactKind::IsThirdParty, value: v }]);
-        assert_eq!(g, Gate::Defer { kind: FactKind::IsThirdParty, code: "fact_unattested" });
+        let g = gate(&[Input::Unattested {
+            kind: FactKind::IsThirdParty,
+            value: v,
+        }]);
+        assert_eq!(
+            g,
+            Gate::Defer {
+                kind: FactKind::IsThirdParty,
+                code: "fact_unattested"
+            }
+        );
     }
 }
 

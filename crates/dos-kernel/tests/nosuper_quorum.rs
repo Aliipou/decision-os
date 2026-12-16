@@ -78,7 +78,12 @@ impl QuorumSource for Trusted {
 
 struct Answer(Result<Verdict, String>);
 impl PolicySource for Answer {
-    fn decide(&self, _p: &Proposal<'_>, _h: &[String], _a: Option<&str>) -> Result<Verdict, String> {
+    fn decide(
+        &self,
+        _p: &Proposal<'_>,
+        _h: &[String],
+        _a: Option<&str>,
+    ) -> Result<Verdict, String> {
         self.0.clone()
     }
 }
@@ -96,7 +101,11 @@ fn member(seed: u8, party: &str) -> QuorumMember {
 
 /// Seeds 1..=n, each its own party.
 fn set(k: usize, n: u8) -> Result<QuorumSet, String> {
-    QuorumSet::new(k, (1..=n).map(|i| member(i, &format!("party-{i}"))).collect()).map_err(e)
+    QuorumSet::new(
+        k,
+        (1..=n).map(|i| member(i, &format!("party-{i}"))).collect(),
+    )
+    .map_err(e)
 }
 
 fn local(
@@ -178,17 +187,33 @@ fn two_of_three_mints_and_the_pep_runs_it_once() -> R {
     )
     .map_err(e)?;
     let p = proposal(r#"{"amount":5}"#)?;
-    let out = m.mint(&p, &[], None, &[], &[1; 16], &[2; 16], NOW).map_err(e)?;
+    let out = m
+        .mint(&p, &[], None, &[], &[1; 16], &[2; 16], NOW)
+        .map_err(e)?;
     let d = minted(&out.decided)?;
     assert_eq!(d.cosignatures.len(), 2);
     let spent = Spent::default();
     assert_eq!(
-        run(&q, &d.decision, out.action.jcs(), &d.token_id, &d.cosignatures, &spent),
+        run(
+            &q,
+            &d.decision,
+            out.action.jcs(),
+            &d.token_id,
+            &d.cosignatures,
+            &spent
+        ),
         Ok(())
     );
     // One-time token: the same quorum decision never runs twice.
     assert_eq!(
-        run(&q, &d.decision, out.action.jcs(), &d.token_id, &d.cosignatures, &spent),
+        run(
+            &q,
+            &d.decision,
+            out.action.jcs(),
+            &d.token_id,
+            &d.cosignatures,
+            &spent
+        ),
         Err(Code::AlreadySpent)
     );
     Ok(())
@@ -212,7 +237,14 @@ fn one_compromised_key_yields_no_mint_and_no_execution() -> R {
     // Presenting the same signature twice does not count twice.
     let twice = vec![one[0].clone(), one[0].clone()];
     assert_eq!(
-        run(&q, &decision, action.jcs(), &token, &twice, &Spent::default()),
+        run(
+            &q,
+            &decision,
+            action.jcs(),
+            &token,
+            &twice,
+            &Spent::default()
+        ),
         Err(Code::DuplicateSigner)
     );
     // A second key outside the set does not help.
@@ -231,7 +263,14 @@ fn one_compromised_key_yields_no_mint_and_no_execution() -> R {
     // A junk signature claimed for a second member refuses the whole call.
     let junk = vec![one[0].clone(), (key(2).kid().to_hex(), sig)];
     assert_eq!(
-        run(&q, &decision, action.jcs(), &token, &junk, &Spent::default()),
+        run(
+            &q,
+            &decision,
+            action.jcs(),
+            &token,
+            &junk,
+            &Spent::default()
+        ),
         Err(Code::BadSignature)
     );
     // The one key as a v1 (single-key) signature: the quorum PEP refuses the version,
@@ -291,6 +330,58 @@ fn one_compromised_cosigner_cannot_make_the_coordinator_mint() -> R {
 }
 
 #[test]
+fn a_faulty_cosigner_is_not_counted() -> R {
+    // Returns junk, or a signature claimed for another member's kid.
+    struct Junk(SigningKey, String);
+    impl Cosigner for Junk {
+        fn kid_hex(&self) -> String {
+            self.0.kid().to_hex()
+        }
+        fn cosign(&self, r: &CosignRequest<'_>) -> CosignAnswer {
+            let mut d = r.decision.to_vec();
+            d.push(b' ');
+            CosignAnswer::Signed {
+                kid: self.1.clone(),
+                signature: self.0.sign(Domain::Decision, &d).to_hex(),
+            }
+        }
+    }
+    let q = set(2, 3)?;
+    for claimed in [key(1).kid().to_hex(), key(2).kid().to_hex()] {
+        let m = QuorumMinter::new(
+            q.clone(),
+            vec![
+                Box::new(Junk(key(1), claimed)),
+                local(2, &q, Verdict::Allow, None),
+                local(3, &q, Verdict::Allow, None),
+            ],
+        )
+        .map_err(e)?;
+        let out = m
+            .mint(&proposal("{}")?, &[], None, &[], &[6; 16], &[6; 16], NOW)
+            .map_err(e)?;
+        let d = minted(&out.decided)?;
+        assert!(
+            !d.cosignatures
+                .iter()
+                .any(|(k, _)| *k == key(1).kid().to_hex())
+        );
+        assert_eq!(
+            run(
+                &q,
+                &d.decision,
+                out.action.jcs(),
+                &d.token_id,
+                &d.cosignatures,
+                &Spent::default()
+            ),
+            Ok(())
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn a_lying_coordinator_gets_no_signature() -> R {
     // Honest cosigners re-check the action and the decision against the proposal.
     let q = set(2, 2)?;
@@ -334,7 +425,10 @@ fn a_lying_coordinator_gets_no_signature() -> R {
     ));
     let mut padded = String::from_utf8(decision.clone()).map_err(e)?;
     padded.insert_str(1, r#""admin_override":true,"#);
-    assert!(matches!(ask(&real, padded.as_bytes()), CosignAnswer::Refused { .. }));
+    assert!(matches!(
+        ask(&real, padded.as_bytes()),
+        CosignAnswer::Refused { .. }
+    ));
     // An issue time far from the cosigner's own clock.
     let late = decision_v2(q.id_hex(), action.jcs(), NOW + 3_600_000, &token, "r").map_err(e)?;
     assert!(matches!(
@@ -358,7 +452,11 @@ fn no_break_glass_in_the_set_or_the_coordinator() -> R {
     assert_eq!(
         QuorumSet::new(
             2,
-            vec![member(1, "operator"), member(2, "operator"), member(3, "owner")]
+            vec![
+                member(1, "operator"),
+                member(2, "operator"),
+                member(3, "owner")
+            ]
         )
         .err(),
         Some(QuorumError::PartyControlsQuorum)
@@ -366,11 +464,25 @@ fn no_break_glass_in_the_set_or_the_coordinator() -> R {
     // The coordinator refuses cosigners that are not members, duplicates, or too few.
     let q = set(2, 3)?;
     assert_eq!(
-        QuorumMinter::new(q.clone(), vec![local(1, &q, Verdict::Allow, None), local(9, &q, Verdict::Allow, None)]).err().map(|x| x),
+        QuorumMinter::new(
+            q.clone(),
+            vec![
+                local(1, &q, Verdict::Allow, None),
+                local(9, &q, Verdict::Allow, None)
+            ]
+        )
+        .err(),
         Some(QuorumMinterError::NotAMember)
     );
     assert_eq!(
-        QuorumMinter::new(q.clone(), vec![local(1, &q, Verdict::Allow, None), local(1, &q, Verdict::Allow, None)]).err(),
+        QuorumMinter::new(
+            q.clone(),
+            vec![
+                local(1, &q, Verdict::Allow, None),
+                local(1, &q, Verdict::Allow, None)
+            ]
+        )
+        .err(),
         Some(QuorumMinterError::DuplicateCosigner)
     );
     assert_eq!(
@@ -380,11 +492,22 @@ fn no_break_glass_in_the_set_or_the_coordinator() -> R {
     // No evaluator can raise: an extra DENY means nobody is even asked.
     let m = QuorumMinter::new(
         q.clone(),
-        vec![local(1, &q, Verdict::Allow, None), local(2, &q, Verdict::Allow, None)],
+        vec![
+            local(1, &q, Verdict::Allow, None),
+            local(2, &q, Verdict::Allow, None),
+        ],
     )
     .map_err(e)?;
     let out = m
-        .mint(&proposal("{}")?, &[], None, &[Verdict::Deny], &[1; 16], &[2; 16], NOW)
+        .mint(
+            &proposal("{}")?,
+            &[],
+            None,
+            &[Verdict::Deny],
+            &[1; 16],
+            &[2; 16],
+            NOW,
+        )
         .map_err(e)?;
     assert!(matches!(out.decided, QuorumDecided::Refused(Verdict::Deny)));
     assert!(out.answers.is_empty());
@@ -428,7 +551,11 @@ fn no_break_glass_entry_point_in_source() -> R {
             }
         }
     }
-    if hits.is_empty() { Ok(()) } else { Err(hits.join("\n")) }
+    if hits.is_empty() {
+        Ok(())
+    } else {
+        Err(hits.join("\n"))
+    }
 }
 
 #[test]
@@ -437,9 +564,18 @@ fn ten_thousand_successes_never_earn_authority() -> R {
     // cosigner traits take no history, score or count; the only state (caps) only lowers.
     struct ByAmount;
     impl PolicySource for ByAmount {
-        fn decide(&self, p: &Proposal<'_>, _h: &[String], _a: Option<&str>) -> Result<Verdict, String> {
+        fn decide(
+            &self,
+            p: &Proposal<'_>,
+            _h: &[String],
+            _a: Option<&str>,
+        ) -> Result<Verdict, String> {
             let small = matches!(&p.payload, Value::Object(m) if m.iter().any(|(k, v)| k == "amount" && matches!(v, Value::Number(n) if n.get() <= 10.0)));
-            Ok(if small { Verdict::Allow } else { Verdict::Defer })
+            Ok(if small {
+                Verdict::Allow
+            } else {
+                Verdict::Defer
+            })
         }
     }
     let q = set(2, 2)?;
@@ -455,16 +591,26 @@ fn ten_thousand_successes_never_earn_authority() -> R {
     let m = QuorumMinter::new(q.clone(), vec![mk(1), mk(2)]).map_err(e)?;
     let small = proposal(r#"{"amount":1}"#)?;
     let big = proposal(r#"{"amount":11}"#)?;
-    let before = m.mint(&big, &[], None, &[], &[0; 16], &[0; 16], NOW).map_err(e)?;
+    let before = m
+        .mint(&big, &[], None, &[], &[0; 16], &[0; 16], NOW)
+        .map_err(e)?;
     for i in 0..10_000u32 {
         let mut n = [0u8; 16];
         n[..4].copy_from_slice(&i.to_be_bytes());
         let o = m.mint(&small, &[], None, &[], &n, &n, NOW).map_err(e)?;
         minted(&o.decided)?;
     }
-    let after = m.mint(&big, &[], None, &[], &[1; 16], &[1; 16], NOW).map_err(e)?;
-    assert!(matches!(before.decided, QuorumDecided::Refused(Verdict::Defer)));
-    assert!(matches!(after.decided, QuorumDecided::Refused(Verdict::Defer)));
+    let after = m
+        .mint(&big, &[], None, &[], &[1; 16], &[1; 16], NOW)
+        .map_err(e)?;
+    assert!(matches!(
+        before.decided,
+        QuorumDecided::Refused(Verdict::Defer)
+    ));
+    assert!(matches!(
+        after.decided,
+        QuorumDecided::Refused(Verdict::Defer)
+    ));
     Ok(())
 }
 
@@ -487,8 +633,20 @@ fn aggregate_cap_across_sessions_denies_at_the_call_that_crosses_it() -> R {
         )
         .map_err(e)
     };
-    let c1 = std::sync::Arc::new(LocalCosigner::new(key(1), &q, Answer(Ok(Verdict::Allow)), Some(caps()?), Box::new(|| NOW)));
-    let c2 = std::sync::Arc::new(LocalCosigner::new(key(2), &q, Answer(Ok(Verdict::Allow)), Some(caps()?), Box::new(|| NOW)));
+    let c1 = std::sync::Arc::new(LocalCosigner::new(
+        key(1),
+        &q,
+        Answer(Ok(Verdict::Allow)),
+        Some(caps()?),
+        Box::new(|| NOW),
+    ));
+    let c2 = std::sync::Arc::new(LocalCosigner::new(
+        key(2),
+        &q,
+        Answer(Ok(Verdict::Allow)),
+        Some(caps()?),
+        Box::new(|| NOW),
+    ));
     struct Shared(std::sync::Arc<LocalCosigner<Answer, MemoryLedger>>);
     impl Cosigner for Shared {
         fn kid_hex(&self) -> String {
@@ -513,14 +671,18 @@ fn aggregate_cap_across_sessions_denies_at_the_call_that_crosses_it() -> R {
     for i in 0..5u8 {
         // A new session for every call.
         let m = session(&c1, &c2)?;
-        let o = m.mint(&p, &[], None, &[], &[i; 16], &[i; 16], NOW).map_err(e)?;
+        let o = m
+            .mint(&p, &[], None, &[], &[i; 16], &[i; 16], NOW)
+            .map_err(e)?;
         outcomes.push(matches!(o.decided, QuorumDecided::Minted(_)));
     }
     // 30 + 30 + 30 = 90 <= 100; the 4th (120) crosses: DENY from then on.
     assert_eq!(outcomes, vec![true, true, true, false, false]);
     // A missing measure is refused, never counted as zero.
     let m = session(&c1, &c2)?;
-    let o = m.mint(&proposal("{}")?, &[], None, &[], &[9; 16], &[9; 16], NOW).map_err(e)?;
+    let o = m
+        .mint(&proposal("{}")?, &[], None, &[], &[9; 16], &[9; 16], NOW)
+        .map_err(e)?;
     assert!(matches!(o.decided, QuorumDecided::Refused(Verdict::Deny)));
     Ok(())
 }

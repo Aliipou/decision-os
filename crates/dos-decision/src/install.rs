@@ -71,12 +71,24 @@ pub fn policy_digest(text: &str) -> String {
 }
 
 /// The bytes the owner signs (for the owner's tooling and tests).
-pub fn record_bytes(kind: &str, owner_kid_hex: &str, digest: &str, seq: u64, issued_at_ms: i64) -> Option<Vec<u8>> {
+pub fn record_bytes(
+    kind: &str,
+    owner_kid_hex: &str,
+    digest: &str,
+    seq: u64,
+    issued_at_ms: i64,
+) -> Option<Vec<u8>> {
     let n = |x: f64| Number::new(x).ok().map(Value::Number);
     let v = Value::Object(alloc::vec![
         ("type".to_string(), Value::String(kind.to_string())),
-        ("owner".to_string(), Value::String(owner_kid_hex.to_string())),
-        ("policy_sha256".to_string(), Value::String(digest.to_string())),
+        (
+            "owner".to_string(),
+            Value::String(owner_kid_hex.to_string())
+        ),
+        (
+            "policy_sha256".to_string(),
+            Value::String(digest.to_string())
+        ),
         ("seq".to_string(), n(seq as f64)?),
         ("issued_at_ms".to_string(), n(issued_at_ms as f64)?),
     ]);
@@ -137,7 +149,9 @@ impl PolicyRegistry {
             _ => Err(InstallError::Malformed),
         };
         let num = |k: &str| match m.iter().find(|(n, _)| n == k) {
-            Some((_, Value::Number(n))) if n.get() >= 0.0 && n.get().fract() == 0.0 && n.get() <= MAX_SAFE => {
+            Some((_, Value::Number(n)))
+                if n.get() >= 0.0 && n.get().fract() == 0.0 && n.get() <= MAX_SAFE =>
+            {
                 Ok(n.get() as u64)
             }
             _ => Err(InstallError::Malformed),
@@ -165,7 +179,12 @@ impl PolicyRegistry {
 
     /// Installs `policy_text` under an owner-signed install record. Replaces the previous
     /// policy only if every check passes; on any error nothing changes.
-    pub fn install(&mut self, record: &[u8], sig_hex: &str, policy_text: &str) -> Result<(), InstallError> {
+    pub fn install(
+        &mut self,
+        record: &[u8],
+        sig_hex: &str,
+        policy_text: &str,
+    ) -> Result<(), InstallError> {
         let r = self.verify(record, sig_hex)?;
         if r.kind != INSTALL_TYPE {
             return Err(InstallError::WrongType);

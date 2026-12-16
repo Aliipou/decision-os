@@ -45,7 +45,10 @@ pub enum CosignAnswer {
     /// Signature (hex) over the decision bytes in domain `decision`, by key `kid` (hex).
     Signed { kid: String, signature: String },
     /// The cosigner refuses: its own verdict and a stable code.
-    Refused { verdict: Verdict, code: &'static str },
+    Refused {
+        verdict: Verdict,
+        code: &'static str,
+    },
     /// The cosigner could not answer (counts as no signature).
     Unavailable { code: &'static str },
 }
@@ -264,7 +267,8 @@ impl QuorumMinter {
         let mut seen: Vec<String> = Vec::new();
         for c in &cosigners {
             let kid = c.kid_hex();
-            let k = dos_core::sign::Kid::from_hex(&kid).map_err(|_| QuorumMinterError::NotAMember)?;
+            let k =
+                dos_core::sign::Kid::from_hex(&kid).map_err(|_| QuorumMinterError::NotAMember)?;
             if quorum.member_by_kid(&k).is_none() {
                 return Err(QuorumMinterError::NotAMember);
             }
@@ -295,7 +299,8 @@ impl QuorumMinter {
         let (Ok(vk), Ok(s)) = (VerifyingKey::from_bytes(&m.key), Signature::from_hex(sig)) else {
             return false;
         };
-        vk.verify_with_kid(Domain::Decision, decision, &s, &k).is_ok()
+        vk.verify_with_kid(Domain::Decision, decision, &s, &k)
+            .is_ok()
     }
 
     /// Builds the action and the v2 decision and asks cosigners, in order, until `k` have

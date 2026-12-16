@@ -13,13 +13,13 @@ extern crate alloc;
 
 pub mod anchor;
 pub mod attest;
-pub mod sovereign;
 pub mod cap;
 pub mod chain;
 pub mod error;
 pub mod mint;
 pub mod pdp;
 pub mod revocation;
+pub mod sovereign;
 
 pub use anchor::{OwnerKind, TrustAnchor, TrustAnchors};
 pub use cap::{CapId, Capability, Link, Right, RightSet, SignedCapability};

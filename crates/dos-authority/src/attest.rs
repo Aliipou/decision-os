@@ -46,7 +46,11 @@ pub enum FactKind {
 }
 
 impl FactKind {
-    pub const ALL: [FactKind; 3] = [FactKind::IsOwner, FactKind::ConsentGiven, FactKind::IsThirdParty];
+    pub const ALL: [FactKind; 3] = [
+        FactKind::IsOwner,
+        FactKind::ConsentGiven,
+        FactKind::IsThirdParty,
+    ];
 
     pub fn tag(self) -> &'static str {
         match self {
@@ -144,7 +148,7 @@ fn i(m: &[(String, Value)], k: &str) -> Result<i64, AttestError> {
     match m.iter().find(|(n, _)| n == k) {
         Some((_, Value::Number(n))) => {
             let f = n.get();
-            if f.fract() != 0.0 || f.abs() > MAX_SAFE {
+            if !(-MAX_SAFE..=MAX_SAFE).contains(&f) || (f as i64) as f64 != f {
                 return Err(AttestError::Malformed);
             }
             Ok(f as i64)
@@ -175,7 +179,11 @@ pub fn attestation_bytes(
     expires_at_ms: i64,
     issuer_kid_hex: &str,
 ) -> Option<Vec<u8>> {
-    let num = |x: i64| dos_core::canon::Number::new(x as f64).ok().map(Value::Number);
+    let num = |x: i64| {
+        dos_core::canon::Number::new(x as f64)
+            .ok()
+            .map(Value::Number)
+    };
     let v = Value::Object(alloc::vec![
         ("type".to_string(), Value::String(TYPE.to_string())),
         ("kind".to_string(), Value::String(kind.tag().to_string())),
@@ -184,7 +192,10 @@ pub fn attestation_bytes(
         ("value".to_string(), Value::Bool(value)),
         ("issued_at_ms".to_string(), num(issued_at_ms)?),
         ("expires_at_ms".to_string(), num(expires_at_ms)?),
-        ("issuer".to_string(), Value::String(issuer_kid_hex.to_string())),
+        (
+            "issuer".to_string(),
+            Value::String(issuer_kid_hex.to_string())
+        ),
     ]);
     to_jcs(&v).ok()
 }
@@ -253,7 +264,7 @@ where
                 .map_err(|_| AttestError::StoreUnavailable)?;
             *keys
                 .iter()
-                .find(|k| VerifyingKey::from_bytes(*k).is_ok_and(|vk| vk.kid() == issuer_kid))
+                .find(|k| VerifyingKey::from_bytes(k).is_ok_and(|vk| vk.kid() == issuer_kid))
                 .ok_or(AttestError::NotAuthoritative)?
         }
     };
@@ -296,10 +307,7 @@ pub enum Gate<'a> {
     /// Every input attested: the facts the decision may read.
     Facts(Vec<&'a Attested>),
     /// DEFER: the first input that is not attested.
-    Defer {
-        kind: FactKind,
-        code: &'static str,
-    },
+    Defer { kind: FactKind, code: &'static str },
 }
 
 impl Gate<'_> {

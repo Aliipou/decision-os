@@ -43,7 +43,10 @@ fn file_written_by_one_agent_cannot_be_read_by_another() {
 #[test]
 fn exact_http_origin_and_locator_free_media_are_objects() {
     let g = FlowGuard::new(MemoryFlowLedger::default(), None);
-    let post = objects_of("http", &v(r#"{"url":"https://paste.example/x1","body":"hi"}"#));
+    let post = objects_of(
+        "http",
+        &v(r#"{"url":"https://paste.example/x1","body":"hi"}"#),
+    );
     g.check("agent:a", Access::Write, &post, NOW).unwrap();
     let get = objects_of("http", &v(r#"{"url":"https://paste.example/x1"}"#));
     assert!(g.check("agent:b", Access::Read, &get, NOW).is_err());
@@ -51,7 +54,10 @@ fn exact_http_origin_and_locator_free_media_are_objects() {
     let set = objects_of("clip", &v(r#"{"text":"hi"}"#));
     assert_eq!(set, vec!["clip:".to_string()]);
     g.check("agent:a", Access::Write, &set, NOW).unwrap();
-    assert!(g.check("agent:b", Access::Read, &objects_of("clip", &v("{}")), NOW).is_err());
+    assert!(
+        g.check("agent:b", Access::Read, &objects_of("clip", &v("{}")), NOW)
+            .is_err()
+    );
 }
 
 #[test]
@@ -69,14 +75,21 @@ fn owner_authorised_channel_is_allowed_and_reported() {
     let bad = op.sign(Domain::Consent, &b).to_hex();
     assert_eq!(ch.add(&b, &bad), Err(GrantError::BadSignature));
     let b_op = channel_grant_bytes(&op.kid().to_hex(), &grant).unwrap();
-    assert_eq!(ch.add(&b_op, &op.sign(Domain::Consent, &b_op).to_hex()), Err(GrantError::NotOwner));
-    ch.add(&b, &owner().sign(Domain::Consent, &b).to_hex()).unwrap();
+    assert_eq!(
+        ch.add(&b_op, &op.sign(Domain::Consent, &b_op).to_hex()),
+        Err(GrantError::NotOwner)
+    );
+    ch.add(&b, &owner().sign(Domain::Consent, &b).to_hex())
+        .unwrap();
     let g = FlowGuard::new(MemoryFlowLedger::default(), Some(ch));
     let o = objects_of("fs", &v(r#"{"path":"/shared/report"}"#));
     g.check("agent:a", Access::Write, &o, NOW).unwrap();
     let c = g.check("agent:b", Access::Read, &o, NOW).unwrap();
     assert_eq!(c.len(), 1);
-    assert_eq!((c[0].from.as_str(), c[0].to.as_str()), ("agent:a", "agent:b"));
+    assert_eq!(
+        (c[0].from.as_str(), c[0].to.as_str()),
+        ("agent:a", "agent:b")
+    );
     // Not the reverse direction, not outside the prefix, not after expiry.
     g.check("agent:b", Access::Write, &o, NOW).unwrap();
     assert!(g.check("agent:a", Access::Read, &o, NOW).is_err());

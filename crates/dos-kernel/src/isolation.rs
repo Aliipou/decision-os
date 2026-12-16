@@ -24,8 +24,20 @@ use dos_core::store::StoreError;
 
 /// Argument names that name a shared object.
 pub const LOCATOR_KEYS: [&str; 14] = [
-    "path", "uri", "url", "file", "filename", "key", "name", "channel", "topic", "repo", "to",
-    "destination", "source", "queue",
+    "path",
+    "uri",
+    "url",
+    "file",
+    "filename",
+    "key",
+    "name",
+    "channel",
+    "topic",
+    "repo",
+    "to",
+    "destination",
+    "source",
+    "queue",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,7 +109,14 @@ pub struct ChannelGrant {
 }
 
 const GRANT_TYPE: &str = "channel-grant/v1";
-const GRANT_FIELDS: [&str; 6] = ["type", "owner", "from", "to", "object_prefix", "expires_at_ms"];
+const GRANT_FIELDS: [&str; 6] = [
+    "type",
+    "owner",
+    "from",
+    "to",
+    "object_prefix",
+    "expires_at_ms",
+];
 
 /// The bytes the owner signs for a channel grant (domain `consent`).
 pub fn channel_grant_bytes(owner_kid_hex: &str, g: &ChannelGrant) -> Option<Vec<u8>> {
@@ -106,7 +125,10 @@ pub fn channel_grant_bytes(owner_kid_hex: &str, g: &ChannelGrant) -> Option<Vec<
         ("owner".into(), Value::String(owner_kid_hex.into())),
         ("from".into(), Value::String(g.from.clone())),
         ("to".into(), Value::String(g.to.clone())),
-        ("object_prefix".into(), Value::String(g.object_prefix.clone())),
+        (
+            "object_prefix".into(),
+            Value::String(g.object_prefix.clone()),
+        ),
         (
             "expires_at_ms".into(),
             Value::Number(Number::new(g.expires_at_ms as f64).ok()?),
@@ -148,7 +170,9 @@ impl OwnerChannels {
         let Value::Object(m) = &v else {
             return Err(GrantError::Malformed);
         };
-        if m.len() != GRANT_FIELDS.len() || !m.iter().all(|(k, _)| GRANT_FIELDS.contains(&k.as_str())) {
+        if m.len() != GRANT_FIELDS.len()
+            || !m.iter().all(|(k, _)| GRANT_FIELDS.contains(&k.as_str()))
+        {
             return Err(GrantError::Malformed);
         }
         let st = |k: &str| match m.iter().find(|(n, _)| n == k) {
@@ -187,7 +211,10 @@ impl OwnerChannels {
     fn authorised(&self, from: &str, to: &str, object: &str, now: i64) -> Result<bool, StoreError> {
         let g = self.grants.lock().map_err(|_| StoreError::Unavailable)?;
         Ok(g.iter().any(|g| {
-            g.from == from && g.to == to && object.starts_with(&g.object_prefix) && now < g.expires_at_ms
+            g.from == from
+                && g.to == to
+                && object.starts_with(&g.object_prefix)
+                && now < g.expires_at_ms
         }))
     }
 }
@@ -196,7 +223,10 @@ impl OwnerChannels {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FlowRefusal {
     /// `session` would read `object` last written by `writer` without an owner grant.
-    CovertChannel { object: String, writer: String },
+    CovertChannel {
+        object: String,
+        writer: String,
+    },
     LedgerUnavailable,
     BadSession,
 }

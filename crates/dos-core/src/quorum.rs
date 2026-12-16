@@ -94,7 +94,7 @@ impl QuorumSet {
         if k > members.len() {
             return Err(QuorumError::ThresholdAboveMembers);
         }
-        members.sort_by(|a, b| a.key.cmp(&b.key));
+        members.sort_by_key(|m| m.key);
         let mut kids = Vec::with_capacity(members.len());
         for (i, m) in members.iter().enumerate() {
             if i > 0 && members.get(i - 1).map(|p| p.key) == Some(m.key) {
@@ -218,7 +218,9 @@ mod tests {
 
     fn m(seed: u8, party: &str) -> QuorumMember {
         QuorumMember {
-            key: SigningKey::from_bytes(&[seed; 32]).verifying_key().to_bytes(),
+            key: SigningKey::from_bytes(&[seed; 32])
+                .verifying_key()
+                .to_bytes(),
             party: party.to_string(),
         }
     }

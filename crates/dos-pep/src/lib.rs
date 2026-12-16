@@ -133,7 +133,11 @@ impl<'a, K: KeyStore, R: RevocationSource, S: SpentStore, A: AuditSink> Pep<'a, 
     where
         F: FnOnce(Permit<'_>) -> Result<T, E>,
     {
-        self.execute_checked(req, |now| check::run(self.keys, self.revocations, req, now), effect)
+        self.execute_checked(
+            req,
+            |now| check::run(self.keys, self.revocations, req, now),
+            effect,
+        )
     }
 
     /// Audit, spend once, run: shared by the v1 path and the quorum path (`quorum.rs`).

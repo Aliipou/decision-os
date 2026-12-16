@@ -17,7 +17,13 @@ fn operator() -> SigningKey {
     SigningKey::from_bytes(&[72; 32])
 }
 
-fn rec(signer: &SigningKey, named: &SigningKey, kind: &str, text: &str, seq: u64) -> (Vec<u8>, String) {
+fn rec(
+    signer: &SigningKey,
+    named: &SigningKey,
+    kind: &str,
+    text: &str,
+    seq: u64,
+) -> (Vec<u8>, String) {
     let b = record_bytes(kind, &named.kid().to_hex(), &policy_digest(text), seq, 1).unwrap();
     let s = signer.sign(Domain::Consent, &b).to_hex();
     (b, s)
@@ -33,7 +39,10 @@ fn owner_installs_and_revokes() {
     assert!(r.active().is_none());
     let (b, s) = rec(&owner(), &owner(), INSTALL_TYPE, POLICY, 1);
     r.install(&b, &s, POLICY).unwrap();
-    assert_eq!(r.active().map(|(d, _)| d.to_string()), Some(policy_digest(POLICY)));
+    assert_eq!(
+        r.active().map(|(d, _)| d.to_string()),
+        Some(policy_digest(POLICY))
+    );
     let (b, s) = rec(&owner(), &owner(), REVOKE_TYPE, POLICY, 2);
     r.revoke(&b, &s).unwrap();
     assert!(r.active().is_none());
@@ -80,9 +89,14 @@ fn owner_signed_install_binds_the_exact_text_and_no_replay() {
     assert!(r.active().is_none());
     // Extra member ("freeze": true) is refused even when otherwise valid-looking.
     let (b4, _) = rec(&owner(), &owner(), INSTALL_TYPE, POLICY, 4);
-    let padded = String::from_utf8(b4).unwrap().replacen('{', "{\"freeze\":true,", 1);
+    let padded = String::from_utf8(b4)
+        .unwrap()
+        .replacen('{', "{\"freeze\":true,", 1);
     let s4 = owner().sign(Domain::Consent, padded.as_bytes()).to_hex();
-    assert_eq!(r.install(padded.as_bytes(), &s4, POLICY), Err(InstallError::Malformed));
+    assert_eq!(
+        r.install(padded.as_bytes(), &s4, POLICY),
+        Err(InstallError::Malformed)
+    );
 }
 
 #[test]
