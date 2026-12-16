@@ -161,7 +161,7 @@ impl<P: PolicySource, L: BudgetLedger> LocalCosigner<P, L> {
         }
         // Its own clock, not the coordinator's.
         let now = (self.clock)();
-        if (issued - now).abs() > MAX_CLOCK_SKEW_MS {
+        if issued.abs_diff(now) > MAX_CLOCK_SKEW_MS.unsigned_abs() {
             return Err(refuse("clock_skew"));
         }
         // Its own policy.

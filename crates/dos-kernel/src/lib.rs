@@ -26,6 +26,7 @@ mod minter;
 pub use minter::{MintError, Minter, Minting, PolicySource};
 
 pub mod budget;
+pub mod isolation;
 pub mod quorum;
 pub use quorum::{
     CosignAnswer, CosignRequest, Cosigner, LocalCosigner, QuorumDecided, QuorumMinted,

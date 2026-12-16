@@ -12,6 +12,8 @@
 extern crate alloc;
 
 pub mod anchor;
+pub mod attest;
+pub mod sovereign;
 pub mod cap;
 pub mod chain;
 pub mod error;

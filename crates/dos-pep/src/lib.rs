@@ -141,7 +141,7 @@ impl<'a, K: KeyStore, R: RevocationSource, S: SpentStore, A: AuditSink> Pep<'a, 
     pub(crate) fn execute_checked<T, E, F>(
         &self,
         req: &Request<'_>,
-        check: impl FnOnce(i64) -> Result<check::Checked, Code>,
+        checks: impl FnOnce(i64) -> Result<check::Checked, Code>,
         effect: F,
     ) -> Result<Executed<T, E>, Refusal>
     where
@@ -149,7 +149,7 @@ impl<'a, K: KeyStore, R: RevocationSource, S: SpentStore, A: AuditSink> Pep<'a, 
     {
         let digests = Digests::of(req.decision, req.action, req.token_id);
         let now = self.clock(req.now_unix_ms);
-        let checked = check(now).map_err(|code| self.refuse(code, now, &digests))?;
+        let checked = checks(now).map_err(|code| self.refuse(code, now, &digests))?;
         let intent = audit::intent(self.audit, &checked, now, &digests)
             .map_err(|_| self.refuse(Code::AuditUnavailable, now, &digests))?;
         match self.spent.try_spend(req.token_id, checked.expires_at) {

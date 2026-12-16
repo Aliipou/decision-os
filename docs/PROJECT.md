@@ -196,6 +196,13 @@ but the Lean model of composition still does not state it.
   approval ids, float arguments, model route variants) fixed with the repros kept; approvals
   lift an Ask only through a human-resolved record and are spent once. Needs a verifier round.
   See `status/trusted-path-1.md`.
+- **ws/nosuper** (workstream D, local, stacked on PR #17 and PR #25): k-of-n quorum minting
+  (`dos-core::quorum`, `dos-kernel::quorum`, `dos-pep::Pep::execute_quorum`), sovereignty
+  check (`dos-authority::sovereign`), attested decision inputs (`dos-authority::attest`),
+  owner-installed policy (`dos-decision::install`), aggregate caps (`dos-kernel::budget`),
+  session flow guard (`dos-kernel::isolation`), Lean block "no superuser" in Formal Core v2.
+  Not yet wired into the gateway (ESCALATION ND2 to ND6). See `design/nosuper.md`,
+  `status/nosuper.md`.
 - **Not done:** the `executor` and `mcp` vectors; `dos-py` (Phase 4); the signed release
   binaries (Phase 5); an end-to-end latency benchmark; fuzz targets in CI; any verifier
   round; the `dos-pep` Kani and fuzz targets.

@@ -334,3 +334,57 @@ core would allow). Vector: `v_td3_no_grant_before_gap`. `decideP_allow_iff` keep
 Grant problems that need evidence to see (expired at the kernel clock, op class or purpose not
 covered, amount over the limit) still come after the evidence checks, because they cannot be
 decided without it.
+
+## E36, E41 (relied on by ws/nosuper): PROVISIONAL, lead decision 2026-12-15, owner may override
+
+- **E36** (unknown/unregistered party gives DEFER, never ALLOW): dos-authority::sovereign
+  returns DEFER owner_unknown when a resource has no registered owner.
+- **E41** (no irrevocable delegation; human override only STOP/HOLD in the overrider's own
+  domain; no mode relaxes enforcement): workstream D adds no override, break-glass or emergency
+  path, and QuorumSet has no k = 1 form. Source-scan test
+  
+o_break_glass_entry_point_in_source (dos-kernel/tests/nosuper_quorum.rs).
+
+## ND1 (ws/nosuper): new signed record types share domain consent
+
+Fact attestations (act-attestation/v1), policy install/revoke records and channel grants are
+signed in the existing domain consent, separated by an exact 	ype member and an exact member
+set. Adding domains (ttestation, policy, channel) changes spec/sign.md, Domain::ALL
+and conformance vectors (owner item). Recommended: add them before any external issuer exists.
+
+## ND2 (ws/nosuper): the gateway still mints with one key
+
+QuorumMinter and Pep::execute_quorum are implemented and tested end to end, but
+dos-gateway::TrustedPath still uses the single kernel/kernel.key. Cosigner keys on the same
+disk as the gateway would be k-of-n in name only. Options: 1. remote cosigners (another host,
+an HSM, a second organization) with a Cosigner transport, then switch TrustedPath to
+quorum (recommended); 2. local cosigners now as a step (no real independence). Needs the owner
+to pick the custody of the 
+ keys and k.
+
+## ND3 (ws/nosuper): the v1 single-key PEP path still exists
+
+Pep::execute accepts a v1 decision signed by one trusted key. It is kept because existing
+tests and the current gateway use it (existing tests may not be edited). After ND2, the
+recommendation is to remove v1 acceptance from production key stores (no single kid trusted
+for decisions), keeping v1 only for conformance vectors.
+
+## ND4 (ws/nosuper): owner-installed policy is not yet mandatory
+
+dos-decision::install::PolicyRegistry refuses operator-pushed, replayed and unsigned
+policies, but dos-gateway::load_policy still reads policy.toml without an install record.
+Making the record mandatory changes setup for every user (the owner signs on install). Owner
+decision: when and how the owner key is created.
+
+## ND5 (ws/nosuper): residual root authority (acknowledged, J5-20)
+
+Whoever configures the trusted quorum set, the ownership registry, the fact authorities and
+the infrastructure-key list holds root authority over those facts. Workstream D bounds every
+other role but not this one. Recommended: these stores become owner-installed records (like
+ND4) or federated registries with no privileged writer (workstream G).
+
+## ND6 (ws/nosuper): in-memory ledgers, no gateway call site yet
+
+The aggregate-caps ledger and the flow ledger are in memory; a restart resets them. FlowGuard
+and the attestation gate have no gateway call site yet. Next: sqlite ledgers in dos-store
+shared by every gateway process, and calls from TrustedPath::propose.

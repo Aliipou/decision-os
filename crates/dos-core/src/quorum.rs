@@ -109,11 +109,9 @@ impl QuorumSet {
             }
             kids.push(vk.kid());
         }
-        for m in &members {
-            let held = members.iter().filter(|o| o.party == m.party).count();
-            if held >= k {
-                return Err(QuorumError::PartyControlsQuorum);
-            }
+        let parties: Vec<&str> = members.iter().map(|m| m.party.as_str()).collect();
+        if !party_rule(k, &parties) {
+            return Err(QuorumError::PartyControlsQuorum);
         }
         let id = quorum_id(k, &members).ok_or(QuorumError::TooManyMembers)?;
         Ok(QuorumSet {
@@ -143,6 +141,48 @@ impl QuorumSet {
             .iter()
             .position(|k| k == kid)
             .and_then(|i| self.members.get(i))
+    }
+}
+
+/// No party holds k or more of the keys (parties[i] is the holder of key i).
+pub(crate) fn party_rule<T: PartialEq>(k: usize, parties: &[T]) -> bool {
+    parties
+        .iter()
+        .all(|p| parties.iter().filter(|q| *q == p).count() < k)
+}
+
+/// Kani: under the party rule, any k or more keys span at least two parties, so no single
+/// party (the operator included) can produce a quorum alone.
+#[cfg(kani)]
+#[allow(clippy::indexing_slicing)]
+mod kani_proofs {
+    use super::party_rule;
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn k_keys_span_two_parties() {
+        let k: usize = kani::any();
+        kani::assume((2..=4).contains(&k));
+        let parties: [u8; 4] = kani::any();
+        kani::assume(party_rule(k, &parties));
+        let mask: u8 = kani::any();
+        kani::assume(mask < 16);
+        let mut count = 0usize;
+        let mut first: Option<u8> = None;
+        let mut two = false;
+        for i in 0..4 {
+            if mask & (1 << i) != 0 {
+                count += 1;
+                match first {
+                    None => first = Some(parties[i]),
+                    Some(p) if p != parties[i] => two = true,
+                    Some(_) => {}
+                }
+            }
+        }
+        if count >= k {
+            assert!(two);
+        }
     }
 }
 

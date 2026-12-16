@@ -13,6 +13,7 @@ extern crate alloc;
 
 pub mod eval;
 pub mod glob;
+pub mod install;
 pub mod path;
 pub mod policy;
 pub mod py;

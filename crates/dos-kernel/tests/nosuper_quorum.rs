@@ -1,6 +1,7 @@
 //! Workstream D (design/nosuper.md): k-of-n minting. No single key, no single party and no
 //! coordinator can mint; one compromised key yields no execution; there is no break-glass.
 //! Every decision here goes through the real PEP (`Pep::execute_quorum`).
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use std::collections::HashSet;
 use std::sync::Mutex;
