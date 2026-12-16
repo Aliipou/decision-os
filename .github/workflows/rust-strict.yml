@@ -8,6 +8,10 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  # Daily, so an advisory exception expires (and new advisories show up) without a push.
+  # GitHub runs schedules on the default branch only. Build and test jobs skip it.
+  schedule:
+    - cron: "17 5 * * *"
 
 permissions:
   contents: read
@@ -21,6 +25,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+      - name: "Advisory exceptions: expiry and reachability guard"
+        run: bash scripts/check-advisory-expiry.sh
+      - name: Self-test of the advisory guard (reviewer mutants; each must be caught)
+        run: bash scripts/test-advisory-guard-mutants.sh
       - name: Self-test of the policy script (every rule must fail on a violation)
         run: bash scripts/test-check-rust-policy.sh
       - name: Policy on the real tree
@@ -46,10 +54,11 @@ jobs:
       - name: Install cargo-audit
         run: cargo install cargo-audit --version 0.23.0 --locked
       - name: Audit the root lockfile
-        run: cargo audit --file Cargo.lock --deny warnings
+        run: cargo audit --file Cargo.lock --deny warnings --ignore RUSTSEC-2026-0620  # see deny.toml
 
   test:
     name: test (${{ matrix.os }})
+    if: github.event_name != 'schedule'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -67,6 +76,7 @@ jobs:
 
   doc:
     name: cargo doc (warnings are errors)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     env:
       RUSTDOCFLAGS: -D warnings
@@ -79,6 +89,7 @@ jobs:
 
   msrv:
     name: MSRV build
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -100,7 +111,12 @@ jobs:
 
   fuzz:
     name: fuzz smoke (${{ matrix.dir }})
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
+    env:
+      # cargo-fuzz sets RUSTFLAGS, which overrides .cargo/config.toml: force the fiat
+      # dalek backend here too, so nightly never selects AVX-512 (RUSTSEC-2026-0620).
+      RUSTFLAGS: --cfg curve25519_dalek_backend="fiat"
     strategy:
       fail-fast: false
       matrix:
