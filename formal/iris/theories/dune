@@ -1,0 +1,3 @@
+(rocq.theory
+ (name SluiceIris)
+ (theories iris stdpp Stdlib Ltac2))

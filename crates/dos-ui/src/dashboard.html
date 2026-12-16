@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Decision OS</title>
+<style>
+:root { --ink:#111; --mute:#666; --line:#ddd; --bg:#fff; --soft:#f5f5f5; }
+@media (prefers-color-scheme: dark) { :root { --ink:#eee; --mute:#999; --line:#333; --bg:#111; --soft:#1b1b1b; } }
+* { box-sizing:border-box; }
+body { margin:0; font:14px/1.45 Arial, Helvetica, sans-serif; color:var(--ink); background:var(--bg); }
+header { display:flex; align-items:center; gap:14px; padding:14px 22px; border-bottom:1px solid var(--line); position:sticky; top:0; background:var(--bg); flex-wrap:wrap; }
+header h1 { font-size:16px; margin:0; letter-spacing:.02em; }
+.pill { border:1px solid var(--ink); border-radius:999px; padding:1px 10px; font-size:12px; }
+.pill.warn { background:var(--ink); color:var(--bg); }
+main { max-width:1080px; margin:0 auto; padding:18px 22px 60px; }
+h2 { font-size:13px; text-transform:uppercase; letter-spacing:.08em; color:var(--mute); margin:28px 0 10px; }
+.card { border:1px solid var(--ink); border-radius:6px; padding:14px 16px; margin-bottom:12px; }
+.card .what { font-size:15px; font-weight:bold; overflow-wrap:anywhere; }
+.card .why { color:var(--mute); margin:4px 0 8px; overflow-wrap:anywhere; }
+button { font:inherit; border:1px solid var(--ink); background:var(--bg); color:var(--ink); border-radius:4px; padding:6px 12px; cursor:pointer; margin:0 6px 6px 0; }
+button.primary { background:var(--ink); color:var(--bg); }
+button:hover { opacity:.85; }
+.empty { color:var(--mute); padding:8px 0; }
+.small { font-size:12px; color:var(--mute); }
+.err { color:var(--ink); font-weight:bold; }
+code { font-family:Consolas, Menlo, monospace; font-size:12px; }
+</style></head>
+<body>
+<header><h1>Decision OS</h1><span id="chain" class="pill">checking audit...</span></header>
+<main>
+<div id="err"></div>
+<h2>Waiting for you</h2><div id="pending"><div class="empty">Nothing is waiting.</div></div>
+<h2>Remembered choices</h2><div id="learned"></div>
+<p class="small">Approvals are bound to the exact call: same server, same tool, same arguments. The dashboard holds no keys; the gateway still decides and records every call in the signed audit log.</p>
+</main>
+<script>
+"use strict";
+// The token arrives in this page's own URL and is taken out of the address bar at once.
+const T = new URLSearchParams(location.search).get("t") || "";
+history.replaceState(null, "", "/");
+const H = {"X-DOS-Token": T, "Content-Type": "application/json"};
+const el = (t, a = {}, ...kids) => { const e = document.createElement(t); for (const [k, v] of Object.entries(a)) { if (k === "onclick") e.onclick = v; else e.setAttribute(k, v); } for (const k of kids) e.append(k); return e; };
+const txt = s => document.createTextNode(s == null ? "" : String(s));
+function showError(msg) { const e = document.getElementById("err"); e.replaceChildren(); if (msg) e.append(el("div", {class: "card err"}, txt(msg))); }
+async function resolve(id, verb, always) {
+  try {
+    const r = await fetch("/api/approvals/" + encodeURIComponent(id) + "/" + verb, {method: "POST", headers: H, body: JSON.stringify({always: always})});
+    if (!r.ok) { const b = await r.json().catch(() => ({})); showError("Could not " + verb + ": " + (b.error || r.status)); }
+  } catch (e) { showError("The dashboard server is not answering."); }
+  refresh();
+}
+function renderPending(list) {
+  const p = document.getElementById("pending"); p.replaceChildren();
+  if (!list.length) p.append(el("div", {class: "empty"}, txt("Nothing is waiting.")));
+  for (const r of list) {
+    p.append(el("div", {class: "card"},
+      el("div", {class: "what"}, txt(r.server + "/" + r.tool)),
+      el("div", {class: "why"}, txt(r.reason)),
+      el("div", {},
+        el("button", {class: "primary", onclick: () => resolve(r.id, "approve", false)}, txt("Allow once")),
+        el("button", {onclick: () => resolve(r.id, "approve", true)}, txt("Always allow " + r.tool)),
+        el("button", {onclick: () => resolve(r.id, "deny", false)}, txt("Deny")),
+        el("button", {onclick: () => resolve(r.id, "deny", true)}, txt("Always deny")))));
+  }
+}
+function renderLearned(m) {
+  const l = document.getElementById("learned"); l.replaceChildren();
+  const keys = Object.keys(m || {});
+  if (!keys.length) l.append(el("div", {class: "empty"}, txt("None. 'Always allow' choices appear here.")));
+  for (const k of keys) { const [cl, sv, tl] = k.split("|"); l.append(el("div", {}, txt("always " + m[k] + ": " + cl + " -> " + sv + "/" + tl))); }
+}
+function renderChain(s) {
+  const ch = document.getElementById("chain");
+  ch.textContent = s.ok ? "audit chain verified (" + s.entries + " entries)" : "AUDIT CHAIN BROKEN: " + s.error;
+  ch.className = "pill" + (s.ok ? "" : " warn");
+}
+async function refresh() {
+  try {
+    const r = await fetch("/api/approvals", {headers: H});
+    if (r.status === 403) { showError("Not authorized. Open the dashboard with decision-os ui."); return; }
+    if (r.ok) { const s = await r.json(); showError(""); renderPending(s.pending); renderLearned(s.learned); }
+    const a = await fetch("/api/audit/status", {headers: H});
+    if (a.ok) renderChain(await a.json());
+  } catch (e) { showError("The dashboard server is not answering."); }
+}
+refresh(); setInterval(refresh, 1500);
+</script></body></html>
