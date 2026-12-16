@@ -192,6 +192,9 @@ but the Lean model of composition still does not state it.
   wired in, because it weakens a security gate and the owner decides that.
 - **Merged into `rust/integrate` (local, not pushed):** `fix/pep-gateway`, `task/owner-domain`
   (with its Lean theorem), `task/strict`. `review/rt-pep` is inside `fix/pep-gateway`.
+- **PR #18** (`task/broker`): red-team round 2 (RT2-1 resolver threads, RT2-2 response heads
+  hiding a header, slowloris) fixed with the repros kept. Needs a verifier round. See
+  `status/broker.md`.
 - **Not done:** the `executor` and `mcp` vectors; `dos-py` (Phase 4); the signed release
   binaries (Phase 5); an end-to-end latency benchmark; fuzz targets in CI; any verifier
   round; the `dos-pep` Kani and fuzz targets.

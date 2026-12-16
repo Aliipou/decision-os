@@ -379,3 +379,19 @@ core would allow). Vector: `v_td3_no_grant_before_gap`. `decideP_allow_iff` keep
 Grant problems that need evidence to see (expired at the kernel clock, op class or purpose not
 covered, amount over the limit) still come after the evidence checks, because they cannot be
 decided without it.
+
+## E17 (task/broker): new signing domain `connector`, and TLS for the HTTP connector
+
+1. **New signing domain.** Connector manifests are signed by the owner key under
+   `decision-os/v1/connector` (`Domain::Connector`, dos-core `sign.rs`). It extends the closed
+   domain set; existing domains, tags and messages are unchanged, and a test proves no
+   signature crosses between `connector` and any other domain. It adds a domain, it does not
+   change an existing invariant, but the domain set is part of U-SIG, so it needs the owner's
+   approval before merge.
+2. **TLS.** The HTTP connector refuses `https` today. TLS needs `rustls` + `ring` +
+   `webpki-roots`, whose licences (ISC, CDLA-Permissive-2.0) are not in `deny.toml`.
+   Options: allow those two licences, or keep the broker http-only and put TLS in a
+   separate process. Recommendation: allow ISC and CDLA-Permissive-2.0 for those crates only.
+3. **Exact origins.** The HTTP grant is an allowlist of exact `host:port` origins, no
+   wildcards (task scope). `design/broker.md` 3.1 was updated; say if subdomain patterns are
+   wanted later.

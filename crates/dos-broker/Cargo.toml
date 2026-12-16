@@ -1,0 +1,33 @@
+[package]
+name = "dos-broker"
+version = "0.1.0"
+description = "Decision OS effect broker: signed connector manifests and typed connectors (filesystem beneath a capability root, HTTP to exact granted origins), run only through the PEP with a one-time decision token bound to the exact action."
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+dos-core = { path = "../dos-core" }
+# The effect runs inside Pep::execute: signed decision bound to the exact action,
+# one-time token spent first, audit entry durable before the effect.
+dos-pep = { path = "../dos-pep" }
+# Every filesystem access goes through a cap_std::fs::Dir opened once on the granted root:
+# paths resolve beneath it, symlinks, junctions and `..` cannot leave it. Exact version: see
+# design/broker.md and status/broker.md.
+cap-std = "=4.0.3"
+# The HTTP connector is a small HTTP/1.1 client over std::net (no TLS, no redirects, no
+# environment proxies), so no HTTP crate is needed.
+
+[dev-dependencies]
+serde_json = "1"
+proptest = "1.12.0"
+sha2 = { version = "=0.10.9", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+# Hard-link count of an open handle (GetFileInformationByHandle). Already in the tree through
+# cap-std; same exact version. Its `_WindowsByHandle` trait is what cap-fs-ext re-exports.
+cap-primitives = "=4.0.3"
