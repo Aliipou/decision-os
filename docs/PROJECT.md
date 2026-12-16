@@ -168,11 +168,12 @@ selftest, audit, jcs, meet, sign, policy, llm and install (merged from `task/ada
 | `formal/audit/Verdict.lean` | verdict lattice of `dos-core` | 12 |
 | `formal/authority/Authority.lean` | attenuation, delegation, expiry, epoch, revocation | 23 |
 | `formal/pep/Pep.lean` | verdict composition and one-time spend | 21 |
-| `formal/core-v2/Revocation.lean` (ws/revocation) | holder-only revocation, cascade, staleness bound, irrevocability | 15 |
-| **Total (Lean 4.36.0)** | | **83** |
+| `formal/core-v2/Revocation.lean` (ws/revocation) | holder-only revocation, cascade, staleness bound, irrevocability, sequenced determinations (replay never lifts), future-only | 22 |
+| **Total (Lean 4.36.0)** | | **90** |
 
-Plus the TLA+ model of the mint/revoke/spend race, `formal/revocation/RevocationRace.tla`
-(TLC: safe config passes; the no-re-check mutant config fails as intended).
+Plus the TLA+ model of the mint/revoke/spend race and of replayed determinations,
+`formal/revocation/RevocationRace.tla` (TLC: the safe config passes; the no-re-check and
+no-sequence-gate mutant configs fail as intended).
 
 Plus 20 Kani harnesses on the real code (bounded), and Rocq/Iris models of the old
 delegation walk in `formal/iris/` (prior art, not built in CI).
@@ -203,8 +204,11 @@ but the Lean model of composition still does not state it.
 - **`ws/revocation`** (workstream A, E41, stacked on PR #17, local only): holder-only
   revocation of a capability subtree, k-of-n attested disqualification with cascade, the
   append-only and audited `RevocationRegistry`, the minter's `mint_with_chain`, the PEP's
-  re-check after the spend, and the `StalenessBound` fail-closed wrapper. See
-  `design/revocation.md` and `status/revocation.md`. Owner items E-A1 to E-A5 are in ESCALATION.
+  re-check after the spend, and the `StalenessBound` fail-closed wrapper. Review round 1
+  (RV-1 to RV-4) is fixed: per-subject determination sequence, one verified acceptance rule
+  on every path, a sync time clamped to the local clock, a hash-chained log, signed attestor
+  rotation, and a minter high-water clock. See `design/revocation.md` and
+  `status/revocation.md`. Owner items E-A1 to E-A7 are in ESCALATION (E-A7: the INVARIANT_MAP and Lean statement edits of the review round need owner OK).
 - **Not done:** the `executor` and `mcp` vectors; `dos-py` (Phase 4); the signed release
   binaries (Phase 5); an end-to-end latency benchmark; fuzz targets in CI; any verifier
   round; the `dos-pep` Kani and fuzz targets.

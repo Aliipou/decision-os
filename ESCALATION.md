@@ -340,12 +340,32 @@ PR 2/13). Until then, a gateway decision can be revoked only by its token id.
 
 ## E-A3 (ws/revocation): local storage is not a root of trust for revocations
 
-An operator who can write the kernel directory can cut whole lines from
-`revocations.jsonl` and restart. A torn line, a duplicate, an edited line or an unverifiable
-reinstatement refuses the open, but a cleanly removed record cannot be detected locally (the
-same holds for `spent.sqlite`). Each record has an audit entry with `record_sha256`.
-Owner-held replicas (workstream E) close this gap. Decide whether to require a replica
-before the gateway wiring (E-A2).
+The revocation file is hash-chained: every entry commits to the hash of the one before it.
+A torn line, a duplicate, an edited, removed or reordered entry, or an unverifiable record
+refuses the open. Two things stay undetectable from the file alone (the same holds for
+`spent.sqlite`):
+
+- an operator who can write the kernel directory and cuts the last k lines;
+- a replica feed that keeps calling `mark_synced` while it withholds a record.
+
+Every entry has an audit entry with `entry_sha256` and `prev_sha256`, so the head is held
+outside the file. `RevocationRegistry::head` should be compared with the audit log and with
+owner-held replicas (workstream E), or with a signed upstream head. Decide whether one of
+these must be in place before the gateway wiring (E-A2).
+
+## E-A6 (ws/revocation, review round 1): every path verifies every record
+
+After the review (RV-3), restart replay and replica `ingest` apply the live checks to every
+record. Holder and anchor records need the anchor keys (`open_with(.., keys, ..)`,
+`with_keys`). Two consequences need an owner decision:
+
+1. If an anchor key is removed from the key store, or no longer valid at a record's
+   acceptance time, a file holding that anchor's records refuses to open. This fails closed,
+   and an owner has to act. The alternative is to keep a retired anchor's key as
+   "verify-only" for old records.
+2. The per-subject sequence of a determination is its `at_ms`, so attestors must issue
+   strictly increasing `at_ms` per subject. A determination with an `at_ms` at or below the
+   last one for that subject is refused as `stale_determination`, even when it is genuine.
 
 ## E-A4 (ws/revocation): policy choices to confirm
 
@@ -363,3 +383,24 @@ before the gateway wiring (E-A2).
 `spec/INVARIANT_MAP.md` gains four rows marked "proposed": U-REVOKE-HOLDER,
 U-REVOKE-CASCADE, U-REVOKE-USE and U-REVOKE-FRESH. U-REVOKE itself is unchanged. CLAUDE.md
 asks for owner approval of any invariant change: approve or amend.
+## E-A7 (ws/revocation, review round 1): edits that need your OK (NOT approved yet)
+
+Two edits made in the review-fix round touch protected material. They are in the branch
+but are proposals until you approve them; revert them if you do not.
+
+1. `spec/INVARIANT_MAP.md` (protected), two of the "proposed" rows from E-A5:
+   - U-REVOKE-CASCADE gains: "Only a determination newer (per-subject sequence) than every
+     earlier one about the key changes its state, so a replayed record never does. Every
+     path (live, replica ingest, restart replay) applies the same checks." Evidence column
+     adds `RevocationLog::attest`/`accept`/`replay`, Lean `lift_needs_newer`,
+     `replayed_history_never_lifts`, TLA+ `LatestWins` and `rv_rev_findings.rs`.
+   - U-REVOKE-FRESH gains: "A replica's sync time never exceeds its trusted local clock."
+     and the mapping `dos-kernel (mark_synced)`.
+   U-REVOKE and every non-revocation row are unchanged.
+2. `formal/core-v2/Revocation.lean` (new in this branch, not on main): the statement of
+   `revocation_future_only` changed. The old one (a decision on `L s` is unchanged when
+   `L' s = L s`) was nearly trivial. The new one states both halves: a chain live at `s` is
+   still allowed within the bound although a later log revokes it, and from `s' + B` it is
+   refused everywhere; `witness_future_only` shows it is not vacuous. It adds the
+   hypothesis `AppendOnly L`. Seven new theorems/witnesses for sequenced determinations
+   were added (no existing statement weakened apart from this one).

@@ -19,7 +19,10 @@ Proved:
   * `revoked_no_allow_after_bound`: a link revoked in the log at `tr` gets no ALLOW for any
     chain containing it at any `t >= tr + B`, whatever replica answered;
   * `disqualified_no_allow_after_bound`: the same for a disqualified principal, as long as no
-    later reinstatement is in the log;
+    later reinstatement is in the log; `lift_needs_newer`,
+    `disqualified_no_allow_after_bound_seq`, `replayed_history_never_lifts`, `replay_is_noop`:
+    with sequenced determinations (RV-1, RV-2) only a reinstatement NEWER than every earlier
+    determination of the key lifts it, whatever stream (replays included) is fed to the gate;
   * `cascade_covers_descendants`, `disqualify_cascades`: revoking a link (disqualifying a
     key) refuses every descendant chain;
   * `revocation_irrevocable`, `reinstate_never_revives`: no record appended later lifts a
@@ -27,8 +30,9 @@ Proved:
   * `holder_accept_iff`, `delegate_cannot_revoke_upward`, `bystander_cannot_revoke`: a
     revocation of link `i` is accepted exactly when its signer issued link `i` or a link
     above it; the acceptance takes no input from the delegate, so it cannot block it;
-  * `revocation_future_only`: appending records never changes what an earlier log decided
-    (past decisions and their audit entries stand);
+  * `revocation_future_only`: a chain live at `s` is still allowed from `s` within the bound
+    although a later log revokes it, and refused everywhere from `s' + B`; witnessed by
+    `witness_future_only` (not vacuous);
   * `stale_refuses`: no ALLOW from a replica older than the bound.
 -/
 
@@ -157,12 +161,138 @@ theorem disqualified_no_allow_after_bound (L : Nat → Log) (hL : AppendOnly L)
   rw [← htl, disq_append, hq, foldl_keeps_true k tl hnot] at this
   exact Bool.noConfusion this
 
-/-- Past decisions stand: what a log decided is not changed by later appends being made
-elsewhere; a decision taken on `log` is a function of `log` alone. -/
-theorem revocation_future_only (L : Nat → Log) (B s t : Nat) (c : Chain) (g : Bool)
-    (h : Allow L B s t c g) (L' : Nat → Log) (hs : L' s = L s) : Allow L' B s t c g := by
-  obtain ⟨hf, hok, hg⟩ := h
-  exact ⟨hf, hs ▸ hok, hg⟩
+/-- Future-only, both halves at once. A chain live in the log at `s` is still ALLOWed by a
+reader answering from `s` within the bound, even though a later log (`s' > s`) revokes one of
+its links: the revocation does not reach back to decisions taken before it. And from
+`s' + B` on, no reader (whatever replica it answers from) ALLOWs that chain again. The
+hypotheses are satisfiable (`witness_future_only`), so this is not vacuous. -/
+theorem revocation_future_only (L : Nat → Log) (hL : AppendOnly L) (B s s' t : Nat)
+    (c : Chain) (x : Link) (hx : x ∈ c) (hok : ChainOk (L s) c)
+    (hr : Revoked (L s') x.id) (ht : t ≤ s + B) :
+    Allow L B s t c true ∧ ∀ s2 t2 g, s' + B ≤ t2 → ¬ Allow L B s2 t2 c g :=
+  ⟨⟨ht, hok, rfl⟩, fun s2 t2 g h2 =>
+    revoked_no_allow_after_bound L hL B s' s2 t2 c g x hx hr h2⟩
+
+/-- A concrete run: `w` live at 0, its middle link revoked at 1. -/
+def wL (t : Nat) : Log := if t = 0 then [] else [Rec.revoke 2]
+
+theorem wL_append_only : AppendOnly wL := by
+  intro t t' h
+  unfold wL
+  by_cases h0 : t = 0
+  · simp only [h0, ite_true]; exact List.nil_prefix
+  · have : t' ≠ 0 := by omega
+    simp only [h0, this, ite_false]; exact List.prefix_refl _
+
+/-! Sequenced determinations (RV-1, RV-2). A determination about key `k` carries a sequence
+number (`at_ms` in Rust) and is accepted only when newer than every earlier determination
+about `k` in the log (`RevocationLog::attest`, `StaleDetermination`). `run` feeds an arbitrary
+stream, including an attacker replaying any earlier record, through that gate. -/
+
+structure Det where
+  k : Kid
+  q : Nat
+  on : Bool
+deriving DecidableEq
+
+def seqOf (k : Kid) (d : Det) : Nat := if d.k = k then d.q else 0
+
+def lastSeq (k : Kid) : List Det → Nat
+  | [] => 0
+  | d :: ds => max (seqOf k d) (lastSeq k ds)
+
+def step (log : List Det) (d : Det) : List Det :=
+  if lastSeq d.k log < d.q then log ++ [d] else log
+
+def run (log : List Det) (ds : List Det) : List Det := ds.foldl step log
+
+/-- Disqualified state of `k`: the last determination about `k` decides. -/
+def dstate (k : Kid) (log : List Det) : Bool :=
+  log.foldl (fun s d => if d.k = k then d.on else s) false
+
+theorem mem_le_lastSeq (log : List Det) (d : Det) (h : d ∈ log) : d.q ≤ lastSeq d.k log := by
+  induction log with
+  | nil => cases h
+  | cons e es ih =>
+    simp only [lastSeq]
+    rcases List.mem_cons.mp h with rfl | h'
+    · simp only [seqOf]; exact Nat.le_max_left _ _
+    · exact Nat.le_trans (ih h') (Nat.le_max_right _ _)
+
+/-- Any record already in the log, replayed, changes nothing. -/
+theorem replay_is_noop (log : List Det) (d : Det) (h : d ∈ log) : step log d = log := by
+  have := mem_le_lastSeq log d h
+  unfold step
+  simp only [show ¬ (lastSeq d.k log < d.q) by omega, ite_false]
+
+theorem lastSeq_append (k : Kid) (a b : List Det) :
+    lastSeq k (a ++ b) = max (lastSeq k a) (lastSeq k b) := by
+  induction a with
+  | nil => simp [lastSeq]
+  | cons e es ih => simp only [List.cons_append, lastSeq, ih, Nat.max_assoc]
+
+theorem dstate_snoc (k : Kid) (a : List Det) (d : Det) :
+    dstate k (a ++ [d]) = if d.k = k then d.on else dstate k a := by
+  simp [dstate, List.foldl_append]
+
+/-- Lifting needs a newer reinstatement: if `k` is disqualified in `a` and not after feeding
+any stream `ds` through the gate, then `ds` held a reinstatement of `k` whose sequence is
+newer than every determination about `k` in `a`. An old reinstatement (RV-1) or an old
+disqualification (RV-2) replayed is never one. -/
+theorem lift_needs_newer (k : Kid) (ds : List Det) :
+    ∀ a, dstate k a = true → dstate k (run a ds) = false →
+      ∃ d ∈ ds, d.k = k ∧ d.on = false ∧ lastSeq k a < d.q := by
+  induction ds with
+  | nil => intro a h1 h2; simp [run] at h2; rw [h1] at h2; cases h2
+  | cons d ds ih =>
+    intro a h1 h2
+    simp only [run, List.foldl_cons] at h2
+    by_cases hacc : lastSeq d.k a < d.q
+    · have hs : step a d = a ++ [d] := by simp [step, hacc]
+      rw [hs] at h2
+      by_cases hk : d.k = k
+      · cases hon : d.on
+        · exact ⟨d, List.mem_cons_self .., hk, hon, hk ▸ hacc⟩
+        · have h1' : dstate k (a ++ [d]) = true := by rw [dstate_snoc]; simp [hk, hon]
+          obtain ⟨e, he, hek, heon, heq⟩ := ih _ h1' h2
+          refine ⟨e, List.mem_cons_of_mem _ he, hek, heon, ?_⟩
+          rw [lastSeq_append] at heq; omega
+      · have h1' : dstate k (a ++ [d]) = true := by rw [dstate_snoc]; simp [hk, h1]
+        obtain ⟨e, he, hek, heon, heq⟩ := ih _ h1' h2
+        refine ⟨e, List.mem_cons_of_mem _ he, hek, heon, ?_⟩
+        rw [lastSeq_append] at heq; omega
+    · have hs : step a d = a := by simp [step, hacc]
+      rw [hs] at h2
+      obtain ⟨e, he, hek, heon, heq⟩ := ih _ h1 h2
+      exact ⟨e, List.mem_cons_of_mem _ he, hek, heon, heq⟩
+
+/-- RV-1 as a statement: whatever is replayed from the log itself (every record of `a`, in
+any order, any number of times), a disqualified key stays disqualified. -/
+theorem replayed_history_never_lifts (k : Kid) (a ds : List Det) (hd : ∀ d ∈ ds, d ∈ a)
+    (h1 : dstate k a = true) : dstate k (run a ds) = true := by
+  cases h : dstate k (run a ds)
+  · obtain ⟨d, hd', hk, _, hq⟩ := lift_needs_newer k ds a h1 h
+    have := mem_le_lastSeq a d (hd d hd')
+    rw [hk] at this; omega
+  · rfl
+
+/-- The time-bound form: a key disqualified in the log at `tq` is refused at every reader
+from `tq + B` on, unless a reinstatement newer than every determination at `tq` passed the
+gate. -/
+theorem disqualified_no_allow_after_bound_seq (k : Kid) (a ds : List Det)
+    (h1 : dstate k a = true)
+    (hnone : ¬ ∃ d ∈ ds, d.k = k ∧ d.on = false ∧ lastSeq k a < d.q) :
+    dstate k (run a ds) = true := by
+  cases h : dstate k (run a ds)
+  · exact absurd (lift_needs_newer k ds a h1 h) hnone
+  · rfl
+
+/-- Witness: an old reinstatement replayed after a newer disqualification is refused, and a
+newer one lifts it. -/
+def dd : List Det := [⟨5, 1, true⟩, ⟨5, 2, false⟩, ⟨5, 3, true⟩]
+
+theorem witness_seq_replay : dstate 5 (run dd [⟨5, 2, false⟩]) = true := by decide
+theorem witness_seq_newer : dstate 5 (run dd [⟨5, 4, false⟩]) = false := by decide
 
 /-! Holder-only acceptance. -/
 
@@ -251,6 +381,12 @@ theorem witness_holder : acceptHolder w 1 11 = some (Rec.revoke 2) := by decide
 
 theorem witness_delegate_refused : acceptHolder w 1 12 = none := by decide
 
+/-- `revocation_future_only` is not vacuous: its hypotheses hold for `w` and `wL`. -/
+theorem witness_future_only :
+    Allow wL 5 0 3 w true ∧ ∀ s2 t2 g, 1 + 5 ≤ t2 → ¬ Allow wL 5 s2 t2 w g :=
+  revocation_future_only wL wL_append_only 5 0 1 3 w ⟨2, 11, 12⟩ (by simp [w])
+    witness_ok (by simp [wL, Revoked]) (by omega)
+
 end Revocation
 
 #print axioms Revocation.revoked_no_allow_after_bound
@@ -268,3 +404,10 @@ end Revocation
 #print axioms Revocation.witness_revoked
 #print axioms Revocation.witness_holder
 #print axioms Revocation.witness_delegate_refused
+#print axioms Revocation.witness_future_only
+#print axioms Revocation.replay_is_noop
+#print axioms Revocation.lift_needs_newer
+#print axioms Revocation.replayed_history_never_lifts
+#print axioms Revocation.disqualified_no_allow_after_bound_seq
+#print axioms Revocation.witness_seq_replay
+#print axioms Revocation.witness_seq_newer

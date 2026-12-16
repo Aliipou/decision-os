@@ -24,30 +24,51 @@ lead runs an independent bug-hunter round first. Design: `design/revocation.md`.
   - `Minter::mint_with_chain`: the capability authority is checked before signing, and the
     decision signs `capability_ids` and `principals`.
   - `Kernel::decide_bound`.
+- Review round 1 (REJECT of 9baad81), all fixed:
+  - RV-1, RV-2: per-subject determination sequence (`at_ms`, strictly increasing;
+    `stale_determination`). No record already in the log is accepted again.
+  - RV-3: one acceptance rule (`RevocationLog::accept`). `RevocationRegistry::ingest` and
+    restart replay verify every record (holder chain, anchor key, k-of-n of the set valid at
+    its position, sequence, rotation number) against the registry's anchor keys.
+  - RV-4: `mark_synced` is clamped to the trusted local clock (`observe_now`), and a clamp
+    is audited.
+  - Extras: a minter high-water clock; a hash-chained log (`Entry` with `prev` and `hash`,
+    and the head in every audit entry); signed attestor rotation (`SignedRotation`, a log
+    record, so replay from the genesis set walks the history).
 - `dos-pep`: reads the epoch before row 21. Row 21 checks the signed `principals`
   (`Code::Disqualified`). After the spend it reads the epoch again and checks again before
   the effect.
 
 ## Evidence
 
-Commands use `cargo +1.97.0-x86_64-pc-windows-gnu` with `CARGO_TARGET_DIR=D:\dos-target-shared\revocation`.
+Review round 1 (2026-12-16), `CARGO_TARGET_DIR=D:\dos-target-shared\revocation`,
+one crate at a time:
 
-- `cargo test -p dos-core -p dos-authority -p dos-kernel -p dos-pep --offline`: exit 0, 354 tests passed and 0 failed. Every
-  existing test passes unchanged. The new tests are
-  `dos-authority/tests/revocation.rs` (26: 20 unit, 6 proptest),
-  `dos-kernel/tests/revocation.rs` (13) and `dos-pep/tests/revocation.rs` (9). The final
-  counts are in the commit message.
-- Lean: `lean formal/core-v2/Revocation.lean` exits 0. It has 15 theorems and witnesses and
-  no sorry, admit or native_decide. `#print axioms` lists only propext, Classical.choice and
-  Quot.sound, or none.
-- TLA+ (`formal/revocation`, TLC 2):
-  - `RevocationRace.cfg` (the safe model: TypeOK, NoReleaseAfterRevoke, NoMintAfterRevoke,
-    SpendOnce): "No error has been found", 170 distinct states.
-  - `RevocationRaceNoRecheck.cfg` (the mutant without the re-check): NoReleaseAfterRevoke
-    is violated. The trace is revoke between Check and Spend, then release.
-  - `RevocationRaceReach.cfg`: NeverReleases is violated, so the model does release
-    effects.
-- Mutants: see below. The script is `D:\dos-wt\rev-mutants.ps1` (outside the repo).
+- `cargo +1.97.0-x86_64-pc-windows-gnu test -p dos-authority --offline`: exit 0. Targets:
+  attenuation 16, chain 34, owner_domain 18, pdp 24, props 6, redteam 31, revocation 28,
+  rv_rev_findings 2; 0 failed.
+- `cargo +1.97.0-x86_64-pc-windows-gnu test -p dos-kernel --offline`: exit 0. Targets:
+  kernel 9, minter 4, revocation 19, rv_rev_findings 2; 0 failed.
+- `cargo +1.96.0-x86_64-pc-windows-gnu clippy -p dos-authority --all-targets --offline -- -D warnings`:
+  exit 0. The same for `-p dos-kernel`: exit 0.
+- `cargo +1.96.0-x86_64-pc-windows-gnu fmt --all -- --check`: exit 0.
+- dos-pep and dos-core were not re-run in this round: the round changed only dos-authority
+  and dos-kernel, and no other crate uses the changed API (grep).
+- Lean: `lean formal/core-v2/Revocation.lean` exits 0 (there is no lakefile in `core-v2`;
+  `formal/README.md` builds each file with `lean`). 29 theorem declarations, 22 of them with
+  `#print axioms` (the rest are helper lemmas used by those). Every printed axiom set is a
+  subset of propext, Classical.choice, Quot.sound. No sorry, admit, native_decide or axiom.
+- TLA+ (TLC2 2026.11.15, `java -cp C:\Users\admin\tla-tools\tla2tools.jar tlc2.TLC -workers 1`):
+  - `RevocationRace.cfg` (TypeOK, NoReleaseAfterRevoke, NoMintAfterRevoke, SpendOnce,
+    LatestWins): exit 0, "No error has been found", 14450 distinct states, depth 20.
+  - `RevocationRaceNoRecheck.cfg` (mutant, no re-check): exit 12, NoReleaseAfterRevoke is
+    violated.
+  - `RevocationRaceNoSeq.cfg` (mutant, `SeqGate = FALSE`): exit 12, LatestWins is violated
+    (the replay of an older determination).
+  - `RevocationRaceReach.cfg`: exit 12, NeverReleases is violated, so the model does release.
+
+Round 0 evidence (9baad81): 354 tests across dos-core, dos-authority, dos-kernel, dos-pep,
+exit 0; 20 hand-written mutants, all killed (below).
 
 ## Mutants
 
@@ -92,7 +113,18 @@ with `Recheck = FALSE` fails as intended.
   `conformance/vectors`. The checks are covered by tests and Lean.
 - No Kani harness for the new pure logic. `fresh_enough` is checked exhaustively by a
   proptest against an i128 oracle, and cargo-kani is not installed on this machine.
-- No clippy run. The 1.97 toolchain has no clippy component, and a 1.96 rebuild does not fit
-  on D: (about 1 GB free). The lead's gate should run it.
-- An operator who cleanly cuts lines from the local revocation file is not detected locally
-  (E-A3).
+- An operator who cuts the tail of the local revocation file is detected only against the
+  audit log or a replica, not from the file alone (E-A3).
+- There is no mutant for the `hash` comparison in `replay`, because removing it is
+  equivalent: `Entry::parse` recomputes the hash from the bytes, and `prev` and the
+  acceptance time are checked first. The comparison is kept as defence in depth.
+- cargo-mutants on the round-1 functions (`RevocationLog::{attest, accept, replay, rotate,
+  ...}`, `Entry::parse`, `Sigs::verify`, `SignedRotation::verify`, `ingest`, `mark_synced`)
+  was NOT completed. 39 mutants were selected; the first run was killed during the
+  baseline, and before the retry `cargo-mutants.exe` vanished from `~\.cargo\bin` and
+  `cargo.exe`/`rustc.exe` vanished from the 1.97.0-gnu toolchain (likely antivirus
+  quarantine or another agent; not touched here). No caught/missed numbers exist for this
+  round.
+- `spec/INVARIANT_MAP.md` rows U-REVOKE-CASCADE and U-REVOKE-FRESH were edited and the
+  statement of `revocation_future_only` changed: both wait for the owner (ESCALATION E-A7).
+- No new bug-hunter or verifier round has run on the fixes yet.
