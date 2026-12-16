@@ -57,6 +57,9 @@ struct State {
     log: RevocationLog,
     file: Option<File>,
     poisoned: bool,
+    /// Length of the current run of clamped `mark_synced` calls (the first is audited,
+    /// the rest are counted and summarized when the run ends).
+    clamp_run: u64,
 }
 
 pub struct RevocationRegistry {
@@ -76,6 +79,7 @@ impl RevocationRegistry {
                 log: RevocationLog::with_attestors(attestors),
                 file: None,
                 poisoned: false,
+                clamp_run: 0,
             }),
             keys: None,
             audit,
@@ -139,6 +143,7 @@ impl RevocationRegistry {
                 log,
                 file: Some(file),
                 poisoned: false,
+                clamp_run: 0,
             }),
             keys,
             audit,
@@ -155,13 +160,28 @@ impl RevocationRegistry {
         Ok(g)
     }
 
-    /// Applies `f` to the log under the lock; on an append, persists and audits.
+    /// Applies `f` to the log under the lock; on an append, persists and audits. A
+    /// determination refused as `determination_in_future` is audited too (`what` names
+    /// it); if that audit fails, the registry is poisoned like on every other path.
     fn accept(
         &self,
+        what: Option<(String, i64)>,
         f: impl FnOnce(&mut RevocationLog) -> Result<Accepted, AuthorityError>,
     ) -> Result<Accepted, RegistryError> {
         let mut st = self.lock().map_err(|_| RegistryError::Poisoned)?;
-        let accepted = f(&mut st.log).map_err(RegistryError::Refused)?;
+        let accepted = match f(&mut st.log) {
+            Ok(a) => a,
+            Err(e) => {
+                if e == AuthorityError::DeterminationInFuture
+                    && let (Some(sink), Some((subject, at))) = (&self.audit, &what)
+                    && audit_refusal(sink.as_ref(), e, subject, *at, self.trusted()).is_err()
+                {
+                    st.poisoned = true;
+                    return Err(RegistryError::Audit);
+                }
+                return Err(RegistryError::Refused(e));
+            }
+        };
         let Accepted::Appended(epoch) = accepted else {
             return Ok(accepted);
         };
@@ -191,7 +211,25 @@ impl RevocationRegistry {
         Ok(accepted)
     }
 
-    /// A holder revocation (`SignedRevocation::verify_holder`).
+    /// The time to judge a holder or anchor revocation at: the caller's `now` raised to
+    /// the trusted clock, the way `Minter::clock` does it (a valid `now` also feeds the
+    /// clock; an out-of-range one is ignored and must not move it). `None` when neither
+    /// is a valid time.
+    fn judge_time(&self, now: i64) -> Option<i64> {
+        if valid_time(now) {
+            return Some(self.clock.fetch_max(now, Ordering::SeqCst).max(now));
+        }
+        self.trusted()
+    }
+
+    /// The trusted clock, if a valid time has ever been observed.
+    fn trusted(&self) -> Option<i64> {
+        let c = self.clock.load(Ordering::SeqCst);
+        valid_time(c).then_some(c)
+    }
+
+    /// A holder revocation (`SignedRevocation::verify_holder`), judged at the trusted
+    /// clock (the caller's `now` cannot roll it back).
     pub fn revoke_holder<K: KeyStore + ?Sized>(
         &self,
         notice: SignedRevocation,
@@ -199,55 +237,113 @@ impl RevocationRegistry {
         keys: &K,
         now_unix_ms: i64,
     ) -> Result<Accepted, RegistryError> {
-        self.accept(|log| log.revoke_holder(notice, chain, keys, now_unix_ms))
+        let now = self
+            .judge_time(now_unix_ms)
+            .ok_or(RegistryError::Refused(AuthorityError::BadValue))?;
+        self.accept(None, |log| log.revoke_holder(notice, chain, keys, now))
     }
 
-    /// A root-anchor revocation by id.
+    /// A root-anchor revocation by id, judged at the trusted clock. The signer must be
+    /// trusted both by `keys` and by this registry's own anchor keys
+    /// ([`RevocationRegistry::with_keys`], the same keys `ingest` and the replay at open
+    /// use). A key that only the caller's store trusts (an operator or kernel key) is
+    /// refused, and a registry with no anchor keys takes no anchor revocation.
     pub fn revoke_anchor<K: KeyStore + ?Sized>(
         &self,
         notice: SignedRevocation,
         keys: &K,
         now_unix_ms: i64,
     ) -> Result<Accepted, RegistryError> {
-        self.accept(|log| log.revoke_anchor(notice, keys, now_unix_ms))
+        let now = self
+            .judge_time(now_unix_ms)
+            .ok_or(RegistryError::Refused(AuthorityError::BadValue))?;
+        let anchors = self
+            .keys
+            .clone()
+            .ok_or(RegistryError::Refused(AuthorityError::UntrustedRoot))?;
+        notice.verify(keys, now).map_err(RegistryError::Refused)?;
+        self.accept(None, |log| log.revoke_anchor(notice, anchors.as_ref(), now))
     }
 
-    /// A k-of-n determination, against the attestor set valid now.
+    /// A k-of-n determination, against the attestor set valid now, bounded by the
+    /// trusted clock (`RevocationLog::attest_at`). A refusal as `determination_in_future`
+    /// is audited and changes nothing.
     pub fn attest(&self, d: SignedDisqualification) -> Result<Accepted, RegistryError> {
-        self.accept(|log| log.attest_current(d))
+        let what = Some((d.notice().subject.to_hex(), d.notice().at_ms));
+        let clock = self.trusted();
+        self.accept(what, |log| log.attest_current_at(d, clock))
     }
 
     /// The next attestor set, signed by k of the current set.
     pub fn rotate(&self, r: SignedRotation) -> Result<Accepted, RegistryError> {
-        self.accept(|log| log.rotate(r))
+        self.accept(None, |log| log.rotate(r))
     }
 
     /// A replica takes a record from its upstream under the live rules, with this
     /// registry's anchor keys at its trusted clock ([`RevocationRegistry::observe_now`]).
+    /// Before any valid clock reading, holder and anchor records are refused.
     pub fn ingest(&self, rec: Record) -> Result<Accepted, RegistryError> {
-        let now = self.clock.load(Ordering::SeqCst).max(0);
+        let now = self.trusted();
         let keys = self.keys.clone();
-        self.accept(|log| log.accept(rec, keys.as_deref(), now))
+        let what = match &rec {
+            Record::Attested { determination } => Some((
+                determination.notice().subject.to_hex(),
+                determination.notice().at_ms,
+            )),
+            _ => None,
+        };
+        self.accept(what, |log| log.accept(rec, keys.as_deref(), now))
     }
 
-    /// The deployment's trusted local clock (never moves back).
+    /// The deployment's trusted local clock (never moves back). A reading outside the
+    /// valid time range (`0..=2^53-1` ms) is ignored, as `Minter::clock` does: it never
+    /// enters the high-water mark, so it can neither pin replica freshness nor block
+    /// `ingest` (RV2-3, RV2-4).
     pub fn observe_now(&self, now_ms: i64) {
-        self.clock.fetch_max(now_ms, Ordering::SeqCst);
+        if valid_time(now_ms) {
+            self.clock.fetch_max(now_ms, Ordering::SeqCst);
+        }
     }
 
     /// A replica records that it held the upstream state at `at_ms`. A time ahead of the
-    /// trusted local clock is clamped to it (and audited as `revocation_sync_clamped`): a
-    /// feed cannot make the replica look fresh beyond what the local clock has seen
-    /// (RV-4). Never moves back.
+    /// trusted local clock is clamped to it: a feed cannot make the replica look fresh
+    /// beyond what the local clock has seen (RV-4). Never moves back.
+    ///
+    /// Clamps are coalesced: the first of a run is audited (`revocation_sync_clamped`),
+    /// the rest are counted, and the run's end (the next unclamped sync) writes one
+    /// `revocation_sync_clamp_run` entry with the count when it is above 1. If an audit
+    /// write fails, the registry is poisoned (every read refuses), as on every other path.
     pub fn mark_synced(&self, at_ms: i64) {
-        let clock = self.clock.load(Ordering::SeqCst);
-        let at = at_ms.min(clock);
-        if at_ms > clock
-            && let Some(sink) = &self.audit
-        {
-            let _ = audit_clamp(sink.as_ref(), at_ms, clock);
+        let Ok(mut st) = self.state.lock() else {
+            return;
+        };
+        if st.poisoned {
+            return;
         }
-        self.synced_at.fetch_max(at, Ordering::SeqCst);
+        let clock = self.clock.load(Ordering::SeqCst);
+        let audited = if at_ms > clock {
+            st.clamp_run = st.clamp_run.saturating_add(1);
+            match (&self.audit, st.clamp_run) {
+                (Some(sink), 1) => audit_clamp(sink.as_ref(), at_ms, clock),
+                _ => Ok(()),
+            }
+        } else {
+            let run = core::mem::take(&mut st.clamp_run);
+            match &self.audit {
+                Some(sink) if run > 1 => audit_clamp_run(sink.as_ref(), run, clock),
+                _ => Ok(()),
+            }
+        };
+        if audited.is_err() {
+            st.poisoned = true;
+            return;
+        }
+        self.synced_at.fetch_max(at_ms.min(clock), Ordering::SeqCst);
+    }
+
+    /// Length of the current run of clamped syncs (0 when the last sync was not clamped).
+    pub fn sync_clamps(&self) -> u64 {
+        self.state.lock().map(|g| g.clamp_run).unwrap_or(u64::MAX)
     }
 
     /// The entries, in order (export to replicas and owners).
@@ -274,6 +370,46 @@ impl RevocationRegistry {
     pub fn is_poisoned(&self) -> bool {
         self.state.lock().map(|g| g.poisoned).unwrap_or(true)
     }
+}
+
+fn valid_time(t: i64) -> bool {
+    (0..=crate::MAX_SAFE_MS).contains(&t)
+}
+
+fn audit_refusal(
+    sink: &(dyn AuditSink + Send + Sync),
+    why: AuthorityError,
+    subject: &str,
+    at_ms: i64,
+    clock: Option<i64>,
+) -> Result<(), StoreError> {
+    let clock = clock.map_or_else(|| "none".to_string(), |c| c.to_string());
+    let v = Value::Object(vec![
+        ("type".into(), Value::String("revocation_refused".into())),
+        ("reason".into(), Value::String(why.code().into())),
+        ("subject".into(), Value::String(subject.into())),
+        ("at_ms".into(), Value::String(at_ms.to_string())),
+        ("clock_ms".into(), Value::String(clock)),
+    ]);
+    let jcs = to_jcs(&v).map_err(|_| StoreError::InvalidInput)?;
+    sink.append(&jcs).map(|_| ())
+}
+
+fn audit_clamp_run(
+    sink: &(dyn AuditSink + Send + Sync),
+    count: u64,
+    clock: i64,
+) -> Result<(), StoreError> {
+    let v = Value::Object(vec![
+        (
+            "type".into(),
+            Value::String("revocation_sync_clamp_run".into()),
+        ),
+        ("count".into(), Value::String(count.to_string())),
+        ("clock_ms".into(), Value::String(clock.to_string())),
+    ]);
+    let jcs = to_jcs(&v).map_err(|_| StoreError::InvalidInput)?;
+    sink.append(&jcs).map(|_| ())
 }
 
 fn int(i: i64) -> Result<Value, StoreError> {

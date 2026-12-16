@@ -46,6 +46,21 @@ use crate::revocation::SignedRevocation;
 /// Largest accepted encoding of one entry.
 pub const MAX_ENTRY_BYTES: usize = 1024 * 1024;
 
+/// How far a determination's `at_ms` may be ahead of the trusted time (5 minutes, the
+/// clock bound of E13.3). Beyond it the determination is refused
+/// (`DeterminationInFuture`, RV2-1): otherwise one genuine record with a far-future
+/// `at_ms` would raise the subject's sequence so far that no later genuine determination
+/// could ever pass the sequence rule.
+pub const MAX_DETERMINATION_SKEW_MS: i64 = 300_000;
+
+/// Largest time a log accepts as a clock reading (2^53 - 1 ms, the encodable range).
+const MAX_TIME_MS: i64 = 9_007_199_254_740_991;
+
+/// `t` if it is a valid time (`0..=2^53-1`), else nothing.
+fn valid_time(t: i64) -> Option<i64> {
+    (0..=MAX_TIME_MS).contains(&t).then_some(t)
+}
+
 /// One record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Record {
@@ -279,6 +294,10 @@ pub struct RevocationLog {
     /// The attestor set valid now: the genesis set, then each accepted rotation.
     attestors: Option<Attestors>,
     rotations: u64,
+    /// The log's trusted time: the highest acceptance time of a holder, anchor or
+    /// determination entry (each taken from the caller's trusted clock when it has one).
+    /// Bounds the `at_ms` of the next determination. Rebuilt by `replay`.
+    time: Option<i64>,
 }
 
 impl RevocationLog {
@@ -345,7 +364,23 @@ impl RevocationLog {
         }
         let epoch = self.push(record, at)?;
         self.revoked.insert(id);
+        self.raise_time(at);
         Ok(Accepted::Appended(epoch))
+    }
+
+    fn raise_time(&mut self, at: i64) {
+        if let Some(at) = valid_time(at) {
+            self.time = Some(self.time.map_or(at, |t| t.max(at)));
+        }
+    }
+
+    /// The trusted time for a determination: the higher of a valid `clock` and the log's
+    /// own time; nothing when there is neither (an empty log with no clock).
+    fn trusted_time(&self, clock: Option<i64>) -> Option<i64> {
+        match (clock.and_then(valid_time), self.time) {
+            (Some(c), Some(t)) => Some(c.max(t)),
+            (c, t) => c.or(t),
+        }
     }
 
     /// A holder revocation: `notice` verified against `chain` (which contains the target)
@@ -386,27 +421,52 @@ impl RevocationLog {
         self.revoke_target(Record::Anchor { notice }, &id, now_unix_ms)
     }
 
-    /// A k-of-n determination verified against `attestors`, newer than every earlier
-    /// determination for the same subject (else `StaleDetermination`: a replay).
+    /// A k-of-n determination verified against `attestors`, with no clock: the log's own
+    /// time bounds it (see [`RevocationLog::attest_at`]).
     pub fn attest(
         &mut self,
         determination: SignedDisqualification,
         attestors: &Attestors,
     ) -> Result<Accepted, AuthorityError> {
+        self.attest_at(determination, attestors, None)
+    }
+
+    /// A k-of-n determination verified against `attestors` at the trusted `clock`.
+    ///
+    /// * Its `at_ms` must be strictly greater than that of every earlier determination for
+    ///   the same subject, and than 0 for the first one (`StaleDetermination`: a replay).
+    ///   This is the Lean gate `step` (`lastSeq [] = 0 < q`).
+    /// * Its `at_ms` must not exceed the trusted time plus [`MAX_DETERMINATION_SKEW_MS`]
+    ///   (`DeterminationInFuture`, RV2-1). The trusted time is the higher of a valid
+    ///   `clock` and the log's own time (the newest acceptance time). With neither (an empty
+    ///   log and no clock) there is no bound: callers with a clock must pass it.
+    ///
+    /// A refusal changes nothing (in particular not the subject's sequence). The entry is
+    /// stamped with the trusted time, or with `at_ms` when there is none, never later than
+    /// the previous entry, so accepting a record never moves the log time ahead of the
+    /// clock.
+    pub fn attest_at(
+        &mut self,
+        determination: SignedDisqualification,
+        attestors: &Attestors,
+        clock: Option<i64>,
+    ) -> Result<Accepted, AuthorityError> {
         determination.verify(attestors)?;
         let n = determination.notice();
         let kid = n.subject.to_hex();
-        if self
-            .last_determination
-            .get(&kid)
-            .is_some_and(|last| n.at_ms <= *last)
-        {
+        let now = self.trusted_time(clock);
+        if now.is_some_and(|now| n.at_ms > now.saturating_add(MAX_DETERMINATION_SKEW_MS)) {
+            return Err(AuthorityError::DeterminationInFuture);
+        }
+        let last = self.last_determination.get(&kid).copied().unwrap_or(0);
+        if n.at_ms <= last {
             return Err(AuthorityError::StaleDetermination);
         }
         let (at, kind) = (n.at_ms, n.determination);
-        let at_accept = at.max(self.last_accepted_at());
+        let at_accept = now.unwrap_or(at).max(self.last_accepted_at());
         let epoch = self.push(Record::Attested { determination }, at_accept)?;
         self.last_determination.insert(kid.clone(), at);
+        self.raise_time(at_accept);
         match kind {
             Determination::Disqualify => self.disqualified.insert(kid),
             Determination::Reinstate => self.disqualified.remove(&kid),
@@ -414,16 +474,25 @@ impl RevocationLog {
         Ok(Accepted::Appended(epoch))
     }
 
-    /// A determination verified against the attestor set valid now.
+    /// A determination verified against the attestor set valid now, with no clock.
     pub fn attest_current(
         &mut self,
         determination: SignedDisqualification,
+    ) -> Result<Accepted, AuthorityError> {
+        self.attest_current_at(determination, None)
+    }
+
+    /// A determination verified against the attestor set valid now, at `clock`.
+    pub fn attest_current_at(
+        &mut self,
+        determination: SignedDisqualification,
+        clock: Option<i64>,
     ) -> Result<Accepted, AuthorityError> {
         let a = self
             .attestors
             .clone()
             .ok_or(AuthorityError::AttestationInsufficient)?;
-        self.attest(determination, &a)
+        self.attest_at(determination, &a, clock)
     }
 
     /// The next attestor set, signed by k of the current set, numbered `rotations + 1`.
@@ -440,25 +509,31 @@ impl RevocationLog {
         Ok(Accepted::Appended(epoch))
     }
 
-    /// Accepts any record under the live rules (`keys` trusted at `now_unix_ms` for holder
-    /// and anchor records; the current attestor set for determinations and rotations).
-    /// This is the replica path: acceptance never depends on the transport.
+    /// Accepts any record under the live rules at the trusted clock `now_unix_ms`: `keys`
+    /// trusted at that time for holder and anchor records (no clock, or no keys, refuses
+    /// them: a root cannot be judged without a time); the current attestor set and the
+    /// time bound of [`RevocationLog::attest_at`] for determinations; the current set for
+    /// rotations. This is the replica path: acceptance never depends on the transport.
     pub fn accept<K: KeyStore + ?Sized>(
         &mut self,
         record: Record,
         keys: Option<&K>,
-        now_unix_ms: i64,
+        now_unix_ms: Option<i64>,
     ) -> Result<Accepted, AuthorityError> {
         match record {
             Record::Holder { notice, chain } => {
                 let keys = keys.ok_or(AuthorityError::UntrustedRoot)?;
-                self.revoke_holder(notice, &chain, keys, now_unix_ms)
+                let now = now_unix_ms.ok_or(AuthorityError::UntrustedRoot)?;
+                self.revoke_holder(notice, &chain, keys, now)
             }
             Record::Anchor { notice } => {
                 let keys = keys.ok_or(AuthorityError::UntrustedRoot)?;
-                self.revoke_anchor(notice, keys, now_unix_ms)
+                let now = now_unix_ms.ok_or(AuthorityError::UntrustedRoot)?;
+                self.revoke_anchor(notice, keys, now)
             }
-            Record::Attested { determination } => self.attest_current(determination),
+            Record::Attested { determination } => {
+                self.attest_current_at(determination, now_unix_ms)
+            }
             Record::Rotation { rotation } => self.rotate(rotation),
         }
     }
@@ -477,7 +552,7 @@ impl RevocationLog {
         }
         let before = self.epoch();
         let at = entry.accepted_at_ms;
-        let accepted = self.accept(entry.record.clone(), keys, at)?;
+        let accepted = self.accept(entry.record.clone(), keys, Some(at))?;
         let (Accepted::Appended(e), Some(last)) = (accepted, self.entries.last_mut()) else {
             return Err(AuthorityError::BadValue);
         };
