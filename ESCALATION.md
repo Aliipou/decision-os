@@ -334,17 +334,32 @@ and consent (J6-02); hard-stop alerts are never deduplicated or rate limited.
 
 Owner items:
 1. **Conflict with an existing rule (left in place, not edited).** `dos_decision::classify_tool`
-   (oracle-matched, test `classify_like_oracle`) lets a server hint `hint:readonly` classify an
-   unknown tool as `read`. Under J7-11 effect typing must not depend on hints. The floor does not
-   use `classify_tool`; it types by the signed table only and DEFERs unknown calls, and because it
-   is met with the gateway verdict, a hint can no longer raise a call above the floor's DEFER once
-   the floor is wired in. Decide whether the gateway's own classification should also stop
-   reading hints (that changes oracle-matched behaviour and its vectors).
+   (oracle-matched: test `classify_like_oracle`, classify vectors classify-00 and classify-03,
+   policy vector evaluate-048, PDP vector pdp-08) lets a server hint `hint:readonly` classify an
+   unknown tool as `read`. Under J7-11 a hint must never classify an unknown tool. Review round 2
+   fixed it at full strength on the live path without editing those tests: new
+   `classify_tool_strict` and `evaluate_strict` (a read needs a read verb in the tool name; a hint
+   can only restrict), and the gateway (`dos-gateway/src/engine.rs`, both `decide` and
+   `static_decision`) now uses `evaluate_strict`. Tests: `hints_never_classify_an_unknown_tool`
+   (dos-decision), `readonly_hint_does_not_make_an_unknown_tool_a_read` (dos-gateway). The oracle
+   functions `classify_tool`, `evaluate` and `authority_verdict` keep the hint rule so the oracle
+   vectors still match; `authority_verdict` is on no live path. Owner decision: supersede those
+   four vectors and the test (change the oracle behaviour), or keep the two functions side by side.
 2. Is DENY the right verdict for an irreparable effect whose affected party is merely unknown
    (row 3), rather than DEFER? Chosen: DENY (hard stop), because no consent can be shown for an
    unknown person and the effect cannot be undone; the request can be repeated with consent.
 3. A valid veto is DENY, not DEFER. Chosen because the holder is identified and the claim
    established; a holder who wants it reconsidered withdraws the claim.
+4. Clock for consent and the ledger (review V3). Chosen: consent "strictly before" is judged
+   against the call's own `now_ms`, and each principal has its own high-water clock that prunes
+   only that principal's entries. Rejected: refusing a call whose clock is far ahead of a shared
+   high-water mark, because a legitimate jump by one caller (reviewer test
+   `consent_not_prior_to_call_time_is_refused_even_after_a_later_call`) must still be decided on
+   its own time. Residual risk: subject-bound windows compare times across principals, so they
+   rely on the caller's (kernel's) clock being honest; a bounded-skew check belongs with the
+   wiring into the PEP, which has a trusted clock.
+5. Duplicate argument keys are refused at the floor (`bad_input`, any depth) rather than relying
+   on the strict parser upstream (`duplicate_argument_keys_are_refused_at_any_depth`).
 
 ## E38 (workstream C, D4 resolver): PROVISIONAL, lead decision 2026-12-15, owner may override
 
@@ -359,9 +374,16 @@ Implemented on `ws/veto`: `crates/dos-decision/src/floor/resolve.rs` (`DeferCase
 Owner items:
 1. Interpretation chosen: resolution needs every side (each party, or an arbiter that party
    appointed before the case opened). An arbiter appointed by only one party speaks only for
-   that party. Alternative: a single arbiter agreed by all parties resolves alone (expressible
-   by every party appointing the same arbiter).
+   that party. Alternative: a single arbiter agreed by all parties resolves alone (no longer
+   expressible, see item 4).
 2. The operator is never an arbiter, even if a party appoints it. E38 says "never ... by
    default"; the strict reading was chosen. An operator who is itself a party speaks for its own
    side only.
 3. Timeout gives DENY (refused, may be re-requested), not an indefinite DEFER.
+4. **Arbiter appointed by several sides (review round 2).** Default chosen: such an arbiter counts
+   for one side only, the first appointment by time (ties: party id), so one person cannot carry
+   both sides of a conflict (`an_arbiter_of_several_sides_counts_for_the_first_appointment_only`,
+   `DeferCase::open`). Owner: confirm, or allow a jointly appointed arbiter to resolve alone.
+5. A resolution to ALLOW re-runs every row with the case's parties as agreed (review V2): the
+   floor, irreparable, veto, unresolved-party and ledger rows still apply, and a composition
+   affecting someone not in the case opens a new DEFER naming them.

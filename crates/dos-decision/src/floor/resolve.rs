@@ -10,10 +10,14 @@
 //! * a case with an unknown party (or with no typed effect) never resolves to ALLOW: only a
 //!   new evaluation with new evidence can change it;
 //! * any counted side may reject, which resolves to DENY (refusing is always safe);
-//! * time never resolves a case to ALLOW: [`DeferCase::on_timeout`] is DENY.
+//! * time never resolves a case to ALLOW: [`DeferCase::on_timeout`] is DENY;
+//! * an arbiter appointed by several parties counts for the first appointment only;
+//! * a resolution to ALLOW does not run the effect: the floor re-runs every row with the
+//!   resolved parties (`Floor::decide_resolved`), so a later row can still DEFER or refuse.
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
+use alloc::vec::Vec;
 
 use dos_core::verdict::Verdict;
 
@@ -70,6 +74,8 @@ pub struct DeferCase {
     /// An unknown or unidentified party is affected, or the effect is untyped.
     pub unresolvable: bool,
     pub operator: String,
+    /// The action this case is about (set by the floor); a resolution applies to it only.
+    pub action_fp: String,
 }
 
 impl DeferCase {
@@ -82,14 +88,23 @@ impl DeferCase {
         operator: &str,
         appointments: &[Appointment],
     ) -> DeferCase {
+        let mut valid: Vec<&Appointment> = appointments
+            .iter()
+            .filter(|a| {
+                a.at_ms < opened_ms
+                    && parties.contains(&a.party)
+                    && a.arbiter != operator
+                    && !parties.contains(&a.arbiter)
+                    && !a.arbiter.is_empty()
+            })
+            .collect();
+        // An arbiter appointed by several sides speaks for one side only: the first by
+        // appointment time, ties broken by party id (E38, owner question).
+        valid.sort_by(|x, y| (x.at_ms, &x.party).cmp(&(y.at_ms, &y.party)));
+        let mut taken: BTreeSet<&str> = BTreeSet::new();
         let mut arbiters: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        for a in appointments {
-            if a.at_ms < opened_ms
-                && parties.contains(&a.party)
-                && a.arbiter != operator
-                && !parties.contains(&a.arbiter)
-                && !a.arbiter.is_empty()
-            {
+        for a in valid {
+            if taken.insert(a.arbiter.as_str()) {
                 arbiters
                     .entry(a.party.clone())
                     .or_default()
@@ -102,6 +117,7 @@ impl DeferCase {
             arbiters,
             unresolvable,
             operator: operator.into(),
+            action_fp: String::new(),
         }
     }
 

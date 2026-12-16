@@ -1,7 +1,7 @@
 //! `PolicyEngine`: the gateway policy (`dos-decision`) as the executor's `DecisionEngine`.
 
 use dos_decision::{
-    Call, Decision, FixedEnv, Flavor, GatewayPolicy, Mode, Value as PyValue, evaluate,
+    Call, Decision, FixedEnv, Flavor, GatewayPolicy, Mode, Value as PyValue, evaluate_strict,
 };
 use dos_exec::{CallRequest, DecisionEngine, EngineError, StaticVerdict, Verdict};
 use serde_json::Value;
@@ -165,7 +165,7 @@ impl DecisionEngine for PolicyEngine {
             args: Some(&args),
             hints: &req.hints,
         };
-        let m = evaluate(&self.policy, &call, &learned, &self.env);
+        let m = evaluate_strict(&self.policy, &call, &learned, &self.env);
         if let Some(e) = &degraded {
             if m.decision == Decision::Allow {
                 return Ok(Verdict::Deny {
@@ -221,7 +221,7 @@ impl DecisionEngine for PolicyEngine {
             args: None,
             hints,
         };
-        let m = evaluate(&self.policy, &call, &learned, &self.env);
+        let m = evaluate_strict(&self.policy, &call, &learned, &self.env);
         if self.observing() && !degraded {
             return Ok(StaticVerdict::Allow);
         }

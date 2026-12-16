@@ -21,7 +21,8 @@ mod toml10;
 
 pub use eval::{
     Action, AuthorityResult, Call, Match, Source, ToolKind, authority_verdict, classify_tool,
-    evaluate, learned_key, parse_action, rule_matches, slug, tool_tokens,
+    classify_tool_strict, evaluate, evaluate_strict, learned_key, parse_action, rule_matches, slug,
+    tool_tokens,
 };
 pub use path::{FixedEnv, Flavor, PathEnv, normalize_path};
 pub use policy::{

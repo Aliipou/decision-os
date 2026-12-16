@@ -194,9 +194,11 @@ but the Lean model of composition still does not state it.
 - **Merged into `rust/integrate` (local, not pushed):** `fix/pep-gateway`, `task/owner-domain`
   (with its Lean theorem), `task/strict`. `review/rt-pep` is inside `fix/pep-gateway`.
 - **Workstream C (`ws/veto`, local, not pushed):** the floor evaluator in `dos-decision` (`spec/floor.md`,
-  `design/veto.md`, `status/veto.md`), the `effect-table` signing domain, 37 Lean theorems in
-  `formal/core-v2/VetoFloor.lean`, E36 and E38 recorded as PROVISIONAL. Not yet wired into the gateway
-  or PEP live path.
+  `design/veto.md`, `status/veto.md`), the `effect-table` signing domain, 55 Lean theorems in
+  `formal/core-v2/VetoFloor.lean` (ledger and resolution re-run modelled), E36 and E38 recorded as
+  PROVISIONAL. Review round 2 fixed V1-V5 and the lower items. The gateway now classifies with
+  `evaluate_strict` (hints never classify an unknown tool); the floor itself is not yet wired into
+  the gateway or PEP live path.
 - **Not done:** the `executor` and `mcp` vectors; `dos-py` (Phase 4); the signed release
   binaries (Phase 5); an end-to-end latency benchmark; fuzz targets in CI; any verifier
   round; the `dos-pep` Kani and fuzz targets.

@@ -186,8 +186,9 @@ pub fn tool_tokens(name: &str) -> Vec<String> {
         .collect()
 }
 
-/// `classify_tool`: a write verb always wins; hints can only add `read` to an
-/// unclassified name or mark any tool destructive.
+/// `classify_tool`, as the oracle: a write verb always wins; hints can only add `read` to an
+/// unclassified name or mark any tool destructive. Oracle reference only: decisions use
+/// [`classify_tool_strict`].
 pub fn classify_tool(name: &str, hints: &[String]) -> ToolKind {
     let hints: Vec<String> = hints.iter().map(|h| h.to_lowercase()).collect();
     let tokens = tool_tokens(name);
@@ -203,6 +204,24 @@ pub fn classify_tool(name: &str, hints: &[String]) -> ToolKind {
         return ToolKind::Read;
     }
     ToolKind::Unknown
+}
+
+/// The classification every decision uses (lead decision under E36, J7-11): a hint never
+/// classifies a tool. `hint:destructive` may still mark any tool as `write` (it only
+/// restricts), but `hint:readonly` never turns an unclassified name into `read`: an
+/// unclassified tool stays `unknown`. [`classify_tool`] keeps the oracle's behaviour for the
+/// `classify` conformance op only; nothing decides with it.
+pub fn classify_tool_strict(name: &str, hints: &[String]) -> ToolKind {
+    match classify_tool(name, hints) {
+        ToolKind::Read
+            if !tool_tokens(name)
+                .iter()
+                .any(|t| READ_VERBS.contains(&t.as_str())) =>
+        {
+            ToolKind::Unknown
+        }
+        k => k,
+    }
 }
 
 /// Divergence from the oracle (RT-DEC-03, approved in ESCALATION.md E11): for a DENY rule, an
@@ -329,16 +348,51 @@ pub fn learned_key(client: &str, server: &str, tool: &str) -> String {
     format!("{}|{}|{}", esc(client), esc(server), esc(tool))
 }
 
-/// `evaluate`: first matching rule; a matched deny is final; then remembered
-/// choices; then the matched allow/ask; then the profile.
+/// `evaluate`, exactly as the oracle (hint-classified profile), for the `evaluate` and `pdp`
+/// conformance ops. The gateway decides with [`evaluate_strict`].
 pub fn evaluate(
     policy: &GatewayPolicy,
     call: &Call<'_>,
     learned: &[(String, String)],
     env: &dyn PathEnv,
 ) -> Match {
+    evaluate_with(
+        policy,
+        call,
+        learned,
+        env,
+        classify_tool(call.tool, call.hints),
+    )
+}
+
+/// [`evaluate`] with [`classify_tool_strict`]: a hint never classifies an unclassified tool,
+/// so it falls under the profile's rule for unclassified tools (E36 lead decision, J7-11).
+/// This is what the gateway decides with.
+pub fn evaluate_strict(
+    policy: &GatewayPolicy,
+    call: &Call<'_>,
+    learned: &[(String, String)],
+    env: &dyn PathEnv,
+) -> Match {
+    evaluate_with(
+        policy,
+        call,
+        learned,
+        env,
+        classify_tool_strict(call.tool, call.hints),
+    )
+}
+
+/// First matching rule; a matched deny is final; then remembered choices; then the matched
+/// allow/ask; then the profile for `kind`.
+fn evaluate_with(
+    policy: &GatewayPolicy,
+    call: &Call<'_>,
+    learned: &[(String, String)],
+    env: &dyn PathEnv,
+    kind: ToolKind,
+) -> Match {
     let matched = policy.rules.iter().find(|r| rule_matches(r, call, env));
-    let kind = classify_tool(call.tool, call.hints);
     let profile_purpose = format!("profile:{}:{}", policy.profile.as_str(), kind.as_str());
     let purpose = matched
         .map(Rule::purpose)

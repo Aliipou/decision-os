@@ -104,6 +104,16 @@ pub enum TableError {
     Schema(String),
     /// Older than the pinned minimum version (rollback).
     Rollback { version: u64, min: u64 },
+    /// Same version as the pinned table but different content (a fork).
+    Fork { version: u64 },
+}
+
+/// The table a verifier last accepted: a newer table must have a higher version, or the same
+/// version and the same digest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pin {
+    pub version: u64,
+    pub digest: [u8; 32],
 }
 
 /// Largest integer a JSON number may carry here (exact in an f64).
@@ -314,6 +324,25 @@ pub fn verify_table(
     owner: &VerifyingKey,
     min_version: u64,
 ) -> Result<EffectTable, TableError> {
+    verify_inner(bytes, owner, min_version, None)
+}
+
+/// [`verify_table`] against the last accepted table: refuses an older version and a different
+/// table at the same version (`fork`).
+pub fn verify_table_pinned(
+    bytes: &[u8],
+    owner: &VerifyingKey,
+    pin: &Pin,
+) -> Result<EffectTable, TableError> {
+    verify_inner(bytes, owner, pin.version, Some(pin))
+}
+
+fn verify_inner(
+    bytes: &[u8],
+    owner: &VerifyingKey,
+    min_version: u64,
+    pin: Option<&Pin>,
+) -> Result<EffectTable, TableError> {
     let env = parse_strict(bytes).map_err(|e| TableError::Envelope(e.code().to_string()))?;
     let o = object(&env, "envelope").map_err(|_| TableError::Envelope("not an object".into()))?;
     exact_keys(o, &["table", "kid", "sig"], "envelope").map_err(|e| match e {
@@ -339,6 +368,17 @@ pub fn verify_table(
         });
     }
     let digest: [u8; 32] = Sha256::digest(&jcs).into();
+    if let Some(pin) = pin {
+        if version < pin.version {
+            return Err(TableError::Rollback {
+                version,
+                min: pin.version,
+            });
+        }
+        if version == pin.version && digest != pin.digest {
+            return Err(TableError::Fork { version });
+        }
+    }
     Ok(EffectTable {
         version,
         tools,
@@ -368,6 +408,14 @@ pub fn seal_table(table_json: &[u8], key: &SigningKey) -> Result<Vec<u8>, TableE
 impl EffectTable {
     pub fn version(&self) -> u64 {
         self.version
+    }
+
+    /// What to pin after accepting this table.
+    pub fn pin(&self) -> Pin {
+        Pin {
+            version: self.version,
+            digest: self.digest,
+        }
     }
 
     /// SHA-256 of the JCS of the signed body: what a decision records as the table it used.
