@@ -26,6 +26,20 @@ Stop and ask Ali (write `ESCALATION.md`) on: the oracle and Rust disagreeing on 
 
 Hooks enforce most of this; `scripts/check-protected.sh` in CI catches the rest. If a hook blocks you, stop and read why.
 
+## Definition of done
+
+"Done" is what a machine says, not what an agent says.
+
+- `cargo fmt --all --check`, `cargo clippy -- -D warnings`, `cargo test`, the Kani harnesses and the Lean build all pass for what changed.
+- Paste the actual command output. No claim without output.
+- Every number in docs (tests, theorems, vectors, findings) comes from a command run in that change, never from memory.
+- Never edit existing files under `tests/`, `spec/` or `conformance/vectors/` to make something pass. If a test looks wrong, stop and ask Ali. A format or version change that needs an existing test or spec line changed is an escalation, not an implementer decision.
+- The reviewer of a change is a new agent with no context of the author's session: it sees the spec and the diff only, it looks for bugs, and every finding comes with a test that fails. A finding with no failing test is an opinion, not a finding.
+- Keep a task to one module or one invariant.
+- A diff that touches the trusted computing base (`dos-core`, `dos-pep`, `dos-authority`, the minter, the spent store) is read by a human before merge.
+
+Local enforcement: a Stop hook runs the gate on the changed crates and refuses to end the turn while it is red; a PreToolUse hook refuses edits to existing test, spec and vector files and refuses `git push` while the gate is red.
+
 ## Commands
 
 `scripts/gate-fast.sh fast` (runs automatically when the implementer finishes) · `scripts/check-protected.sh`
