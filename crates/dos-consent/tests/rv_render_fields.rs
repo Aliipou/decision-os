@@ -2,7 +2,12 @@
 //! Mutants that drop one line from `render` (purpose, labels, reference, actor, capability,
 //! uses, until, settlement, requester, risk bound, payee, obligation end, cost due date, ...)
 //! survive the shipped test suite on 7e6501f; this file kills them.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
 use dos_consent::*;
 use dos_core::canon::{Number, Value};
