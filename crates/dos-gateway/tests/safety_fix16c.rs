@@ -173,17 +173,18 @@ fn n4_relative_globs_read_against_path_and_cwd() {
         vars: vec![],
     };
     let p = SelfProtection::new(&[cwd.join(".decision-os")], env);
+    let tmp = std::env::temp_dir().to_string_lossy().into_owned();
     for a in [
-        json!({"path": "/tmp/out.txt", "include": ".dec*/policy.toml"}),
-        json!({"output": "/tmp/o", "dir": "/tmp", "glob": ".decision-o?/**"}),
-        json!({"path": "/tmp", "files": [".dec*/keys/*"]}),
+        json!({"path": format!("{tmp}/out.txt"), "include": ".dec*/policy.toml"}),
+        json!({"output": format!("{tmp}/o"), "dir": tmp, "glob": ".decision-o?/**"}),
+        json!({"path": tmp, "files": [".dec*/keys/*"]}),
     ] {
         assert!(check(&p, "search", &a).is_some(), "{a}");
     }
     for a in [
         json!({"pattern": ".*", "path": "src"}),
-        json!({"regex": ".deci.*", "dir": "/tmp"}),
-        json!({"query": "*", "cwd": "/tmp"}),
+        json!({"regex": ".deci.*", "dir": tmp}),
+        json!({"query": "*", "cwd": tmp}),
     ] {
         assert!(check(&p, "grep", &a).is_none(), "{a}");
     }
