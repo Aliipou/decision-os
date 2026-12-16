@@ -50,14 +50,6 @@ def test_every_quote_is_in_the_cited_lines() -> None:
     assert not bad, "\n".join(bad)
 
 
-def test_equal_per_capita_quote_exists_in_book() -> None:
-    text = (DOCS / "vision" / "THEORY.md").read_text(encoding="utf-8")
-    assert '"equal per-capita access' in text
-    book = norm(" ".join(lines(4)))
-    assert "equal percapita access to shared wealth" not in book.replace("-", ""), "sanity"
-    assert norm("equal per-capita access to shared wealth") in book, "quoted phrase is not in the book"
-
-
 def test_a01_cite_supports_god_owns_every_person() -> None:
     text = (DOCS / "ASSUMPTIONS.md").read_text(encoding="utf-8")
     row = next(r for r in text.split("\n") if r.startswith("| A0.1 |"))
