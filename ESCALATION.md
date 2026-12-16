@@ -379,3 +379,23 @@ core would allow). Vector: `v_td3_no_grant_before_gap`. `decideP_allow_iff` keep
 Grant problems that need evidence to see (expired at the kernel clock, op class or purpose not
 covered, amount over the limit) still come after the evidence checks, because they cannot be
 decided without it.
+## E33 (task/trusted-path-1): flipping the MCP default to the trusted path needs two existing tests changed
+
+The trusted path (minter asks the policy, kernel signs, PEP spends on `kernel/spent.sqlite`,
+signed log) is implemented and reachable with `mcp-proxy --path trusted` /
+`build_proxy_with(.., GatePath::Trusted)`; `model-proxy` always uses it. The MCP default stays
+`legacy`, as the parent plan says (`design/trusted-path.md` table, PR 7 "default off", flip in
+PR 13). Flipping it now fails existing tests that pin the legacy entry format
+(`verdict: ALLOW`, `executed: true` on one entry): `crates/dos-gateway/tests/wire.rs` (via
+`build_proxy`) and `crates/dos-cli/tests/e2e.rs` (`proxy` and `mcp-proxy`). Existing test files
+may not be edited, so the flip waits for you. Options:
+
+1. Approve editing `wire.rs` and `e2e.rs` to call the legacy path explicitly (`--path legacy`)
+   and flip the default in the same PR (recommended, with PR 13).
+2. Keep legacy as default until PR 13 as planned.
+
+Also found while wiring (fixed in the gateway, no decision needed unless you disagree):
+`dos-pep`'s `intent` entry has a `kid` member, which `dos_audit::FileSink` reserves and refuses,
+so every PEP intent on the real signed log was `audit_unavailable` (nothing could run). The
+gateway's `PepSink` writes it as `decision_kid`. A cleaner fix renames it in `dos-pep` (its
+audit format, design/pep.md), which is your call.
