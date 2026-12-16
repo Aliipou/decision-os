@@ -155,3 +155,51 @@ fn read_only_log_releases_nothing() {
     assert_eq!(r, Err(Code::AuditUnavailable));
     assert_eq!(env.effect_count(), 1);
 }
+
+/// Regression (found wiring the PEP to the real sink): the PEP's entries must not carry a
+/// member the sink reserves (`seq`, `prev_hash`, `entry_hash`, `sig`, `kid`). The intent
+/// entry used `kid` for the decision key, so every intent append to `FileSink` was refused
+/// and every call failed closed with `audit_unavailable`. All three entry kinds the PEP
+/// writes (refused, intent, outcome) must be accepted.
+#[test]
+fn every_pep_entry_kind_is_accepted_by_the_real_sink() {
+    let env = Env::new();
+    let log = tmp_log("kinds");
+    let sink = FileSink::open(&log, &LOG_SECRET).unwrap();
+    assert_eq!(call(&env, &sink, &log, "tok-k"), Ok(true));
+    // A refusal (replayed token): its entry must be durable too.
+    let dec = Dec::allow().set("token_id", "\"tok-k\"");
+    let bytes = dec.json().into_bytes();
+    let sig = env.sign(&dec);
+    let req = Request {
+        decision: &bytes,
+        signature: &sig,
+        action: ACTION.as_bytes(),
+        token_id: "tok-k",
+        now_unix_ms: NOW,
+        authority: Verdict::Allow,
+        evaluators: &[],
+    };
+    let pep = Pep::new(&env.keys, &env.rev, &env.spent, &sink);
+    let r = pep.execute(&req, |_| Ok::<(), ()>(())).err().unwrap();
+    assert_eq!(r.code, Code::AlreadySpent);
+    assert!(r.audit.is_ok(), "refusal entry refused by the sink: {:?}", r.audit);
+    let v = read_log(&log);
+    let kinds: Vec<_> = v.entries.iter().map(|e| e.kind().unwrap().to_owned()).collect();
+    assert_eq!(kinds, ["intent", "outcome", "intent", "outcome"]);
+    let refused = Dec::allow().set("verdict", "\"DENY\"").set("token_id", "\"tok-d\"");
+    let bytes = refused.json().into_bytes();
+    let sig = env.sign(&refused);
+    let req = Request {
+        decision: &bytes,
+        signature: &sig,
+        action: ACTION.as_bytes(),
+        token_id: "tok-d",
+        now_unix_ms: NOW,
+        authority: Verdict::Allow,
+        evaluators: &[],
+    };
+    let r = pep.execute(&req, |_| Ok::<(), ()>(())).err().unwrap();
+    assert!(r.audit.is_ok(), "refused entry refused by the sink: {:?}", r.audit);
+    assert_eq!(read_log(&log).entries.last().unwrap().kind(), Some("refused"));
+}

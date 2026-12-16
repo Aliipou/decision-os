@@ -68,7 +68,9 @@ pub(crate) fn intent<A: AuditSink>(
         vec![
             ("kind", string("intent")),
             ("now_unix_ms", int(now)),
-            ("kid", string(&c.kid)),
+            // Not `kid`: the audit sink reserves `kid` for the log key that signs the entry, so a
+            // real sink (dos_audit::FileSink) refuses an entry carrying it (design/audit-wal.md).
+            ("decision_kid", string(&c.kid)),
             ("tool", string(&c.tool)),
             ("verdict", string(c.verdict.as_str())),
             ("action_binding", string(&c.binding)),
