@@ -1,0 +1,38 @@
+{
+  "v": 1,
+  "area": "authority",
+  "name": "v2-expired-reported-before-not-yet-valid",
+  "input": {
+    "op": "verify_chain",
+    "chain": [
+      {
+        "cap": {
+          "epoch": 1,
+          "expires_at_ms": 1000000,
+          "kid": "b1f1515d964ca23d4f37283c507551d3",
+          "not_before_ms": 1000005,
+          "remaining": 0,
+          "resources": [
+            "tool:a"
+          ],
+          "rights": [
+            "execute"
+          ],
+          "subject": "agent:x",
+          "v": 2
+        },
+        "sig": "2c36a54bc05b59f0984096ab3bab9bb67e5e1557ed7732eac8126e2fb530f3748bec38cddb2966b365a406472f011a1effbf7240c8e968ddc0ad507e6518e100"
+      }
+    ],
+    "trusted_keys": [
+      "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+    ],
+    "now_ms": 1000000,
+    "min_epoch": 0,
+    "revoked": []
+  },
+  "expected": {
+    "error": "expired"
+  },
+  "source": "E16 (ESCALATION.md, approved 2026-12-02): APS draft-04 section 4.2 not_before and depth counter; spec/authority.md. both liveness failures: expired is checked first"
+}

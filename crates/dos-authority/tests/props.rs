@@ -68,11 +68,11 @@ proptest! {
         let a = key(1);
         let parent = issue_root(&root(), &dos_authority::Grant {
             subject: kid_of(&a), resources: p_res.clone(), rights: p_rights,
-            expires_at_ms: p_exp, epoch: p_epoch,
+            not_before_ms: 0, expires_at_ms: p_exp, epoch: p_epoch, remaining: 255,
         }).unwrap();
         let req = dos_authority::Grant {
             subject: "agent:c".into(), resources: c_res, rights: c_rights,
-            expires_at_ms: c_exp, epoch: c_epoch,
+            not_before_ms: 0, expires_at_ms: c_exp, epoch: c_epoch, remaining: 255,
         };
         match delegate(&parent, &a, &req, NOW) {
             Ok(child) => {
@@ -103,7 +103,7 @@ proptest! {
         let a = key(1);
         let parent = issue_root(&root(), &dos_authority::Grant {
             subject: kid_of(&a), resources: p_res.clone(), rights: p_rights,
-            expires_at_ms: p_exp, epoch: p_epoch,
+            not_before_ms: 0, expires_at_ms: p_exp, epoch: p_epoch, remaining: 255,
         }).unwrap();
         let rights_list: Vec<Right> = c_rights.iter().collect();
         let res_ref: Vec<&str> = c_res.iter().map(String::as_str).collect();
@@ -116,6 +116,53 @@ proptest! {
         prop_assert_eq!(got.is_ok(), narrows, "{:?}", got);
     }
 
+    /// E16: with rights, scope and epoch held fixed, the verifier accepts a correctly signed
+    /// child exactly when its interval lies inside the parent's, the parent has budget and
+    /// the child's budget is below it, and both links are live at `now`.
+    #[test]
+    fn verifier_accepts_iff_interval_and_depth_narrow(
+        p_nb in 0i64..2_000_000, p_exp in 0i64..3_000_000, p_rem in 0u8..4,
+        c_nb in 0i64..2_000_000, c_exp in 0i64..3_000_000, c_rem in 0u8..5,
+    ) {
+        let a = key(1);
+        let parent = issue_root(
+            &root(),
+            &grant_full(&kid_of(&a), &["tool:*"], &DX, p_nb, p_exp, 1, p_rem),
+        ).unwrap();
+        let child = forge_full(&a, "agent:c", &["tool:a"], &X, c_nb, c_exp, 1, c_rem, Some(&parent));
+        let narrows = c_nb >= p_nb && c_exp <= p_exp && p_rem >= 1 && c_rem < p_rem;
+        let live = p_nb <= NOW && NOW < p_exp && c_nb <= NOW && NOW < c_exp;
+        let got = verify(&[parent, child]);
+        prop_assert_eq!(got.is_ok(), narrows && live, "{:?}", got);
+    }
+
+    /// E16 minting: `delegate` never starts a child before its parent, always lowers the
+    /// budget, refuses an exhausted parent, and what it mints verifies once live.
+    #[test]
+    fn delegate_never_widens_interval_or_depth(
+        p_nb in 0i64..=NOW, p_rem in 0u8..4, c_nb in 0i64..2_000_000, c_rem in any::<u8>(),
+    ) {
+        let a = key(1);
+        let parent = issue_root(
+            &root(),
+            &grant_full(&kid_of(&a), &["tool:*"], &DX, p_nb, FAR, 1, p_rem),
+        ).unwrap();
+        let req = grant_full("agent:c", &["tool:a"], &X, c_nb, FAR, 1, c_rem);
+        match delegate(&parent, &a, &req, NOW) {
+            Ok(child) => {
+                let c = child.capability();
+                prop_assert!(c.not_before_ms() >= p_nb);
+                prop_assert!(c.not_before_ms() >= c_nb);
+                prop_assert!(c.remaining() < p_rem);
+                prop_assert!(c.remaining() <= c_rem);
+                let live = c.not_before_ms() <= NOW;
+                let got = verify(&[parent, child]);
+                prop_assert_eq!(got.is_ok(), live, "{:?}", got);
+            }
+            Err(e) => prop_assert!(p_rem == 0 && e == E::DepthExhausted, "{e:?}"),
+        }
+    }
+
     /// Transitivity along a chain: whatever verifies, the leaf is within the root.
     #[test]
     fn verified_leaf_is_within_root(
@@ -125,7 +172,7 @@ proptest! {
         for (i, (res, rs, exp, ep)) in hops.into_iter().enumerate() {
             let holder = key(i as u8 + 1);
             let next = kid_of(&key(i as u8 + 2));
-            let g = dos_authority::Grant { subject: next, resources: res, rights: rs.with(Right::Delegate), expires_at_ms: exp, epoch: ep };
+            let g = dos_authority::Grant { subject: next, resources: res, rights: rs.with(Right::Delegate), not_before_ms: 0, expires_at_ms: exp, epoch: ep, remaining: 255 };
             match delegate(chain.last().unwrap(), &holder, &g, NOW) {
                 Ok(l) => chain.push(l),
                 Err(_) => break,
@@ -138,6 +185,9 @@ proptest! {
         prop_assert!(v.leaf().expires_at_ms() <= root_cap.expires_at_ms());
         for w in chain.windows(2) {
             prop_assert!(w[1].capability().epoch() >= w[0].capability().epoch());
+            // E16: intervals nest and the budget strictly decreases along the chain.
+            prop_assert!(w[1].capability().not_before_ms() >= w[0].capability().not_before_ms());
+            prop_assert!(w[1].capability().remaining() < w[0].capability().remaining());
         }
     }
 

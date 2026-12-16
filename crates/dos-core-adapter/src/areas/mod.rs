@@ -7,6 +7,7 @@
 use dos_conformance::protocol::Handler;
 
 mod audit;
+mod authority;
 mod conv;
 mod install;
 mod jcs;
@@ -25,6 +26,7 @@ pub const AREAS: &[(&str, Handler)] = &[
     ("policy", policy::handle),
     ("llm", llm::handle),
     ("install", install::handle),
+    ("authority", authority::handle),
 ];
 
 #[cfg(test)]

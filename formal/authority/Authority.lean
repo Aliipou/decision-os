@@ -16,6 +16,14 @@ Proved (names are the theorem names):
   * `expired_chain_invalid`, `revoked_chain_invalid`, `revoked_prefix_invalid`,
     `stale_epoch_invalid`      the ways a single link kills the whole chain;
   * `empty_chain_invalid`, `empty_chain_grants_nothing`;
+  * E16 (APS draft-04 section 4.2): `interval_narrows` (every link's validity interval
+    `[notBefore, expires)` lies inside the root's), `chain_steps_monotone` (for every
+    adjacent pair, `notBefore` is non-decreasing and `remaining` strictly decreasing),
+    `attenuates_interval_depth` (the single step), `not_yet_valid_chain_invalid` (a link
+    that has not started kills the chain), `depth_bounds_chain` (a valid chain has at most
+    `root.remaining` delegated links, whatever `maxChainLen` is), `depth_exhausted_refused`;
+    witnesses `witness_not_yet_valid_rejected`, `witness_not_before_lowered_rejected`,
+    `witness_depth_not_decremented_rejected`, `witness_depth_exhausted_rejected`;
   * `owned_chain_within_domain`, `machine_anchor_refused`, `empty_domain_refused`,
     `unknown_anchor_refused`  OWNER-DOMAIN: with a human anchor and a non-empty domain, every
                                capability of a valid chain is inside the anchor's domain;
@@ -92,6 +100,10 @@ structure Cap where
   expires : Int
   epoch : Nat
   link : Link
+  /-- E16: start of the validity interval `[notBefore, expires)`. -/
+  notBefore : Int
+  /-- E16: delegation budget (Rust `u8`; the bound 255 is not needed by the proofs). -/
+  remaining : Nat
 
 /-- What the verifier gets from outside the request: capability ids (computed, SG-2), the
     trusted roots, the minimum epoch and the revocation set (SG-1). Assumed honest. -/
@@ -111,9 +123,17 @@ def Narrower (c p : Cap) : Prop :=
 
 instance (c p : Cap) : Decidable (Narrower c p) := by unfold Narrower; infer_instance
 
-/-- Rust `check_attenuation`: the parent may delegate and the child narrows it. -/
+/-- Rust `chain.rs::depth_allows` and `depth_narrows` (E16): the parent has budget left and
+    the child's budget is at most the parent's minus one. -/
+def depthNarrows (child parent : Nat) : Bool :=
+  decide (1 ≤ parent) && decide (child + 1 ≤ parent)
+
+/-- Rust `check_attenuation`: the parent may delegate, the child narrows it, and (E16) the
+    child starts no earlier (`not_before_narrows`) and the delegation budget strictly
+    decreases (`depth_allows`, `depth_narrows`), checked in that order after the epoch. -/
 def attenuates (p c : Cap) : Bool :=
-  decide (Right.delegate ∈ p.rights) && decide (Narrower c p)
+  decide (Right.delegate ∈ p.rights) && decide (Narrower c p) &&
+    decide (p.notBefore ≤ c.notBefore) && depthNarrows c.remaining p.remaining
 
 theorem narrower_trans {a b c : Cap} (hab : Narrower a b) (hbc : Narrower b c) :
     Narrower a c := by
@@ -133,9 +153,17 @@ theorem attenuates_monotone (p c : Cap) (h : attenuates p c = true) :
     (∀ s ∈ c.scope, ∃ q ∈ p.scope, covers q s = true) ∧
     c.expires ≤ p.expires ∧
     p.epoch ≤ c.epoch := by
-  simp only [attenuates, Bool.and_eq_true, decide_eq_true_eq] at h
-  obtain ⟨hd, r, s, e, ep⟩ := h
+  simp only [attenuates, depthNarrows, Bool.and_eq_true, decide_eq_true_eq] at h
+  obtain ⟨⟨⟨hd, r, s, e, ep⟩, _⟩, _⟩ := h
   exact ⟨hd, r, s, e, ep⟩
+
+/-- E16 single step: a valid child starts no earlier than its parent, the parent has
+    delegation budget left, and the child's budget is strictly below the parent's. -/
+theorem attenuates_interval_depth (p c : Cap) (h : attenuates p c = true) :
+    p.notBefore ≤ c.notBefore ∧ 1 ≤ p.remaining ∧ c.remaining < p.remaining := by
+  simp only [attenuates, depthNarrows, Bool.and_eq_true, decide_eq_true_eq] at h
+  obtain ⟨⟨_, nb⟩, h1, h2⟩ := h
+  exact ⟨nb, h1, by omega⟩
 
 /-- Rust `verify_chain` step 3 for the links after `p`: issuer key id is the parent's
     subject (AT-5.1), the parent field is the computed id of the previous link, and the
@@ -149,8 +177,8 @@ def linksOk (env : Env) : Cap → List Cap → Bool
 def maxChainLen : Nat := 16
 
 /-- Rust `verify_chain`, root first: length bound, a trusted root link, every delegated
-    link (step 3), every link alive (`now < expires`, step 4), every link at or above the
-    minimum epoch (step 5), no link revoked (step 6). The empty chain is refused. -/
+    link (step 3), every link alive (`now < expires`, then E16 `notBefore ≤ now`, step 4),
+    every link at or above the minimum epoch (step 5), no link revoked (step 6). The empty chain is refused. -/
 def verify (env : Env) (now : Int) : List Cap → Bool
   | [] => false
   | root :: rest =>
@@ -158,6 +186,7 @@ def verify (env : Env) (now : Int) : List Cap → Bool
     decide (root.link = Link.root) && env.trustedRoot root.kid &&
     linksOk env root rest &&
     (root :: rest).all (fun c => decide (now < c.expires)) &&
+    (root :: rest).all (fun c => decide (c.notBefore ≤ now)) &&
     (root :: rest).all (fun c => decide (env.minEpoch ≤ c.epoch)) &&
     !((root :: rest).any (fun c => env.revoked (env.capId c)))
 
@@ -214,8 +243,15 @@ theorem verify_parts (env : Env) (now : Int) (root : Cap) (rest : List Cap)
     (∀ x ∈ root :: rest, env.revoked (env.capId x) = false) := by
   simp only [verify, Bool.and_eq_true, Bool.not_eq_true', List.all_eq_true,
     List.any_eq_false, decide_eq_true_eq] at h
-  obtain ⟨⟨⟨⟨⟨⟨_, hl⟩, _⟩, hk⟩, ha⟩, he⟩, hr⟩ := h
+  obtain ⟨⟨⟨⟨⟨⟨⟨_, hl⟩, _⟩, hk⟩, ha⟩, _⟩, he⟩, hr⟩ := h
   exact ⟨hl, hk, ha, he, fun x hx => by simpa using hr x hx⟩
+
+/-- E16: every link of a verified chain has started (`notBefore ≤ now`). -/
+theorem verify_started (env : Env) (now : Int) (root : Cap) (rest : List Cap)
+    (h : verify env now (root :: rest) = true) : ∀ x ∈ root :: rest, x.notBefore ≤ now := by
+  simp only [verify, Bool.and_eq_true, Bool.not_eq_true', List.all_eq_true,
+    List.any_eq_false, decide_eq_true_eq] at h
+  exact h.1.1.2
 
 /-- Non-amplification (root form): along a valid chain every link is narrower than the root. -/
 theorem chain_narrower_root (env : Env) (now : Int) (root : Cap) (rest : List Cap)
@@ -332,14 +368,105 @@ theorem empty_chain_invalid (env : Env) (now : Int) : verify env now [] = false 
 theorem empty_chain_grants_nothing (env : Env) (now : Int) (r : Right) (res : List Nat) :
     grants env now [] r res = false := rfl
 
+/-! ### E16: validity interval and delegation budget (APS draft-04 section 4.2) -/
+
+/-- Along a valid link sequence every adjacent pair (parent `l[i]`, child `l[i+1]`) has a
+    non-decreasing start and a strictly decreasing delegation budget. -/
+theorem linksOk_steps (env : Env) :
+    ∀ (p : Cap) (cs : List Cap), linksOk env p cs = true →
+      ∀ (i : Nat) (hi : i + 1 < (p :: cs).length),
+        (p :: cs)[i].notBefore ≤ (p :: cs)[i + 1].notBefore ∧
+        (p :: cs)[i + 1].remaining < (p :: cs)[i].remaining
+  | _, [], _, i, hi => by simp at hi
+  | p, c :: cs, h, i, hi => by
+    simp only [linksOk, Bool.and_eq_true] at h
+    obtain ⟨⟨_, ha⟩, hrest⟩ := h
+    cases i with
+    | zero =>
+      obtain ⟨nb, _, d⟩ := attenuates_interval_depth p c ha
+      exact ⟨nb, d⟩
+    | succ j =>
+      have hj : j + 1 < (c :: cs).length := by simp only [List.length_cons] at hi ⊢; omega
+      exact linksOk_steps env c cs hrest j hj
+
+/-- E16 monotonicity along a valid chain (root first): for every adjacent pair, the child's
+    `notBefore` is at least its parent's and the child's `remaining` is strictly below its
+    parent's. -/
+theorem chain_steps_monotone (env : Env) (now : Int) (chain : List Cap)
+    (h : verify env now chain = true) :
+    ∀ (i : Nat) (hi : i + 1 < chain.length),
+      chain[i].notBefore ≤ chain[i + 1].notBefore ∧ chain[i + 1].remaining < chain[i].remaining := by
+  cases chain with
+  | nil => intro i hi; simp at hi
+  | cons root rest => exact linksOk_steps env root rest (verify_parts env now root rest h).2.1
+
+/-- Every link after `p` in a valid link sequence starts no earlier than `p`. -/
+theorem linksOk_notBefore (env : Env) :
+    ∀ (p : Cap) (cs : List Cap), linksOk env p cs = true → ∀ c ∈ cs, p.notBefore ≤ c.notBefore
+  | _, [] => by intro _ c hc; simp at hc
+  | p, c :: cs => by
+    intro h x hx
+    simp only [linksOk, Bool.and_eq_true] at h
+    obtain ⟨⟨_, ha⟩, hrest⟩ := h
+    have hn := (attenuates_interval_depth p c ha).1
+    cases List.mem_cons.mp hx with
+    | inl hxc => rw [hxc]; exact hn
+    | inr hxs => exact Int.le_trans hn (linksOk_notBefore env c cs hrest x hxs)
+
+/-- E16 interval: along a valid chain every link's validity interval lies inside the root's
+    (it starts no earlier and ends no later), so a live link implies a live root. Rust
+    `not_before_narrows` and `expiry_narrows`. -/
+theorem interval_narrows (env : Env) (now : Int) (root : Cap) (rest : List Cap)
+    (h : verify env now (root :: rest) = true) :
+    ∀ c ∈ rest, root.notBefore ≤ c.notBefore ∧ c.expires ≤ root.expires := by
+  intro c hc
+  obtain ⟨_, _, he, _⟩ := chain_narrower_root env now root rest h c hc
+  exact ⟨linksOk_notBefore env root rest (verify_parts env now root rest h).2.1 c hc, he⟩
+
+/-- A link that has not started yet (any link, not only the leaf) makes the chain invalid. -/
+theorem not_yet_valid_chain_invalid (env : Env) (now : Int) (chain : List Cap) (c : Cap)
+    (hc : c ∈ chain) (hnb : now < c.notBefore) : verify env now chain = false := by
+  cases chain with
+  | nil => rfl
+  | cons root rest =>
+    cases hv : verify env now (root :: rest)
+    · rfl
+    · exact absurd (verify_started env now root rest hv c hc) (Int.not_le.mpr hnb)
+
+theorem linksOk_depth (env : Env) :
+    ∀ (p : Cap) (cs : List Cap), linksOk env p cs = true → cs.length ≤ p.remaining
+  | _, [], _ => Nat.zero_le _
+  | p, c :: cs, h => by
+    simp only [linksOk, Bool.and_eq_true] at h
+    obtain ⟨⟨_, ha⟩, hrest⟩ := h
+    have hd := (attenuates_interval_depth p c ha).2.2
+    have ih := linksOk_depth env c cs hrest
+    simp only [List.length_cons]
+    omega
+
+/-- E16 depth: the root's budget bounds the chain. A valid chain whose root has
+    `remaining = r` has at most `r` delegated links, independently of `maxChainLen`. -/
+theorem depth_bounds_chain (env : Env) (now : Int) (root : Cap) (rest : List Cap)
+    (h : verify env now (root :: rest) = true) : rest.length ≤ root.remaining :=
+  linksOk_depth env root rest (verify_parts env now root rest h).2.1
+
+/-- A root with no budget left cannot have any delegated link. -/
+theorem depth_exhausted_refused (env : Env) (now : Int) (root c : Cap) (rest : List Cap)
+    (h0 : root.remaining = 0) : verify env now (root :: c :: rest) = false := by
+  cases hv : verify env now (root :: c :: rest)
+  · rfl
+  · have := depth_bounds_chain env now root (c :: rest) hv
+    simp only [List.length_cons, h0] at this
+    omega
+
 /-! ### Non-vacuity -/
 
 def wEnv : Env := ⟨fun c => c.subject + 100, fun k => k == 1, 0, fun _ => false⟩
 
 def wRoot : Cap :=
-  ⟨1, 2, [Res.pat [7]], [Right.delegate, Right.read, Right.write], 1000, 0, Link.root⟩
+  ⟨1, 2, [Res.pat [7]], [Right.delegate, Right.read, Right.write], 1000, 0, Link.root, 0, 2⟩
 def wChild : Cap :=
-  ⟨2, 3, [Res.pat [7, 8]], [Right.read], 900, 1, Link.delegated 102⟩
+  ⟨2, 3, [Res.pat [7, 8]], [Right.read], 900, 1, Link.delegated 102, 5, 1⟩
 
 theorem witness_valid : verify wEnv 10 [wRoot, wChild] = true := by decide
 
@@ -352,6 +479,22 @@ theorem witness_amplifying_rejected :
 
 /-- The same chain after the child expired is refused. -/
 theorem witness_expired_rejected : verify wEnv 900 [wRoot, wChild] = false := by decide
+
+/-- E16: the same chain before the child started is refused. -/
+theorem witness_not_yet_valid_rejected : verify wEnv 4 [wRoot, wChild] = false := by decide
+
+/-- E16: a child that starts before its parent is refused. -/
+theorem witness_not_before_lowered_rejected :
+    verify wEnv 10 [{ wRoot with notBefore := 6 }, wChild] = false := by decide
+
+/-- E16: a child whose budget is not below its parent's is refused, and so is any child
+    of a root with no budget. -/
+theorem witness_depth_not_decremented_rejected :
+    verify wEnv 10 [wRoot, { wChild with remaining := 2 }] = false := by decide
+
+theorem witness_depth_exhausted_rejected :
+    verify wEnv 10 [{ wRoot with remaining := 0 }, { wChild with remaining := 0 }] = false := by
+  decide
 
 
 /-! ### OWNER-DOMAIN (design/owner-domain.md; Rust `verify_chain_owned`) -/
