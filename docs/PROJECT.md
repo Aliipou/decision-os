@@ -201,7 +201,9 @@ but the Lean model of composition still does not state it.
   `X:name`, mixed-separator UNC, shell wildcards, and the Win32 spellings on POSIX hosts that
   CI found) and independently reviewed (PR #16 review, 2026-12-15: values over 8192 bytes,
   object keys, `file://localhost`, `FILE:`, `?query`/`#fragment`, paths split across
-  arguments, wildcards in non-shell tools, observe lifting a deny). Every repro is a permanent
+  arguments, wildcards in non-shell tools, observe lifting a deny; round 2 on 2026-12-16:
+  `%00` in URIs, POSIX `//`, brace expansion, `C|`, quote splicing, 3+ argument splits,
+  false denials of benign batches, `// TODO` text and `.*` patterns). Every repro is a permanent
   test and passes. Observe now lifts only Ask, never a Deny (E19), and judges expiry on a
   persisted clock high-water mark; the gateway binary is protected. Not yet verified.
 - **Merged into `rust/integrate` (local, not pushed):** `fix/pep-gateway`, `task/owner-domain`

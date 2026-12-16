@@ -35,9 +35,23 @@ struct ObserveClock {
     written_day: AtomicI64,
     /// The file exists but cannot be read or parsed: observe mode is then off (fail closed).
     bad: bool,
+    /// Why the mark could not be saved, if it could not: observe mode is then off, and every
+    /// verdict's reason (so every audit entry) says so until a save succeeds.
+    failed: std::sync::Mutex<Option<String>>,
+}
+
+/// The temporary file the clock is written through (`<clock>.tmp`), protected like the clock.
+pub fn clock_tmp(clock: &std::path::Path) -> std::path::PathBuf {
+    let mut t = clock.to_path_buf().into_os_string();
+    t.push(".tmp");
+    std::path::PathBuf::from(t)
 }
 
 impl ObserveClock {
+    fn failure(&self) -> Option<String> {
+        self.failed.lock().ok().and_then(|f| f.clone())
+    }
+
     fn open(path: std::path::PathBuf) -> Self {
         let (stored, bad) = match std::fs::read_to_string(&path) {
             Ok(t) => match t.trim().parse::<i64>() {
@@ -58,6 +72,7 @@ impl ObserveClock {
             high: AtomicI64::new(stored),
             written_day: AtomicI64::new(stored.div_euclid(DAY_SECS)),
             bad,
+            failed: std::sync::Mutex::new(None),
         };
         c.tick();
         c
@@ -76,16 +91,18 @@ impl ObserveClock {
                 .unwrap_or(i64::MIN);
             let v = high.max(on_disk);
             self.high.fetch_max(v, Ordering::SeqCst);
-            let mut tmp = self.path.clone().into_os_string();
-            tmp.push(".tmp");
-            let tmp = std::path::PathBuf::from(tmp);
-            if let Err(e) =
-                std::fs::write(&tmp, v.to_string()).and_then(|()| std::fs::rename(&tmp, &self.path))
-            {
-                eprintln!(
-                    "decision-os: cannot save the observe clock {}: {e}",
-                    self.path.display()
-                );
+            let tmp = clock_tmp(&self.path);
+            let saved = std::fs::write(&tmp, v.to_string())
+                .and_then(|()| std::fs::rename(&tmp, &self.path));
+            let note = saved.err().map(|e| {
+                // Retry on the next call rather than only the next day.
+                self.written_day.store(day - 1, Ordering::SeqCst);
+                let m = format!("observe clock {} not saved: {e}", self.path.display());
+                eprintln!("decision-os: {m}; observe mode is off until it is (fail-closed)");
+                m
+            });
+            if let Ok(mut f) = self.failed.lock() {
+                *f = note;
             }
         }
         self.high.load(Ordering::SeqCst).max(high)
@@ -138,11 +155,15 @@ impl PolicyEngine {
     }
 
     /// The date observe expiry is judged on: the clock high-water mark when there is one.
+    /// None (observe off) when the mark is unreadable or could not be saved.
     fn observe_today(&self) -> Option<CivilDate> {
         match &self.clock {
             None => Some(today()),
             Some(c) if c.bad => None,
-            Some(c) => Some(CivilDate::from_unix_secs(c.tick())),
+            Some(c) => {
+                let t = c.tick();
+                c.failure().is_none().then(|| CivilDate::from_unix_secs(t))
+            }
         }
     }
 
@@ -267,8 +288,31 @@ fn approval_matches(req: &CallRequest, id: &str) -> bool {
     rest.len() == 16 && rest.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-impl DecisionEngine for PolicyEngine {
-    fn decide(&self, req: &CallRequest, approval: Option<&str>) -> Result<Verdict, EngineError> {
+/// `v` with `note` appended to its reason (so the audit entry carries it).
+fn annotate(v: Verdict, note: &str) -> Verdict {
+    match v {
+        Verdict::Allow { reason } => Verdict::Allow {
+            reason: format!("{reason} [{note}]"),
+        },
+        Verdict::Deny { reason } => Verdict::Deny {
+            reason: format!("{reason} [{note}]"),
+        },
+        Verdict::Ask {
+            reason,
+            approval_id,
+        } => Verdict::Ask {
+            reason: format!("{reason} [{note}]"),
+            approval_id,
+        },
+    }
+}
+
+impl PolicyEngine {
+    fn decide_inner(
+        &self,
+        req: &CallRequest,
+        approval: Option<&str>,
+    ) -> Result<Verdict, EngineError> {
         if let Some(reason) = &self.broken {
             return Ok(Verdict::Deny {
                 reason: reason.clone(),
@@ -337,6 +381,16 @@ impl DecisionEngine for PolicyEngine {
                     }
                 }
             }
+        })
+    }
+}
+
+impl DecisionEngine for PolicyEngine {
+    fn decide(&self, req: &CallRequest, approval: Option<&str>) -> Result<Verdict, EngineError> {
+        let v = self.decide_inner(req, approval)?;
+        Ok(match self.clock.as_ref().and_then(ObserveClock::failure) {
+            Some(note) => annotate(v, &note),
+            None => v,
         })
     }
 

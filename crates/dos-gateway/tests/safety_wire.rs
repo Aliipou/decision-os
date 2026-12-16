@@ -452,3 +452,27 @@ fn the_gateway_binary_itself_is_protected() {
         "{audit:?}"
     );
 }
+
+/// PR #16 round 2: the observe clock and the temporary file it is written through are both
+/// out of reach.
+#[test]
+fn the_observe_clock_and_its_temporary_file_are_protected() {
+    let f = Fixture::new("selfclock", "profile = \"open\"\n");
+    let audit = f.home.audit().to_string_lossy().into_owned();
+    let replies = f.session(
+        f.settings(),
+        &[
+            call(2, "write_file", json!({ "path": format!("{audit}.clock") })),
+            call(
+                3,
+                "write_file",
+                json!({ "path": format!("{audit}.clock.tmp") }),
+            ),
+            call(4, "read_file", json!({"path": "/tmp/fine"})),
+        ],
+        None,
+    );
+    assert!(blocked(reply(&replies, 2)), "{replies:?}");
+    assert!(blocked(reply(&replies, 3)), "{replies:?}");
+    assert!(!blocked(reply(&replies, 4)), "{replies:?}");
+}

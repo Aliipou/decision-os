@@ -71,12 +71,18 @@ Responses are relayed. Non-JSON or non-object upstream lines, scalars and object
 | observe window expires while running | enforcing again |
 | explicit deny rule (or learned deny) while observing | Deny (observe lifts only Ask) |
 | clock rolled back after `observe_until`, or `<audit>.clock` unreadable | enforcing |
-| protected path as an object key, in a `file:` URI with `localhost`, a capital scheme, `?query` or `#fragment`, or longer than 8192 bytes | Deny |
+| `<audit>.clock` cannot be saved | enforcing, every audit reason says `observe clock ... not saved` |
+| protected path as an object key, in a `file:` URI with `localhost`, a capital scheme, `?query` or `#fragment`, `%00`, an overlong `%C0%AF`, `C|`, `\` separators or `file:////`, or longer than 8192 bytes | Deny |
 | `file://host/...` with a non-local host (Windows) | Deny (UNC, as `\\host\share`) |
-| directory and relative name in separate arguments landing in a protected root | Deny |
-| wildcard in any tool's argument that could reach a protected root | Deny |
-| more than 4096 absolute x relative argument pairs, or 64 MiB to join | Deny (too many to check) |
-| the gateway binary (`current_exe`) named in any argument | Deny |
+| POSIX `//home/...` (leading slashes) | collapsed to `/home/...`, Deny if protected |
+| NT single line starting with `//` that is not `//host/share/...` (`// TODO`, `//cdn.example.com/x.js`) | not refused as UNC (compared with the roots only) |
+| directory and relative name in separate arguments, or a chain over 3 to 5 arguments, landing in a protected root | Deny |
+| wildcard or brace group (`.{decision-os,x}`) in any tool's argument that could reach a protected root; relative patterns resolved against the call's `path`/`dir` arguments | Deny |
+| shell text with quote splicing (`.decisi''on-os`, `^`, `$'\x2e'`) or brace expansion naming a protected path | Deny |
+| brace expansion over 256 names | checked with each group as `*` |
+| fullwidth or other best-fit lookalike separators (`／` `＼` `∕` `．`) reaching a protected path | Deny |
+| more than 2^20 absolute x relative argument pairs, 64 MiB to join, or 200 000 chain steps | Deny (too many to check) |
+| the gateway binary (`current_exe`) or `<audit>.clock.tmp` named in any argument | Deny |
 
 ## Test plan
 

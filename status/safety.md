@@ -304,3 +304,49 @@ clippy -p dos-gateway --all-targets -D warnings (1.96.0 gnu; 1.97 has no clippy)
 `cargo fmt --check` passes for every file this round wrote; it reports layout diffs in the
 three reviewer files, which were copied unchanged as instructed. A fmt-only commit to them
 needs a decision.
+
+## Round 4: second independent review of the PR #16 fixes (49acc0c), 2026-12-16
+
+The reviewer's `tests/rv16b_probe.rs` was committed byte-identical (00677b4), then formatted in
+a separate layout-only commit (b812854). Against the src of b812854 (before this fix):
+
+```
+test result: FAILED. 1 passed; 10 failed   (all but b9_globs_denied)
+```
+
+| Item | Fix (`crates/dos-gateway/src/`) | Proving tests |
+|---|---|---|
+| R1 S1 `%00` in a `file:` URI | `file_uri_path` decodes, then cuts at the NUL | `rv16b_probe::b1_percent_encoded_nul_in_file_uri_truncates`; `safety_fix16b::r1_overlong_percent_forms` |
+| R2 S1 POSIX `//x`, `file:////x` | `norm` collapses repeated leading slashes on POSIX (`//` alone is the root); `norm_raw` keeps them for the Win32 reading | `b10_posix_double_leading_slash`, `b8_file_uri_forms_all_denied`; `safety_fix16b::r2_posix_leading_slashes` |
+| R3 S1 brace expansion | `spell::brace_expand` (bash lists, sequences, nested; at most 256 names, else every group read as `*`) on shell words and on path-like or wildcard values | `b2_brace_expansion_in_shell_command`, `b2b_brace_expansion_in_glob_tool`; `safety_fix16b::r3_braces_edges` |
+| R4 S1 `file:///C|/` | `C|` read as `C:` (with or without a leading slash); `\` read as `/` in a `file:` URI, as WHATWG does | `b8_file_uri_forms_all_denied` |
+| R5 S2 pair limit denies a benign batch | only path-like relatives are joined (no line break, segments at most 255, whitespace only with `..`, a root component or a protected name); full checks up to 16 384 pairs, lexical up to 2^20, refused only above | `b5_benign_batch_is_not_denied_by_pair_limit`; `safety_fix16::split_paths_edges` (updated: 10 000 pairs allowed, over 2^20 refused); `safety_fix16b::r5_spaced_user_name_is_still_joined` |
+| R6 S2 NT `// TODO` refused | `plain_double_slash`: a single line starting with exactly `//` is UNC only as `//host/share/...` or a `//.`/`//?` device path | `b6_single_line_double_slash_text_on_nt`; `safety_fix16b::r6_real_unc_is_still_refused` |
+| R7 S3 `.*` with `path: src` | relative patterns resolved against the call's directory arguments (`path`, `dir`, `cwd`, `root`, ...), cwd only when there are none; the dot-name wildcard rule applies to shell text only | `b7_regex_dot_star_false_deny`; `safety_fix16b::r7_no_path_argument_uses_cwd` |
+| R8 S3 3+ argument split | `split_path_hit` follows chains (absolute value, then up to 4 relative segments in any order; JSON object order is not reliable), pruned by `alive` (the path can still lead into a root, allowing for `..` segments), 200 000-step bound | `b4_three_way_split`; `safety_fix16b::r8_longer_chains` |
+| R9 S3 quote splicing | `spell::shell_words`: POSIX reading (quotes, backslash, `$'...'`) and cmd reading (`^`, `"`), each word brace-expanded and checked, including `decision-os <control word>` | `b3_shell_quote_splicing`; `safety_fix16b::r9_more_quoting` |
+| `<audit>.clock.tmp` | protected in `build_proxy`; a failed save turns observe off and is appended to every verdict reason (so every audit entry) until a save succeeds | `safety_wire::the_observe_clock_and_its_temporary_file_are_protected`; `safety_fix16b::an_unsaved_clock_is_audited_and_turns_observe_off` |
+| lookalikes | `spell::best_fit`: every value is also checked in its Windows best-fit reading (fullwidth ASCII forms, `∕` `∖` `⁄`, yen, won) | `safety_fix16b::lookalike_separators_are_read_as_best_fit_would` |
+| overlong UTF-8 | `spell::percent_decode` reads overlong 2-, 3- and 4-byte forms of ASCII as that character | `safety_fix16b::r1_overlong_percent_forms`; `spell::tests::decoding` |
+
+One test of mine from round 3 changed: `safety_fix16::split_paths_edges` asserted that 100 x 100
+pairs is refused (the old 4096 bound); R5 asks for that bound to be raised, so it now asserts
+that 10 000 pairs is allowed and that over 2^20 is refused.
+
+Evidence (Windows, `cargo +1.97.0-x86_64-pc-windows-gnu test -p dos-gateway --no-fail-fast`):
+
+```
+lib 15 ok; fixes 4 ok; redteam_safety2_observe 2 ok; redteam_safety2_paths 6 ok;
+redteam_safety_paths 8 ok; rv16_observe_deny 1 ok; rv16_selfprotect_bypass 7 ok;
+rv16_selfprotect_realfs 3 ok; rv16b_probe 11 ok; safety_fix16 9 ok; safety_fix16b 10 ok;
+safety_paths_more 4 ok; safety_untested 5 ok; safety_wire 9 ok; wire 8 ok
+redteam_gateway 6 ok, 1 FAILED (rt_fail_one_approval_releases_one_call, E18, untouched code;
+  alone afterwards: 3 of 3 ok; earlier alone runs this round: 2 of 3 ok)
+dos-cli safety_e2e: test result: ok. 2 passed
+cargo fmt -p dos-gateway -- --check: exit 0
+cargo clippy -p dos-gateway --all-targets -- -D warnings (1.96.0 gnu): exit 0
+```
+
+New limits (docs/SELF-PROTECTION.md): chains of 3+ arguments are lexical from the absolute
+value and its resolved form; above 16 384 pairs the joins are lexical; lookalikes follow the
+best-fit mappings listed, not every code page.

@@ -152,8 +152,13 @@ fn split_paths_edges() {
         "write_file",
         json!({"directory": "/home/ali/projects", "filename": "notes.md", "content": ".decision-os"})
     ));
+    // 10 000 pairs is an ordinary batch (round-2 review R5 raised the budget); only a
+    // pathological call (over 2^20 pairs) is refused for its size.
     let many: Vec<String> = (0..100).map(|i| format!("/tmp/d{i}")).collect();
     let names: Vec<String> = (0..100).map(|i| format!("n{i}.txt")).collect();
+    assert!(!denied(&p, "batch", json!({"dirs": many, "names": names})));
+    let many: Vec<String> = (0..1100).map(|i| format!("/tmp/d{i}")).collect();
+    let names: Vec<String> = (0..1000).map(|i| format!("n{i}.txt")).collect();
     let r = p.check(
         "batch",
         json!({"dirs": many, "names": names}).as_object().unwrap(),

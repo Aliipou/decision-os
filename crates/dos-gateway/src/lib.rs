@@ -6,6 +6,7 @@
 mod approvals;
 mod engine;
 pub mod selfprotect;
+mod spell;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -107,6 +108,7 @@ pub fn build_proxy(s: GatewaySettings) -> Result<Proxy, String> {
     protect.push(PathBuf::from(anchor));
     let clock = observe_clock_path(&s.audit);
     protect.push(clock.clone());
+    protect.push(engine::clock_tmp(&clock));
     protect.extend(s.lock.iter().cloned());
     protect.extend(s.approvals.iter().cloned());
     protect.extend(s.learned.iter().cloned());
