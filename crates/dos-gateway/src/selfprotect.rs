@@ -521,7 +521,11 @@ impl SelfProtection {
                     abs.push(n);
                 }
             } else if self.rel_segment(t) {
-                for r in brace_readings(t) {
+                let readings = match brace_readings(t) {
+                    Ok(v) => v,
+                    Err(r) => return Some(r),
+                };
+                for r in readings {
                     if !rel.contains(&r) {
                         rel.push(r);
                     }
@@ -896,7 +900,7 @@ impl SelfProtection {
         let shell = dos_decision::tool_tokens(tool)
             .iter()
             .any(|t| SHELL_WORDS.contains(&t.as_str()));
-        let bases = self.bases(args);
+        let (bases, all_dirs) = self.bases(args);
         let mut strings: Vec<String> = Vec::new();
         for (k, v) in args {
             // Keys are checked like values: a multi-file tool may be keyed by path.
@@ -906,8 +910,10 @@ impl SelfProtection {
             strings.push(k.clone());
             let low = k.to_lowercase();
             let key_shell = SHELL_KEYS.contains(&low.as_str());
-            // A search pattern next to a directory argument is resolved against it, not cwd.
-            let content = !bases.is_empty() && CONTENT_KEYS.contains(&low.as_str());
+            // A search pattern next to directory arguments is resolved against them, not cwd,
+            // but only when every one of them is an existing directory (a file or a missing
+            // path cannot be the search root, so cwd is compared too).
+            let content = all_dirs && !bases.is_empty() && CONTENT_KEYS.contains(&low.as_str());
             if let Some(r) = self.walk(v, shell || key_shell, 0, &bases, content, &mut strings) {
                 return Some(r);
             }
@@ -919,9 +925,11 @@ impl SelfProtection {
 
     /// The directories a tool is told to work in (`path`, `dir`, `cwd`, `root`, ...), made
     /// absolute: a relative pattern of the same call is resolved against each of them and
-    /// against the working directory.
-    fn bases(&self, args: &Map<String, Value>) -> Vec<String> {
+    /// against the working directory. The flag says whether every directory argument is an
+    /// existing directory (only then may a search pattern skip the working directory).
+    fn bases(&self, args: &Map<String, Value>) -> (Vec<String>, bool) {
         let mut out = Vec::new();
+        let mut all_dirs = true;
         for (k, v) in args {
             if !PATH_KEYS.contains(&k.to_lowercase().as_str()) {
                 continue;
@@ -933,7 +941,11 @@ impl SelfProtection {
             };
             for s in vals {
                 let t = s.trim();
-                if t.is_empty() || t.contains(['\n', '\r']) || t.contains(WILDCARDS) {
+                if t.is_empty() {
+                    continue;
+                }
+                if t.contains(['\n', '\r']) || t.contains(WILDCARDS) {
+                    all_dirs = false;
                     continue;
                 }
                 let n = self.norm(t);
@@ -942,14 +954,20 @@ impl SelfProtection {
                 } else if let Some(cwd) = &self.cwd {
                     self.norm(&format!("{cwd}/{n}"))
                 } else {
+                    all_dirs = false;
                     continue;
                 };
+                if all_dirs
+                    && !(budget::spend(1) && std::fs::metadata(&b).is_ok_and(|m| m.is_dir()))
+                {
+                    all_dirs = false;
+                }
                 if !out.contains(&b) {
                     out.push(b);
                 }
             }
         }
-        out
+        (out, all_dirs)
     }
 
     /// Checks every string (object keys and values) and collects them for the split-path
@@ -1057,14 +1075,8 @@ impl SelfProtection {
             }
             let exps = match brace_expand(w) {
                 Ok(v) => v,
-                Err(e) => {
-                    // Too large to expand: read every brace group as a wildcard instead.
-                    let wild = braces_as_wildcard(w);
-                    return self
-                        .glob_hit(&wild, true, true, &[], true)
-                        .or_else(|| self.names_hit(&wild))
-                        .map(|r| format!("{r} ({w}: {e})"));
-                }
+                // Not approximated: a group may span several components.
+                Err(e) => return Some(brace_overflow(w, &e)),
             };
             for e in &exps {
                 if let Some(r) = self.path_hit(e).or_else(|| self.names_hit(e)) {
@@ -1107,12 +1119,7 @@ impl SelfProtection {
         let exps = if braces {
             match brace_expand(t) {
                 Ok(v) => v,
-                Err(e) => {
-                    let w = braces_as_wildcard(t);
-                    return self
-                        .glob_hit(&w, self.pathlike(&w), false, bases, with_cwd)
-                        .map(|r| format!("{r} ({t}: {e})"));
-                }
+                Err(e) => return Some(brace_overflow(t, &e)),
             }
         } else {
             vec![t.to_owned()]
@@ -1244,44 +1251,29 @@ fn control_command(t: &str, next: Option<&str>) -> Option<String> {
     .then(|| format!("command runs `decision-os {next}`"))
 }
 
-/// `t` and, when it has a brace group, its expansions (or, when too large to expand, its
-/// reading with every group as `*`).
-fn brace_readings(t: &str) -> Vec<String> {
+/// `t` and, when it has a brace group, its expansions. `Err` (the deny reason) when the
+/// expansion cannot be completed within the limits.
+fn brace_readings(t: &str) -> Result<Vec<String>, String> {
     let mut v = vec![t.to_owned()];
     if t.contains('{') {
-        match brace_expand(t) {
-            Ok(e) => {
-                for x in e {
-                    if !v.contains(&x) {
-                        v.push(x);
-                    }
-                }
+        for x in brace_expand(t).map_err(|e| brace_overflow(t, &e))? {
+            if !v.contains(&x) {
+                v.push(x);
             }
-            Err(_) => v.push(braces_as_wildcard(t)),
         }
     }
-    v
+    Ok(v)
 }
 
-/// Every top-level `{...}` group replaced by `*`: brace text too large to expand, read as a
-/// wildcard (deny side).
-fn braces_as_wildcard(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut depth = 0usize;
-    for c in s.chars() {
-        match c {
-            '{' => {
-                if depth == 0 {
-                    out.push('*');
-                }
-                depth += 1;
-            }
-            '}' if depth > 0 => depth -= 1,
-            _ if depth > 0 => {}
-            _ => out.push(c),
-        }
-    }
-    out
+/// The deny reason for a word or value whose brace expansion cannot be completed within the
+/// limits (`MAX_BRACE` names, the node and character limits, the depth limit, an out-of-range
+/// sequence or the call's work budget). It is refused, not approximated: a group's
+/// alternatives may span several path components (`{ali/.decision-os,zz}`), which no
+/// one-component wildcard reading covers.
+fn brace_overflow(w: &str, e: &str) -> String {
+    let shown: String = w.chars().take(120).collect();
+    let more = if shown.len() < w.len() { "..." } else { "" };
+    format!("brace expansion too large to check ({shown}{more}: {e}), refused (self-protection)")
 }
 
 /// Component by component: every pattern component that has a root component to compare

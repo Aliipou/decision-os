@@ -379,3 +379,16 @@ Not changed: `static_decision` (used only to hide tools from `tools/list`) still
 while observing, and `hide_denied_tools` is off while observing, so tool hiding is unchanged.
 `tests/safety_untested.rs` `observe_window_on_the_static_path` pins that and still passes. No
 call runs on the static answer; `decide` governs every call.
+
+## E20 (task/safety, PR #16 round 4, R4): an existing test may depend on `C:\tmp` on Windows CI
+
+Lead direction for R4: a search pattern skips the working directory only when every directory
+argument is an existing directory. `crates/dos-gateway/tests/safety_fix16c.rs`
+`n4_relative_globs_read_against_path_and_cwd` (round 3, mine) expects
+`{"regex": ".deci.*", "dir": "/tmp"}` and `{"query": "*", "cwd": "/tmp"}` to be allowed with
+`<cwd>/.decision-os` protected. On Windows `/tmp` resolves to `<drive>:\tmp`. It exists on the
+dev machine, so the test passes there (full run exit 0). On a Windows host without it
+(`rust-strict.yml` runs `windows-latest`; I have not checked whether that image has `C:\tmp`),
+cwd is also compared and both cases would be denied, so the test would fail. The test is not
+changed. Options: (a) the owner accepts editing that test to use a directory that exists
+everywhere (for example `std::env::temp_dir()`); (b) keep it and see whether CI passes.

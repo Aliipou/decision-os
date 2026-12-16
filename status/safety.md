@@ -399,3 +399,49 @@ cargo clippy -p dos-gateway --all-targets -- -D warnings                  exit 0
 Not done this round: `dos-cli safety_e2e` was not re-run; `rv16c_probe` takes about 27 s in a
 debug build, almost all in `c5` (26.7 s alone; likely the NT UNC host lookups, not
 investigated). No verifier round yet.
+
+## Round 6: fourth independent review of the PR #16 fixes (7ffc3db), 2026-12-16
+
+The reviewer's `tests/rv16d_probe.rs` was committed unchanged (5f79c50), then formatted in a
+separate layout-only commit (c43cf78). Against the src of 7ffc3db (fixes removed, new tests
+kept):
+
+```
+cargo +1.96.0-x86_64-pc-windows-gnu test -p dos-gateway --no-fail-fast --test rv16d_probe --test safety_fix16d   exit 101
+rv16d_probe:   rv16d_1, rv16d_2, rv16d_3, rv16d_4 FAILED; brace_control_unpadded ok. 1 passed; 4 failed
+safety_fix16d: r1_overflow_reason_is_short, r1_overflowing_brace_words_are_refused_not_approximated,
+               r4_cwd_kept_unless_every_directory_argument_is_a_directory,
+               zero_padded_sequence_reaches_a_padded_root FAILED; r1_small_brace_words_still_allowed ok
+```
+
+| Item | Fix (`crates/dos-gateway/src/`) | Proving tests | Mutant (fix reverted alone) |
+|---|---|---|---|
+| R1-R3 (S1) a brace word too large to expand was read with each top-level group as one `*`, which matches one component, so `/home/{ali/.decision-os,zz}/x{1..300}` passed | lead decision: fail closed. `braces_as_wildcard` removed (no path needs it). A word or value whose expansion cannot be completed (256 names, 4096 nodes, 2^22 characters, depth 32, out-of-range sequence, work budget) is denied with "brace expansion too large to check" in `shell_words_hit`, `pattern_hit` and `brace_readings` (split-path joins) | `rv16d_probe::rv16d_1..3`; `safety_fix16d::r1_*` | A1 shell words allowed on overflow: `safety_fix16d r1_overflowing...` FAILED (`rv16d_2` still passes: the command text is also a path-like split-path value, caught by A3's site); A2 patterns: `rv16d_1` + two `r1_` FAILED; A3 joins: `rv16d_3` + `r1_overflowing...` FAILED |
+| R4 (S2) cwd dropped whenever a directory argument existed | `bases` also reports whether every directory argument is an existing directory (`std::fs::metadata(..).is_dir()`, one budget step each); a search pattern skips cwd only then. A file, a missing path, a wildcard or an unresolvable relative keeps cwd as well as the directory arguments | `rv16d_probe::rv16d_4`; `safety_fix16d::r4_*` | old rule: `rv16d_4` and `r4_` FAILED |
+| zero-padded sequences | `spell::sequence` pads like bash: width is the length of an end point written `0d...` or `-0d...` (`{01..03}`, `{1..010..4}` = 001 005 009, `{-01..1}` = -01 000 001) | `spell::tests::zero_padded_sequences`; `safety_fix16d::zero_padded_sequence_reaches_a_padded_root` | width 0: `zero_padded_sequence...` FAILED |
+
+No existing test expected an allow for an overflowing word (checked: `safety_fix16c::n1_*`
+cases with overflowing braces expect a deny or nothing, `safety_fix16b::r3_braces_edges`
+expects the 300-alternative word denied), so nothing was escalated and no existing test file
+was changed.
+
+Evidence (Windows, toolchain 1.96.0 gnu, `CARGO_TARGET_DIR=D:\dos-target-shared\safety`):
+
+```
+cargo test -p dos-gateway --no-fail-fast                                  exit 0
+lib 16 ok; fixes 4 ok; redteam_gateway 7 ok; redteam_safety2_observe 2 ok;
+redteam_safety2_paths 6 ok; redteam_safety_paths 8 ok; rv16_observe_deny 1 ok;
+rv16_selfprotect_bypass 7 ok; rv16_selfprotect_realfs 3 ok; rv16b_probe 11 ok;
+rv16c_probe 8 ok; rv16d_probe 5 ok; safety_fix16 9 ok; safety_fix16b 10 ok;
+safety_fix16c 7 ok; safety_fix16d 5 ok; safety_paths_more 4 ok; safety_untested 5 ok;
+safety_wire 9 ok; wire 8 ok
+cargo fmt -p dos-gateway -- --check                                       exit 0
+cargo clippy -p dos-gateway --all-targets -- -D warnings                  exit 0
+```
+
+Known effects and limits: a benign shell command or path value with a large brace
+expansion (`echo {1..1000}`, `x{1..300}`) is now denied. The existence test for directory
+arguments reads the file system at check time; `safety_fix16c::n4_*` relies on `/tmp` being an
+existing directory (on Windows it resolves to `C:\tmp`, which exists on this machine; on a
+Windows host without it the `"dir": "/tmp"` allow cases would fall back to also checking cwd).
+Not done this round: `dos-cli safety_e2e` not re-run; no verifier round yet.

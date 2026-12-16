@@ -206,7 +206,10 @@ but the Lean model of composition still does not state it.
   false denials of benign batches, `// TODO` text and `.*` patterns; round 3 on 2026-12-16:
   exponential brace expansion and unbounded work, now under a per-call work budget that
   denies when spent, `i64` overflow in brace sequences, braces in joined names, a `path` that
-  is not the search root, NT UNC paths with a space). Every repro is a permanent
+  is not the search root, NT UNC paths with a space; round 4 on 2026-12-16: a brace word
+  too large to expand was read with each group as a one-component `*`, hiding an alternative
+  that spans components, now denied outright; cwd dropped next to a `path` that is a file;
+  bash zero-padded sequences). Every repro is a permanent
   test and passes. Observe now lifts only Ask, never a Deny (E19), and judges expiry on a
   persisted clock high-water mark; the gateway binary is protected. Not yet verified.
 - **Merged into `rust/integrate` (local, not pushed):** `fix/pep-gateway`, `task/owner-domain`

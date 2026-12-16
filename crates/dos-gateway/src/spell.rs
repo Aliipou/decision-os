@@ -266,7 +266,7 @@ fn cmd_words(s: &str) -> Vec<String> {
 
 /// Brace expansion as `bash` (and glob libraries such as minimatch) does it: `a{b,c}d` and
 /// sequences `{a..e}`, `{1..9..2}`, nested. Text without an expandable group is returned as
-/// is. `Err` (the caller reads every group as `*`) when the expansion would visit more than
+/// is. `Err` (the caller denies the word: it cannot be checked) when the expansion would visit more than
 /// [`MAX_BRACE_NODES`] strings or scan more than [`MAX_BRACE_WORK`] characters, counted
 /// before duplicates are dropped (`{a,a}{a,a}...` is one string but 2^n nodes), when it
 /// produces more than [`MAX_BRACE`] strings, when a sequence is out of range, or when the
@@ -395,8 +395,16 @@ fn int_like(s: &str) -> bool {
     !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// `a..e`, `1..10`, `1..10..3` (bash sequence expressions), in checked arithmetic. `Err`
-/// (read as `*`) for a number or step out of range or more than [`MAX_BRACE`] names.
+/// The zero-padding width bash takes from a sequence end point: its length when it starts
+/// with `0` or `-0` and has more digits (`{01..10}` is `01 02 ... 10`), else 0.
+fn zero_width(s: &str) -> usize {
+    let zero = (s.len() > 1 && s.starts_with('0')) || (s.len() > 2 && s.starts_with("-0"));
+    if zero { s.len() } else { 0 }
+}
+
+/// `a..e`, `1..10`, `1..10..3` (bash sequence expressions), in checked arithmetic, with
+/// bash's zero padding (`{01..03}`, `{-01..1}`). `Err` (the word cannot be checked) for a
+/// number or step out of range or more than [`MAX_BRACE`] names.
 fn sequence(body: &str) -> Result<Option<Vec<String>>, String> {
     let range = || Err::<Option<Vec<String>>, String>("brace sequence out of range".into());
     let parts: Vec<&str> = body.split("..").collect();
@@ -419,10 +427,11 @@ fn sequence(body: &str) -> Result<Option<Vec<String>>, String> {
             return too_many();
         }
         let dir = if y >= x { step } else { -step };
+        let width = zero_width(a).max(zero_width(b));
         let mut v = Vec::new();
         let mut cur = x;
         for k in 0..n {
-            v.push(cur.to_string());
+            v.push(format!("{cur:0width$}"));
             if k + 1 < n {
                 let Some(next) = cur.checked_add(dir) else {
                     return range();
@@ -475,6 +484,17 @@ mod tests {
         assert!(brace_expand("{1..99999999999999999999}").is_err());
         assert!(brace_expand("{-9223372036854775808..-9223372036854775807}").is_ok());
         assert!(brace_expand("{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}").is_err());
+    }
+
+    /// bash pads a sequence with zeros when an end point is written with a leading zero.
+    #[test]
+    fn zero_padded_sequences() {
+        assert_eq!(brace_expand("{01..03}").unwrap(), ["01", "02", "03"]);
+        assert_eq!(brace_expand("{1..010..4}").unwrap(), ["001", "005", "009"]);
+        assert_eq!(brace_expand("{-01..1}").unwrap(), ["-01", "000", "001"]);
+        assert_eq!(brace_expand("{08..10}").unwrap(), ["08", "09", "10"]);
+        assert_eq!(brace_expand("{0..2}").unwrap(), ["0", "1", "2"]);
+        assert_eq!(brace_expand("{3..1}").unwrap(), ["3", "2", "1"]);
     }
 
     #[test]

@@ -48,7 +48,8 @@ rule). A call is denied, and the denial is audited, when:
    Path-like means no line break, segments of at most 255 characters, and no whitespace
    unless the text has a `..` segment, a component of a protected root (a user name with a
    space) or a protected name; content such as `let a = 1;` is not joined. A relative name's
-   brace groups are expanded and a name with a wildcard is checked as a pattern. Pairs are
+   brace groups are expanded (a name whose expansion cannot be completed within the limits is
+   refused) and a name with a wildcard is checked as a pattern. Pairs are
    checked in full, links resolved, up to 16 384, and lexically beyond. A relative value with
    whitespace that is not path-like is still followed through the file system, segment by
    segment, and resolved when a segment that exists is a link (a junction named `my alias`).
@@ -61,18 +62,26 @@ rule). A call is denied, and the denial is audited, when:
    relative pattern is resolved against every directory argument of the call (`path`, `dir`,
    `cwd`, `root`, ...) and against the working directory, since a `path` may be an output file
    rather than the search root. A search pattern (`pattern`, `regex`, `query`, `search`,
-   `grep`, `text`) next to a directory argument is resolved against the directory arguments
-   only, not the working directory (a regular expression `.*` beside `"path": "src"` is not a
-   glob of cwd). A brace group in a pattern or a path-like value
-   (`.{decision-os,x}`, `.decision-{os,zz}`, `{a..e}`) is expanded, at most 256 names and
-   4096 steps counted before duplicates are dropped; a larger or out-of-range one
-   (`{a,a}{a,a}...`, `{1..99999999999999999999}`) is checked with every group read as `*`;
+   `grep`, `text`) next to directory arguments is resolved against the directory arguments
+   only, not the working directory, when every directory argument is an existing directory (a
+   regular expression `.*` beside `"path": "src"` is not a glob of cwd). When any directory
+   argument is a regular file, does not exist, has a wildcard or cannot be made absolute, the
+   pattern is resolved against the working directory as well. A brace group in a pattern or a
+   path-like value (`.{decision-os,x}`, `.decision-{os,zz}`, `{a..e}`, `{01..10}` with bash's
+   zero padding) is expanded, at most 256 names and 4096 steps counted before duplicates are
+   dropped. A word or value whose expansion cannot be completed within those limits, the
+   nesting limit or the work budget, or that has an out-of-range sequence (`{a,a}{a,a}...`,
+   `x{1..300}`, `{1..99999999999999999999}`), is denied ("brace expansion too large to
+   check"). It is not approximated: a group's alternatives may span several path components
+   (`/home/{ali/.decision-os,zz}/x{1..300}`), which no one-component wildcard reading covers.
+   This can deny a benign command such as `echo {1..1000}`; that is the fail-closed direction;
 4. for shell-like tools (tool name with `run`, `exec`, `shell`, `bash`, `cmd`, ... or an
    argument named `command`, `script`, `args`, ...), the command text contains a protected
    path, the home directory name, or runs `decision-os approve|deny|approvals|policy|install|
    uninstall|keygen|ui|proxy|mcp-proxy`. The text is also read as a shell reads it: quotes and
    escapes removed in the POSIX `sh` reading (single and double quotes, backslash, `$'\x2e'`)
-   and in the `cmd` reading (`^`, `"`), braces expanded, and each word checked as above. This
+   and in the `cmd` reading (`^`, `"`), braces expanded (a word too large to expand is
+   denied, as in 3), and each word checked as above. This
    is still best effort: shell text can be obfuscated (`$(printf ...)`, base64, variables set
    earlier).
 
