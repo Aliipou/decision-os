@@ -111,10 +111,16 @@ blindly).
 | 23 | LIMIT: `transformed_payload` present | `limit_without_payload` | D |
 | 24 | intent entry durable | `audit_unavailable` | I |
 | 25 | spend: store answers, first spender | `spent_store_unavailable` (I), `already_spent` (D), `bad_token_id` (D) | |
+| 26 | revocation epoch unchanged since the read before row 21, or row 21 passes again (ws/revocation) | `revocation_unavailable` (I), `revoked`, `disqualified`, `stale_epoch` | |
+
+Row 0 (ws/revocation): before anything else is read, the PEP reads
+`RevocationSource::revocation_epoch`. If that read fails, the call is refused with
+`revocation_unavailable`. Row 21 also checks the signed `principals` (if present) with
+`any_disqualified` and refuses with `disqualified` (D). Design: `design/revocation.md`.
 
 Steps 1 to 23 are pure. A refusal at 1 to 23 writes one `refused` entry; its write
 failing is reported in `Refusal::audit` (the call is refused either way). A refusal at
-25 writes the outcome entry for its intent.
+25 or 26 writes the outcome entry for its intent. After 26 the token stays spent.
 
 ## Failure modes (each MUST refuse, never run the effect)
 

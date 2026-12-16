@@ -304,3 +304,62 @@ Also found while wiring (fixed in the gateway, no decision needed unless you dis
 so every PEP intent on the real signed log was `audit_unavailable` (nothing could run). The
 gateway's `PepSink` writes it as `decision_kid`. A cleaner fix renames it in `dos-pep` (its
 audit format, design/pep.md), which is your call.
+
+## E41 (PROVISIONAL, lead decision 2026-12-15, owner may override): relied on by `ws/revocation`
+
+I8 reframed as "no irrevocable delegation". Every capability has a revoke path that the
+delegate and the operator cannot block, and it reaches already-minted decisions. Workstream A
+implements this as follows. The root anchor, or the issuer of the target or of any ancestor,
+may revoke a capability and its subtree. Nothing undoes a revocation. The minter checks before
+it signs, the PEP checks again after the spend, and stale state refuses
+(`design/revocation.md`). If the owner overrides E41, the scope of `verify_holder` and the PEP
+re-check need review.
+
+## E37 (PROVISIONAL, lead decision 2026-12-15, owner may override): relied on by `ws/revocation`
+
+The kernel never judges a violation. A disqualification of an issuer key is a k-of-n
+attested determination made outside the kernel (`dos_authority::attest`). It is reversible by
+the same threshold (`reinstate`) and is recorded in the append-only log. A reinstatement never
+revives a holder revocation.
+
+## E-A1 (ws/revocation): make `RevocationSource::revocation_epoch` required
+
+The PEP's re-check after the spend depends on the source's revocation epoch. The default is
+`Ok(0)`, which is correct only for a fixed source. A live source that keeps the default gets
+no re-check (`RevocationRegistry` overrides it). Making the method required means adding it to
+existing test fixtures (`dos-pep/tests/common`, `dos-kernel/tests/kernel.rs`,
+`dos-authority/tests/{common,chain}.rs`) and to the gateway's `NoRevocationStore`. Editing
+existing test files needs your approval. Recommended: approve, and make it required in the PR
+that wires the registry into the gateway.
+
+## E-A2 (ws/revocation): wire the registry and `mint_with_chain` into the gateway
+
+The gateway still uses `NoRevocationStore` and `Minter::mint`, with the policy as the
+authority. This waits for owner provisioning of capabilities (`design/trusted-path.md`
+PR 2/13). Until then, a gateway decision can be revoked only by its token id.
+
+## E-A3 (ws/revocation): local storage is not a root of trust for revocations
+
+An operator who can write the kernel directory can cut whole lines from
+`revocations.jsonl` and restart. A torn line, a duplicate, an edited line or an unverifiable
+reinstatement refuses the open, but a cleanly removed record cannot be detected locally (the
+same holds for `spent.sqlite`). Each record has an audit entry with `record_sha256`.
+Owner-held replicas (workstream E) close this gap. Decide whether to require a replica
+before the gateway wiring (E-A2).
+
+## E-A4 (ws/revocation): policy choices to confirm
+
+1. A disqualified key kills chains where it is a subject, not only where it is an issuer.
+2. The attestor threshold is at least 2 (`MIN_THRESHOLD`), and there are at most 32
+   attestors.
+3. A revocation takes effect when it is appended, whatever `revoked_at_ms` says.
+4. A revocation that lands between the spend and the effect burns the token. The call is
+   refused, and a new decision is needed.
+5. A failed revocation-file or audit write poisons the registry, so every effect stops
+   until a restart from an intact file. A revocation can never be silently lost.
+
+## E-A5 (ws/revocation): new invariant rows
+
+`spec/INVARIANT_MAP.md` gains four rows marked "proposed": U-REVOKE-HOLDER,
+U-REVOKE-CASCADE, U-REVOKE-USE and U-REVOKE-FRESH. U-REVOKE itself is unchanged. CLAUDE.md
+asks for owner approval of any invariant change: approve or amend.

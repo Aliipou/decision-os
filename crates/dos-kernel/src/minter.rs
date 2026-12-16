@@ -5,9 +5,14 @@
 //! exactly the payload that will be signed, meets that answer with the evaluator verdicts,
 //! and signs only an ALLOW. No policy answer (an error) means no decision.
 
+use dos_authority::pdp::Request as AuthRequest;
+use dos_authority::{
+    BuiltinPdp, Right, RightSet, SignedCapability, TrustAnchors, chain_principals,
+};
+use dos_core::store::RevocationSource;
 use dos_core::verdict::Verdict;
 
-use crate::{ActionBuilder, ActionBytes, Decided, Kernel, KernelError, Proposal};
+use crate::{ActionBuilder, ActionBytes, AuthorityBinding, Decided, Kernel, KernelError, Proposal};
 
 /// The policy the minter trusts. It must report the *enforced* answer for the proposal:
 /// ALLOW, DENY, or DEFER for "a human must approve" (an observe or dry-run mode must not
@@ -29,6 +34,9 @@ pub enum MintError {
     Kernel(KernelError),
     /// The policy source gave no answer (the reason is for the audit, not the model).
     NoPolicyDecision(String),
+    /// The capability chain did not grant (revoked, disqualified, expired, unknown root,
+    /// revocation state unavailable or stale, ...): the `dos_authority` reason code.
+    Authority(&'static str),
 }
 
 impl MintError {
@@ -37,6 +45,7 @@ impl MintError {
         match self {
             MintError::Kernel(e) => e.code(),
             MintError::NoPolicyDecision(_) => "no_policy_decision",
+            MintError::Authority(code) => code,
         }
     }
 }
@@ -114,6 +123,81 @@ impl<P: PolicySource> Minter<P> {
         Ok(Minting {
             action,
             authority,
+            evaluators,
+            decided,
+        })
+    }
+
+    /// The capability path: the authority input is the builtin PDP over `chain`
+    /// (`decide_live`: owned root, attenuation, expiry, epoch, no revoked link, no
+    /// disqualified principal, all from `revocations` at `now_ms`), never a caller's
+    /// claim. Revocation is checked here, before anything is signed, and the decision
+    /// signs the chain's ids and principals so the PEP checks them again at use. A
+    /// refusal by the authority signs nothing (`MintError::Authority`); the policy is then
+    /// met in as with [`Minter::mint`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn mint_with_chain<A, R>(
+        &self,
+        proposal: &Proposal<'_>,
+        hints: &[String],
+        approval: Option<&str>,
+        extra: &[Verdict],
+        nonce: &[u8; 16],
+        token: &[u8; 16],
+        now_ms: i64,
+        chain: &[SignedCapability],
+        pdp: &BuiltinPdp,
+        anchors: &A,
+        revocations: &R,
+    ) -> Result<Minting, MintError>
+    where
+        A: TrustAnchors + ?Sized,
+        R: RevocationSource + ?Sized,
+    {
+        let action = ActionBuilder::build(proposal, nonce).map_err(MintError::Kernel)?;
+        let labels: Vec<&str> = proposal.labels.iter().map(String::as_str).collect();
+        let request = AuthRequest {
+            actor: proposal.actor,
+            resource: action.capability(),
+            rights: RightSet::of(&[Right::Execute]),
+            tool: None,
+            purpose: (!proposal.purpose.is_empty()).then_some(proposal.purpose),
+            data_labels: &labels,
+        };
+        let decision = pdp.decide_live(chain, &request, anchors, revocations, now_ms);
+        if decision.verdict != Verdict::Allow {
+            return Err(MintError::Authority(decision.reason));
+        }
+        let bound = AuthorityBinding {
+            capability_ids: chain.iter().map(|l| l.id().to_hex()).collect(),
+            principals: chain_principals(chain),
+        };
+        let policy = self
+            .policy
+            .decide(proposal, hints, approval)
+            .map_err(MintError::NoPolicyDecision)?;
+        let mut evaluators = Vec::with_capacity(extra.len() + 1);
+        evaluators.push(policy);
+        evaluators.extend_from_slice(extra);
+        let reason = match policy {
+            Verdict::Allow => "capability granted; policy allow",
+            _ => "policy did not allow",
+        };
+        let decided = self
+            .kernel
+            .decide_bound(
+                &action,
+                Verdict::Allow,
+                &evaluators,
+                now_ms,
+                token,
+                reason,
+                Some(&bound),
+            )
+            .map_err(MintError::Kernel)?;
+        Ok(Minting {
+            action,
+            authority: Verdict::Allow,
             evaluators,
             decided,
         })

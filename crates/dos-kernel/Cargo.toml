@@ -12,6 +12,9 @@ workspace = true
 
 [dependencies]
 dos-core = { path = "../dos-core" }
+dos-authority = { path = "../dos-authority" }
+# Same pin as dos-core (record digests in revocation audit entries).
+sha2 = { version = "=0.10.9", default-features = false }
 
 [dev-dependencies]
 dos-pep = { path = "../dos-pep" }

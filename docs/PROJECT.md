@@ -168,7 +168,11 @@ selftest, audit, jcs, meet, sign, policy, llm and install (merged from `task/ada
 | `formal/audit/Verdict.lean` | verdict lattice of `dos-core` | 12 |
 | `formal/authority/Authority.lean` | attenuation, delegation, expiry, epoch, revocation | 23 |
 | `formal/pep/Pep.lean` | verdict composition and one-time spend | 21 |
-| **Total (Lean 4.36.0)** | | **68** |
+| `formal/core-v2/Revocation.lean` (ws/revocation) | holder-only revocation, cascade, staleness bound, irrevocability | 15 |
+| **Total (Lean 4.36.0)** | | **83** |
+
+Plus the TLA+ model of the mint/revoke/spend race, `formal/revocation/RevocationRace.tla`
+(TLC: safe config passes; the no-re-check mutant config fails as intended).
 
 Plus 20 Kani harnesses on the real code (bounded), and Rocq/Iris models of the old
 delegation walk in `formal/iris/` (prior art, not built in CI).
@@ -196,6 +200,11 @@ but the Lean model of composition still does not state it.
   approval ids, float arguments, model route variants) fixed with the repros kept; approvals
   lift an Ask only through a human-resolved record and are spent once. Needs a verifier round.
   See `status/trusted-path-1.md`.
+- **`ws/revocation`** (workstream A, E41, stacked on PR #17, local only): holder-only
+  revocation of a capability subtree, k-of-n attested disqualification with cascade, the
+  append-only and audited `RevocationRegistry`, the minter's `mint_with_chain`, the PEP's
+  re-check after the spend, and the `StalenessBound` fail-closed wrapper. See
+  `design/revocation.md` and `status/revocation.md`. Owner items E-A1 to E-A5 are in ESCALATION.
 - **Not done:** the `executor` and `mcp` vectors; `dos-py` (Phase 4); the signed release
   binaries (Phase 5); an end-to-end latency benchmark; fuzz targets in CI; any verifier
   round; the `dos-pep` Kani and fuzz targets.

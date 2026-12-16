@@ -23,7 +23,9 @@ use dos_core::sign::{Domain, SigningKey, VerifyingKey, hex_encode};
 use dos_core::verdict::{Verdict, compose_with};
 
 mod minter;
+mod revocation;
 pub use minter::{MintError, Minter, Minting, PolicySource};
+pub use revocation::{RegistryError, RevocationRegistry};
 
 /// Lifetime of a decision token. Decision and execution are adjacent (E27).
 pub const TOKEN_LIFETIME_MS: i64 = 30_000;
@@ -180,6 +182,14 @@ impl ActionBuilder {
     }
 }
 
+/// The capability chain a decision was granted under: every link id (root first) and
+/// every principal kid (`dos_authority::chain_principals`). Both non-empty.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuthorityBinding {
+    pub capability_ids: Vec<String>,
+    pub principals: Vec<String>,
+}
+
 /// A signed decision, ready for `dos_pep::Request`.
 #[derive(Clone, Debug)]
 pub struct Minted {
@@ -230,6 +240,24 @@ impl Kernel {
         token: &[u8; 16],
         reason: &str,
     ) -> Result<Decided, KernelError> {
+        self.decide_bound(action, authority, evaluators, now_ms, token, reason, None)
+    }
+
+    /// As [`Kernel::decide`]; with `bound`, the decision also signs the capability ids and
+    /// principal kids it was granted under, so the PEP re-checks revocation and
+    /// disqualification of exactly those at use (a minted but unspent decision dies with
+    /// its capability).
+    #[allow(clippy::too_many_arguments)]
+    pub fn decide_bound(
+        &self,
+        action: &ActionBytes,
+        authority: Verdict,
+        evaluators: &[Verdict],
+        now_ms: i64,
+        token: &[u8; 16],
+        reason: &str,
+        bound: Option<&AuthorityBinding>,
+    ) -> Result<Decided, KernelError> {
         let expires = now_ms
             .checked_add(TOKEN_LIFETIME_MS)
             .ok_or(KernelError::BadTime)?;
@@ -240,7 +268,7 @@ impl Kernel {
         }
         let (binding, action_ref, capability) = view_of(&action.jcs)?;
         let token_id = hex_encode(token);
-        let decision = Value::Object(vec![
+        let mut decision = vec![
             ("v".into(), int(1)?),
             ("kid".into(), string(&self.kid_hex())),
             ("verdict".into(), string(verdict.as_str())),
@@ -251,8 +279,16 @@ impl Kernel {
             ("token_id".into(), string(&token_id)),
             ("token_expires_at_ms".into(), expires_v),
             ("reason".into(), string(reason)),
-        ]);
-        let decision = to_jcs(&decision).map_err(|_| KernelError::Malformed)?;
+        ];
+        if let Some(b) = bound {
+            if b.capability_ids.is_empty() || b.principals.is_empty() {
+                return Err(KernelError::Malformed);
+            }
+            let list = |xs: &[String]| Value::Array(xs.iter().map(|x| string(x)).collect());
+            decision.push(("capability_ids".into(), list(&b.capability_ids)));
+            decision.push(("principals".into(), list(&b.principals)));
+        }
+        let decision = to_jcs(&Value::Object(decision)).map_err(|_| KernelError::Malformed)?;
         let signature = self.key.sign(Domain::Decision, &decision).to_hex();
         Ok(Decided::Minted(Minted {
             decision,
