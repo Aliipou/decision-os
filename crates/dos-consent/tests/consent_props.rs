@@ -416,3 +416,26 @@ proptest! {
         if drop_p2 || irrev { prop_assert_ne!(d.verdict, Verdict::Allow); }
     }
 }
+
+#[test]
+fn consume_is_all_or_nothing() {
+    // two needed consents (p2 affected, p1 principal of an irreversible act)
+    let mut w = mutate("irreversible_no_principal_consent");
+    let m = w.manifest();
+    let mut c = w.consent_body("p1", false, &m);
+    c.nonce = "c5".into();
+    let s = w.seal(c, &m);
+    w.consents.push(s);
+    let d = w.decide();
+    assert_eq!(d.verdict, Verdict::Allow, "{d:?}");
+    assert_eq!(d.relied_on.len(), 2);
+    // someone else spends the second consent first
+    let last = d.relied_on[1].clone();
+    assert!(w.try_use(&last.consent_id, 1).unwrap());
+    assert!(!consume(&w, &d));
+    assert_eq!(
+        w.uses(&d.relied_on[0].consent_id).unwrap(),
+        0,
+        "nothing spent on refusal"
+    );
+}

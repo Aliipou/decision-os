@@ -168,6 +168,19 @@ impl UseLog for World {
         *n += 1;
         Ok(true)
     }
+    fn try_use_all(&self, uses: &[(&str, u64)]) -> Result<bool, StoreError> {
+        let mut u = self.uses.borrow_mut();
+        if !uses
+            .iter()
+            .all(|(id, max)| u.get(*id).copied().unwrap_or(0) < *max)
+        {
+            return Ok(false);
+        }
+        for (id, _) in uses {
+            *u.entry((*id).to_string()).or_insert(0) += 1;
+        }
+        Ok(true)
+    }
 }
 
 fn human(n: u8) -> PrincipalEntry {
@@ -726,6 +739,39 @@ pub fn mutate(name: &str) -> World {
             let s = c.sign(&key(2)).unwrap();
             w.consents.insert(0, s);
             w.all_records = true;
+            w
+        }
+        "stale_with_waiver" => {
+            let w = w.with_consent(|c| c.termination.at_will = false);
+            World {
+                current: Ok(false),
+                ..w
+            }
+        }
+        "corrupt_revocation_and_other_waiver" => {
+            let mut w = mutate("revocation_forged");
+            w.principals.insert(
+                "p3".into(),
+                PrincipalEntry {
+                    kind: PrincipalKind::Human,
+                    consent_key: key(3).verifying_key().to_bytes(),
+                    duress_key: None,
+                },
+            );
+            w.needs.as_mut().unwrap().affected.push("p3".into());
+            let m = w.manifest();
+            let mut c = w.consents[0].body.clone();
+            c.person = "p3".into();
+            c.right_class = RightClass::Inalienable;
+            c.rendering = render(&w.canonical(), &Terms::of(&c), &m).unwrap().digest;
+            w.consents.push(c.sign(&key(3)).unwrap());
+            w
+        }
+        "other_waiver_scanned_before_corrupt_revocation" => {
+            // the same world with p3 (the waiver) read before p2 (the corrupt revocation):
+            // the verdict must not depend on the scan order
+            let mut w = mutate("corrupt_revocation_and_other_waiver");
+            w.needs.as_mut().unwrap().affected.rotate_right(1);
             w
         }
         other => panic!("unknown mutation {other}"),

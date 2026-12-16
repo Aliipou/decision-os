@@ -11,6 +11,7 @@
 //! Requirements come from an attested table ([`RequirementTable`]), never from the request or
 //! a model. A call the table does not know is `Unknown`, which is DEFER (fail closed).
 
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use dos_consent::{ConsentDecision, ConsentSources, Needs, Registry, UseLog, consume, decide};
@@ -112,9 +113,38 @@ pub struct ConsentEngine {
     requirements: Arc<dyn ConsentRequirements>,
     backend: Arc<dyn ConsentBackend>,
     client: String,
-    clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+    clock: Arc<HighWaterClock>,
     /// Serializes decide-and-consume, so two calls cannot both spend the last use.
     lock: Mutex<()>,
+}
+
+/// A monotonic clock: never earlier than a time it already returned. Every consent decision
+/// reads it, so a revocation or disavowal effective at a time already seen stays effective
+/// when the wall clock steps back (as the PEP's high-water clock does for expiry).
+pub struct HighWaterClock {
+    source: Arc<dyn Fn() -> i64 + Send + Sync>,
+    high: AtomicI64,
+}
+
+impl HighWaterClock {
+    pub fn new(source: Arc<dyn Fn() -> i64 + Send + Sync>) -> Self {
+        HighWaterClock {
+            source,
+            high: AtomicI64::new(i64::MIN),
+        }
+    }
+
+    /// The system clock (Unix milliseconds) behind a high-water mark.
+    pub fn system() -> Self {
+        Self::new(Arc::new(now_ms))
+    }
+
+    /// `max(source(), every value returned before)`.
+    pub fn now(&self) -> i64 {
+        let t = (self.source)();
+        let prev = self.high.fetch_max(t, Ordering::SeqCst);
+        prev.max(t)
+    }
 }
 
 fn now_ms() -> i64 {
@@ -135,13 +165,20 @@ impl ConsentEngine {
             requirements,
             backend,
             client: client.into(),
-            clock: Arc::new(now_ms),
+            clock: Arc::new(HighWaterClock::system()),
             lock: Mutex::new(()),
         }
     }
 
-    /// Replaces the clock (tests).
+    /// Replaces the time source (tests); it is wrapped in a high-water clock.
     pub fn with_clock(mut self, clock: Arc<dyn Fn() -> i64 + Send + Sync>) -> Self {
+        self.clock = Arc::new(HighWaterClock::new(clock));
+        self
+    }
+
+    /// Shares a high-water clock with the consent backend, so received revocations and
+    /// disavowals are stamped no earlier than any time a decision already used.
+    pub fn with_high_water(mut self, clock: Arc<HighWaterClock>) -> Self {
         self.clock = clock;
         self
     }
@@ -163,7 +200,7 @@ impl ConsentEngine {
             });
         };
         let b = &*self.backend;
-        Some(decide(&action, needs.as_ref(), b, b, (self.clock)()))
+        Some(decide(&action, needs.as_ref(), b, b, self.clock.now()))
     }
 }
 
@@ -191,6 +228,12 @@ impl DecisionEngine for ConsentEngine {
             return Ok(refusal(&d));
         }
         Ok(match v {
+            // Spend timing: the uses are recorded here, at decide, before the executor writes
+            // the audit entry and forwards the call. That is the fail-closed order: if the
+            // release then fails, the consent is burned and the person must consent again,
+            // but no consent can ever be used twice, and no effect can run without its use
+            // recorded first (spec section 5). Reserving here and committing after release
+            // would need a release callback in the executor seam (owner item E-B1).
             Verdict::Allow { reason } => {
                 if consume(&*self.backend, &d) {
                     Verdict::Allow {
@@ -230,6 +273,8 @@ impl DecisionEngine for ConsentEngine {
 #[derive(Default)]
 pub struct MemoryConsent {
     pub state: Mutex<MemoryState>,
+    clock: Option<Arc<HighWaterClock>>,
+    durable: Option<Arc<FileUseLog>>,
 }
 
 #[derive(Default, Clone)]
@@ -255,7 +300,42 @@ impl MemoryConsent {
     pub fn new(state: MemoryState) -> Self {
         MemoryConsent {
             state: Mutex::new(state),
+            clock: None,
+            durable: None,
         }
+    }
+
+    /// Keeps the use counts in a durable append-only log instead of memory, so a restart
+    /// cannot give a used-up consent a second use. `MemoryState::uses` is then ignored.
+    pub fn with_use_log(mut self, log: Arc<FileUseLog>) -> Self {
+        self.durable = Some(log);
+        self
+    }
+
+    /// Stamps received revocations and disavowals with at least this clock's high-water mark.
+    pub fn with_clock(mut self, clock: Arc<HighWaterClock>) -> Self {
+        self.clock = Some(clock);
+        self
+    }
+
+    fn stamp(&self, received_ms: i64) -> i64 {
+        self.clock
+            .as_ref()
+            .map_or(received_ms, |c| received_ms.max(c.now()))
+    }
+
+    /// Stores a revocation. Its receipt time is raised to the high-water mark, so its
+    /// effective time is max(stated, received, high-water): never earlier than a decision
+    /// already made.
+    pub fn receive_revocation(&self, mut r: dos_consent::ReceivedRevocation) {
+        r.received_ms = self.stamp(r.received_ms);
+        self.with(|s| s.revocations.push(r));
+    }
+
+    /// Stores a duress disavowal, stamped as [`Self::receive_revocation`].
+    pub fn receive_disavowal(&self, mut d: dos_consent::ReceivedDisavowal) {
+        d.received_ms = self.stamp(d.received_ms);
+        self.with(|s| s.disavowals.push(d));
     }
     fn with<T>(&self, f: impl FnOnce(&mut MemoryState) -> T) -> T {
         f(&mut self.state.lock().unwrap_or_else(|e| e.into_inner()))
@@ -349,12 +429,18 @@ impl ConsentSources for MemoryConsent {
         }))
     }
     fn uses(&self, id: &str) -> Result<u64, StoreError> {
+        if let Some(d) = &self.durable {
+            return d.uses(id);
+        }
         Ok(self.with(|s| s.uses.iter().find(|(k, _)| k == id).map_or(0, |(_, n)| *n)))
     }
 }
 
 impl UseLog for MemoryConsent {
     fn try_use(&self, id: &str, max: u64) -> Result<bool, StoreError> {
+        if let Some(d) = &self.durable {
+            return d.try_use(id, max);
+        }
         Ok(self.with(|s| {
             let n = s.uses.iter().position(|(k, _)| k == id);
             let i = match n {
@@ -372,5 +458,148 @@ impl UseLog for MemoryConsent {
                 _ => false,
             }
         }))
+    }
+
+    fn try_use_all(&self, uses: &[(&str, u64)]) -> Result<bool, StoreError> {
+        if let Some(d) = &self.durable {
+            return d.try_use_all(uses);
+        }
+        Ok(self.with(|s| {
+            let count = |s: &MemoryState, id: &str| {
+                s.uses.iter().find(|(k, _)| k == id).map_or(0, |(_, n)| *n)
+            };
+            // a consent listed twice needs two uses left
+            let want = |id: &str| uses.iter().filter(|(k, _)| *k == id).count() as u64;
+            if !uses
+                .iter()
+                .all(|(id, max)| count(s, id).saturating_add(want(id)) <= *max)
+            {
+                return false;
+            }
+            for (id, _) in uses {
+                match s.uses.iter_mut().find(|(k, _)| k == id) {
+                    Some((_, n)) => *n += 1,
+                    None => s.uses.push(((*id).to_owned(), 1)),
+                }
+            }
+            true
+        }))
+    }
+}
+
+/// A durable consent use log: one append-only file, one line per spend
+/// (`use <id> <id> ...\n`, all the consents one ALLOW relied on), flushed with `fsync` before
+/// a use is reported. Opening it replays the file, so a restarted gateway knows every use
+/// already made. A torn last line (a crash before the `fsync` returned) is ignored: the call
+/// that wrote it never got its ALLOW. Any other unreadable line makes the log refuse to open
+/// (fail closed: every consent decision is then refused until an operator repairs it).
+pub struct FileUseLog {
+    inner: Mutex<(std::fs::File, std::collections::BTreeMap<String, u64>)>,
+    /// Set after a failed append: the file may hold a partial line, so every later spend is
+    /// refused until the log is reopened (which drops a torn tail).
+    broken: std::sync::atomic::AtomicBool,
+}
+
+fn id_ok(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 128 && id.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+impl FileUseLog {
+    pub fn open(path: &std::path::Path) -> Result<Self, StoreError> {
+        let text = match std::fs::read(path) {
+            Ok(b) => String::from_utf8(b).map_err(|_| StoreError::Unavailable)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(_) => return Err(StoreError::Unavailable),
+        };
+        let mut counts = std::collections::BTreeMap::new();
+        let keep = text.rfind('\n').map_or(0, |i| i + 1);
+        for line in text[..keep].split('\n').filter(|l| !l.is_empty()) {
+            let mut parts = line.split(' ');
+            if parts.next() != Some("use") {
+                return Err(StoreError::Unavailable);
+            }
+            for id in parts {
+                if !id_ok(id) {
+                    return Err(StoreError::Unavailable);
+                }
+                *counts.entry(id.to_owned()).or_insert(0) += 1;
+            }
+        }
+        if keep != text.len() {
+            // drop the torn tail so the next append starts a fresh line
+            let w = std::fs::OpenOptions::new()
+                .write(true)
+                .open(path)
+                .map_err(|_| StoreError::Unavailable)?;
+            w.set_len(keep as u64)
+                .and_then(|()| w.sync_all())
+                .map_err(|_| StoreError::Unavailable)?;
+        }
+        let f = std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(path)
+            .map_err(|_| StoreError::Unavailable)?;
+        Ok(FileUseLog {
+            inner: Mutex::new((f, counts)),
+            broken: std::sync::atomic::AtomicBool::new(false),
+        })
+    }
+
+    /// Uses recorded for `id`.
+    pub fn uses(&self, id: &str) -> Result<u64, StoreError> {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(g.1.get(id).copied().unwrap_or(0))
+    }
+}
+
+impl UseLog for FileUseLog {
+    fn try_use(&self, id: &str, max: u64) -> Result<bool, StoreError> {
+        self.try_use_all(&[(id, max)])
+    }
+
+    fn try_use_all(&self, uses: &[(&str, u64)]) -> Result<bool, StoreError> {
+        use std::io::Write;
+        if uses.iter().any(|(id, _)| !id_ok(id)) {
+            return Err(StoreError::InvalidInput);
+        }
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if self.broken.load(Ordering::SeqCst) {
+            return Err(StoreError::Unavailable);
+        }
+        let (f, counts) = &mut *g;
+        // a consent listed twice needs two uses left
+        let mut want = std::collections::BTreeMap::<&str, u64>::new();
+        for (id, _) in uses {
+            *want.entry(id).or_insert(0) += 1;
+        }
+        let room = uses.iter().all(|(id, max)| {
+            counts
+                .get(*id)
+                .copied()
+                .unwrap_or(0)
+                .saturating_add(want.get(id).copied().unwrap_or(1))
+                <= *max
+        });
+        if !room {
+            return Ok(false);
+        }
+        let mut line = String::from("use");
+        for (id, _) in uses {
+            line.push(' ');
+            line.push_str(id);
+        }
+        line.push('\n');
+        if f.write_all(line.as_bytes())
+            .and_then(|()| f.sync_data())
+            .is_err()
+        {
+            self.broken.store(true, Ordering::SeqCst);
+            return Err(StoreError::Unavailable);
+        }
+        for (id, _) in uses {
+            *counts.entry((*id).to_owned()).or_insert(0) += 1;
+        }
+        Ok(true)
     }
 }

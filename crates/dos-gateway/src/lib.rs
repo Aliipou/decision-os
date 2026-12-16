@@ -17,8 +17,8 @@ use dos_exec::{CoreAudit, Proxy};
 
 pub use approvals::FileApprovals;
 pub use consent::{
-    ConsentBackend, ConsentEngine, ConsentRequirements, MemoryConsent, Requirement,
-    RequirementTable,
+    ConsentBackend, ConsentEngine, ConsentRequirements, FileUseLog, HighWaterClock, MemoryConsent,
+    Requirement, RequirementTable,
 };
 pub use engine::{PolicyEngine, to_py};
 

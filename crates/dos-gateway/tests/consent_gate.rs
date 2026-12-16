@@ -277,3 +277,125 @@ fn concurrent_decisions_spend_a_consent_once() {
         .count();
     assert_eq!(allowed, 1);
 }
+
+#[test]
+fn received_revocations_are_stamped_at_the_high_water_mark() {
+    use dos_gateway::HighWaterClock;
+    use std::sync::atomic::{AtomicI64, Ordering};
+    let t = Arc::new(AtomicI64::new(NOW));
+    let t2 = t.clone();
+    let hw = Arc::new(HighWaterClock::new(Arc::new(move || {
+        t2.load(Ordering::SeqCst)
+    })));
+    let st = state(true);
+    let id = st.consents[0].body.id().unwrap();
+    let backend = Arc::new(MemoryConsent::new(st).with_clock(hw.clone()));
+    let e = ConsentEngine::new(
+        Arc::new(PolicyEngine::from_policy_text(
+            "profile = \"open\"",
+            "p",
+            "claude-code",
+        )),
+        Arc::new(table()),
+        backend.clone(),
+        "claude-code",
+    )
+    .with_high_water(hw.clone());
+    // the clock steps back after a decision at NOW; the service receives a revocation
+    // stamped in the past, stated in the future of the stepped-back clock
+    assert_eq!(hw.now(), NOW);
+    t.store(NOW - 10_000, Ordering::SeqCst);
+    backend.receive_revocation(
+        Revocation {
+            consent_id: id,
+            person: "p2".into(),
+            stated_ms: NOW - 9_000,
+        }
+        .sign(&key(2), NOW - 9_000)
+        .unwrap(),
+    );
+    assert_eq!(
+        backend.state.lock().unwrap().revocations[0].received_ms,
+        NOW,
+        "effective = max(stated, received, high-water)"
+    );
+    let r = deny_reason(e.decide(&call(100), None).unwrap());
+    assert!(r.contains("revoked"), "{r}");
+}
+
+#[test]
+fn a_disavowal_is_not_undone_by_a_clock_step_back() {
+    use std::sync::atomic::{AtomicI64, Ordering};
+    let mut st = state(true);
+    st.disavowals.push(
+        Disavowal {
+            person: "p2".into(),
+            scope: DisavowScope::All,
+        }
+        .sign(&key(102), NOW)
+        .unwrap(),
+    );
+    let t = Arc::new(AtomicI64::new(NOW));
+    let t2 = t.clone();
+    let e = engine("profile = \"open\"", table(), st)
+        .with_clock(Arc::new(move || t2.load(Ordering::SeqCst)));
+    let r = deny_reason(e.decide(&call(100), None).unwrap());
+    assert!(r.starts_with("DEFER(consent_disavowed)"), "{r}");
+    t.store(NOW - 1, Ordering::SeqCst);
+    let r = deny_reason(e.decide(&call(100), None).unwrap());
+    assert!(r.starts_with("DEFER(consent_disavowed)"), "{r}");
+}
+
+fn durable_engine(path: &std::path::Path) -> ConsentEngine {
+    let log = Arc::new(dos_gateway::FileUseLog::open(path).unwrap());
+    ConsentEngine::new(
+        Arc::new(PolicyEngine::from_policy_text(
+            "profile = \"open\"",
+            "p",
+            "claude-code",
+        )),
+        Arc::new(table()),
+        Arc::new(MemoryConsent::new(state(true)).with_use_log(log)),
+        "claude-code",
+    )
+    .with_clock(Arc::new(|| NOW))
+}
+
+#[test]
+fn a_restart_does_not_give_a_used_consent_a_second_use() {
+    let dir = std::env::temp_dir().join(format!("dos-consent-uses-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("uses.log");
+    let _ = std::fs::remove_file(&path);
+    let e = durable_engine(&path);
+    assert!(matches!(
+        e.decide(&call(100), None).unwrap(),
+        Verdict::Allow { .. }
+    ));
+    drop(e);
+    // restart: a new process opens the same log
+    let e = durable_engine(&path);
+    let r = deny_reason(e.decide(&call(100), None).unwrap());
+    assert!(r.contains("uses_exhausted"), "{r}");
+    // a torn tail (crash before fsync returned) is dropped, not counted, not fatal
+    drop(e);
+    let mut text = std::fs::read_to_string(&path).unwrap();
+    text.push_str("use abc");
+    std::fs::write(&path, &text).unwrap();
+    let log = dos_gateway::FileUseLog::open(&path).unwrap();
+    assert_eq!(log.uses("abc").unwrap(), 0);
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap().len() + 7,
+        text.len()
+    );
+    // a corrupt complete line refuses to open (fail closed)
+    std::fs::write(&path, "spend x\n").unwrap();
+    assert!(dos_gateway::FileUseLog::open(&path).is_err());
+    // all or nothing on the file log too
+    std::fs::write(&path, "").unwrap();
+    let log = dos_gateway::FileUseLog::open(&path).unwrap();
+    assert!(log.try_use("a1", 1).unwrap());
+    assert!(!log.try_use_all(&[("b2", 1), ("a1", 1)]).unwrap());
+    assert_eq!(log.uses("b2").unwrap(), 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}

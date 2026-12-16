@@ -2476,6 +2476,15 @@ theorem v_cv2_inalienable :
       decideC { worldW with consents := [{ conW with signer := 13, rclass := .inalienable }, conW] }
         rdW reqW (some needsW) 50 = .allow := by decide
 
+/-- Design order: a stale source is DEFER even when a needed person signed a waiver (rows 4
+    and 5 of `design/consent.md`); the Rust gate reads every record first, so this holds
+    whichever person or record it reads first. -/
+theorem v_cv2_stale_before_waiver :
+    decideC { worldW with current := false, consents := [{ conW with atWill := false }] }
+        rdW reqW (some needsW) 50 = .defer .stale ∧
+      decideC { worldW with current := false, consents := [conW, { conW with rclass := .inalienable }] }
+        rdW reqW (some needsW) 50 = .defer .stale := by decide
+
 theorem v_cv2_principal :
     decideC { worldW with principals := [⟨1, .human, 11, 111⟩, ⟨2, .model, 12, 112⟩] } rdW reqW
         (some needsW) 50 = .defer .missing ∧

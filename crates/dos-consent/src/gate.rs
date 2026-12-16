@@ -13,6 +13,10 @@
 //!    DEFER(consent_disavowed) if one was disavowed, else DEFER(consent_missing);
 //! 6. otherwise ALLOW, naming the consents relied on.
 //!
+//! Every record of every needed person is read before any of rules 4 to 6 is applied, so the
+//! verdict does not depend on the order of persons or records (an unreadable record of one
+//! person is rule 4 whichever person is scanned first).
+//!
 //! The gate never returns ALLOW for an action that needs nobody's consent and was not asked
 //! about: `Needs` with no person and a reversible action is ALLOW of this gate only, which the
 //! caller meets with every other verdict (`dos_core::verdict::meet`), so the gate can only
@@ -79,7 +83,12 @@ pub trait ConsentSources {
 /// Durable use counter. `try_use` atomically records one use if fewer than `max_uses` were
 /// recorded, and returns whether it did. Called after ALLOW and before the effect.
 pub trait UseLog {
+    /// Records one use of `consent_id` if fewer than `max_uses` are recorded.
     fn try_use(&self, consent_id: &str, max_uses: u64) -> Result<bool, StoreError>;
+    /// All or nothing: records one use of every `(consent_id, max_uses)` if each has a use
+    /// left, atomically (one lock or one transaction), else records nothing and returns
+    /// `false`. A refused call never burns anyone's consent.
+    fn try_use_all(&self, uses: &[(&str, u64)]) -> Result<bool, StoreError>;
 }
 
 /// Whose consent an action needs, from attested sources (effect typing, ownership registry),
@@ -328,9 +337,6 @@ pub fn decide<R: Registry + ?Sized, S: ConsentSources + ?Sized>(
     if needs.right_class == RightClass::Inalienable {
         return ConsentDecision::refuse(Refusal::InalienableRight, None, Vec::new());
     }
-    if !matches!(src.current(now_ms), Ok(true)) {
-        return ConsentDecision::refuse(Refusal::SourcesStale, None, Vec::new());
-    }
     let c = Ctx {
         req: &req,
         needs,
@@ -341,10 +347,18 @@ pub fn decide<R: Registry + ?Sized, S: ConsentSources + ?Sized>(
     let mut relied = Vec::new();
     let mut asks = Vec::new();
     let mut first: Option<(Refusal, Option<Refusal>)> = None;
+    // Every record of every needed person is scanned, then the rules apply in the Lean
+    // `decideN` order (`Stale` before `InalSigned`): the verdict does not depend on which
+    // person or record is read first.
+    let mut stale = !matches!(src.current(now_ms), Ok(true));
+    let mut inalienable = false;
     for (person, per_act) in needed(needs) {
         let recs = match src.consents(&person, &req.fingerprint, &req.scope) {
             Ok(r) => r,
-            Err(_) => return ConsentDecision::refuse(Refusal::SourcesStale, None, Vec::new()),
+            Err(_) => {
+                stale = true;
+                continue;
+            }
         };
         let mut ok = None;
         let mut detail = None;
@@ -355,12 +369,8 @@ pub fn decide<R: Registry + ?Sized, S: ConsentSources + ?Sized>(
                 Ok(id) => {
                     ok.get_or_insert((id, rec.body.max_uses));
                 }
-                Err(Refusal::InalienableRight) => {
-                    return ConsentDecision::refuse(Refusal::InalienableRight, None, Vec::new());
-                }
-                Err(Refusal::SourcesStale) => {
-                    return ConsentDecision::refuse(Refusal::SourcesStale, None, Vec::new());
-                }
+                Err(Refusal::InalienableRight) => inalienable = true,
+                Err(Refusal::SourcesStale) => stale = true,
                 Err(e) => {
                     disavowed |= e == Refusal::ConsentDisavowed;
                     detail.get_or_insert(e);
@@ -384,6 +394,12 @@ pub fn decide<R: Registry + ?Sized, S: ConsentSources + ?Sized>(
             }
         }
     }
+    if stale {
+        return ConsentDecision::refuse(Refusal::SourcesStale, None, Vec::new());
+    }
+    if inalienable {
+        return ConsentDecision::refuse(Refusal::InalienableRight, None, Vec::new());
+    }
     if let Some((r, d)) = first {
         return ConsentDecision::refuse(r, d, asks);
     }
@@ -396,11 +412,17 @@ pub fn decide<R: Registry + ?Sized, S: ConsentSources + ?Sized>(
     }
 }
 
-/// Records every use the ALLOW relied on, atomically per consent. `false` or an error means
-/// a consent was used up concurrently: refuse the effect.
+/// Records one use of every consent the ALLOW relied on, all or nothing
+/// ([`UseLog::try_use_all`]). `false` or an error means a consent was used up concurrently:
+/// refuse the effect; nothing was spent.
 pub fn consume<U: UseLog + ?Sized>(log: &U, d: &ConsentDecision) -> bool {
-    d.verdict == Verdict::Allow
-        && d.relied_on
-            .iter()
-            .all(|r| matches!(log.try_use(&r.consent_id, r.max_uses), Ok(true)))
+    if d.verdict != Verdict::Allow {
+        return false;
+    }
+    let uses: Vec<(&str, u64)> = d
+        .relied_on
+        .iter()
+        .map(|r| (r.consent_id.as_str(), r.max_uses))
+        .collect();
+    matches!(log.try_use_all(&uses), Ok(true))
 }
