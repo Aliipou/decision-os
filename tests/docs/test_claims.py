@@ -42,28 +42,56 @@ def ids(files: list[Path]) -> list[str]:
 
 FILES = doc_files()
 
+# A forbidden word is allowed when it is plainly negated or hedged right before it
+# ("not aligned", "cannot be guaranteed", "no guarantee"). Python lookbehinds are fixed
+# width, so each negation form is its own lookbehind.
+NEG = "".join(
+    rf"(?<!\b{w} )"
+    for w in ("not", "no", "never", "nor", "without", "cannot be", "can not be", "not be", "can't be",
+              "is not", "are not", "not a", "never be", "no claim of")
+)
+
+# Overclaim families, not a fixed list of phrases.
 FORBIDDEN = [
-    (r"\bcomplete\b", "complete"),
-    (r"\bcompleteness\b", "completeness"),
+    (NEG + r"\bcomplete\b", "complete"),
+    (NEG + r"\bcompleteness\b", "completeness"),
     (r"\bAGI\b", "AGI"),
-    (r"(?<!\bnot )\baligned\b", "aligned (use 'contained')"),
-    (r"\bfully (verified|proved|proven)\b", "fully verified"),
-    (r"\bprovably safe\b", "provably safe"),
-    (r"\bformally verified\b", "formally verified (say: model checked in Lean)"),
-    (r"\bguarantees? (safety|alignment)\b", "guarantees safety"),
-    (r"\bbug[- ]free\b", "bug-free"),
+    (NEG + r"\baligned\b", "aligned (use 'contained')"),
+    (NEG + r"\bguarantee(s|d|ing)?\b", "guarantee*"),
+    (NEG + r"\b(cannot|can ?not|can't) be (bypassed|escaped|circumvented|evaded|defeated|broken|forged|subverted)\b",
+     "cannot be bypassed/escaped"),
+    (NEG + r"\bimpossible\b", "impossible"),
+    (NEG + r"\bprovabl[ey]\b", "provably"),
+    (NEG + r"\bmathematically\b", "mathematically proven"),
+    (NEG + r"\b(fully|formally|completely|entirely|totally)\s+(formally\s+)?(verified|proved|proven|guaranteed)\b",
+     "fully/formally verified (say: model checked in Lean)"),
+    (NEG + r"\btamper[- ]?proof\b", "tamper-proof (say: tamper-evident)"),
+    (NEG + r"\bun(breakable|hackable|bypassable)\b", "unbreakable"),
+    (r"\b100\s?%", "100%"),
+    (NEG + r"\b(is|are|always|completely|totally|perfectly|fully|absolutely)\s+(secure|safe)\b", "secure/safe as an absolute"),
+    (NEG + r"\bbug[- ]free\b", "bug-free"),
 ]
+
+QUOTED = re.compile(r"\"([^\"\n]{0,300}(?:\n[^\"\n]{0,300})?)\"|“([^”\n]{0,300}(?:\n[^”\n]{0,300})?)”")
+SENTENCE_BREAK = re.compile(r"[^.]\.\s+[A-Z]")
 
 
 def strip_quoted(text: str) -> str:
-    """Remove fenced code, inline code and quoted text (quotations of the book or of claims
-    we reject are allowed to contain forbidden words)."""
+    """Remove fenced code, inline code, short quotations and attributed book blockquotes.
+
+    Quotations of the book or of claims we reject may contain forbidden words. A quotation is
+    exempt only if it is short, wraps at most one line and contains no sentence break, so an
+    unbalanced quote mark cannot swallow the prose after it. A blockquote is exempt only when
+    it carries a book cite (`part-N Lx`)."""
     text = re.sub(r"```.*?```", " ", text, flags=re.S)
     text = re.sub(r"`[^`\n]*`", " ", text)
-    # a quotation may wrap onto the next line, but not run on for a paragraph
-    text = re.sub(r"\"[^\"]{0,400}?\"", " ", text)
-    text = re.sub(r"“[^”]{0,400}?”", " ", text)
-    text = re.sub(r"(?m)^>.*$", " ", text)
+
+    def drop(m: re.Match[str]) -> str:
+        inner = m.group(1) if m.group(1) is not None else m.group(2)
+        return m.group(0) if SENTENCE_BREAK.search(inner) else " "
+
+    text = QUOTED.sub(drop, text)
+    text = re.sub(r"(?m)^>.*\bpart-\d L\d+.*$", " ", text)
     return text
 
 
@@ -107,8 +135,17 @@ def table_rows(text: str) -> list[list[str]]:
     return rows
 
 
-def declared(src: Path, name: str) -> bool:
+def without_comments(src: Path) -> str:
     body = src.read_text(encoding="utf-8")
+    if src.suffix == ".lean":
+        body = re.sub(r"/-.*?-/", " ", body, flags=re.S)
+        return re.sub(r"--[^\n]*", " ", body)
+    body = re.sub(r"/\*.*?\*/", " ", body, flags=re.S)
+    return re.sub(r"//[^\n]*", " ", body)
+
+
+def declared(src: Path, name: str) -> bool:
+    body = without_comments(src)
     if src.suffix == ".lean":
         pat = rf"(?m)^\s*(theorem|lemma|def|abbrev|structure|inductive)\s+{re.escape(name)}\b"
     else:
@@ -144,6 +181,12 @@ def test_cited_identifiers_are_found_at_all() -> None:
 
 PLANNED_OK = re.compile(r"planned \((?:[A-G](?:, ?[A-G])*|PR #\d+)\)")
 
+# Real pull requests of Aliipou/decision-os on 2026-12-16 (gh pr list --state all).
+# A `planned (PR #n)` marker must name an OPEN one; any `PR #n` must name a real one.
+OPEN_PRS = {2, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 23, 26, 27, 28, 29}
+CLOSED_OR_MERGED_PRS = {1, 3, 4, 5, 6, 20, 21, 22, 24, 25, 30, 31, 32}
+PLANNED_WORKSTREAM = re.compile(r"\bplanned\b[,:;]?[^|.\n]{0,60}?\bworkstreams?\b(.{0,12})")
+
 
 @pytest.mark.parametrize("path", FILES, ids=ids(FILES))
 def test_evidence_cells_have_link_or_planned(path: Path) -> None:
@@ -173,7 +216,16 @@ def test_evidence_cells_have_link_or_planned(path: Path) -> None:
 def test_planned_markers_name_a_workstream(path: Path) -> None:
     text = re.sub(r"`[^`\n]*`", " ", read(path))
     bad = [m.group(0) for m in re.finditer(r"planned \([^)]*\)", text) if not PLANNED_OK.fullmatch(m.group(0))]
-    assert not bad, f"{path.name}: planned marker without workstream A-G or PR: {bad}"
+    for m in re.finditer(r"planned \(PR #(\d+)\)", text):
+        if int(m.group(1)) not in OPEN_PRS:
+            bad.append(f"{m.group(0)} (not an open PR)")
+    for m in PLANNED_WORKSTREAM.finditer(text):
+        if not re.match(r"^\s*\(?[A-G](?![A-Za-z0-9])", m.group(1)):
+            bad.append(m.group(0).strip())
+    for m in re.finditer(r"\bPR #(\d+)", text):
+        if int(m.group(1)) not in OPEN_PRS | CLOSED_OR_MERGED_PRS:
+            bad.append(f"PR #{m.group(1)} (no such PR)")
+    assert not bad, f"{path.name}: planned marker without workstream A-G or an open PR: {bad}"
 
 
 def test_assumptions_register_has_required_rows() -> None:

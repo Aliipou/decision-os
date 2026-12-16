@@ -15,4 +15,4 @@ project. They depend on the three registers in `docs/`: [`../ASSUMPTIONS.md`](..
 | [`POLICY-BRIEF.md`](POLICY-BRIEF.md) | two-page brief for non-technical readers | draft |
 
 Claim rules for every file here are checked by `tests/docs/test_claims.py` (see
-[`../README-draft.md`](../README-draft.md), section "Claims we make and do not make").
+[`../README-draft.md`](../README-draft.md), section *Claims we make and do not make*).

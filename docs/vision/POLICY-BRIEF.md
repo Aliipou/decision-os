@@ -75,9 +75,9 @@ false.
    gate that ties every consequential action to a named human authority and an exact consent.
 2. **Make revocation a right.** Any delegation to an AI agent should be revocable at once by
    the person who gave it, with no path for the agent or the provider to block it.
-3. **Forbid "silence means yes".** Unanswered requests for approval should lapse, not proceed.
+3. **Forbid *silence means yes*.** Unanswered requests for approval should lapse, not proceed.
 4. **Ask for an assumptions register.** Vendors claiming safety should publish what their
-   guarantees depend on and what they cannot detect, not only what they prevent.
+   safety claims depend on and what they cannot detect, not only what they prevent.
 5. **Prefer "contained" to "aligned" in claims.** A system can demonstrate that an agent stayed
    within granted authority; no one can currently demonstrate that an agent's values are
    right.

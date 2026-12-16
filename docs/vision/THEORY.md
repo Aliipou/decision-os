@@ -14,7 +14,7 @@ as found by the eight judge reports of 2026-12-15 (finding ids `Jn-mm`).
 
 **Root.** Liberty "is nothing other than individual property rights" (part-1 L867, J1-31).
 Property is wide: "life, will, time, labor, thought, reputation, family" (part-1 L870, J1-11).
-Three theological axioms (A0) ground it: Tawhid, "no human being is God" (part-1 L2615); Ma'ad,
+Three theological axioms (A0) ground it: Tawhid, "no human being is God" (part-1 L2614); Ma'ad,
 a final reckoning "with the time of its occurrence hidden" (part-1 L2697); and Prophethood,
 which "provides closure and protects the integrity of the axiomatic system" (part-1 L3916).
 The book argues the minimum number of axioms "appears to be three" (part-1 L2841).
@@ -34,8 +34,8 @@ not deceived. "Coercion undermines its truth and validity from the root" (part-1
 
 **Liberty before justice.** "Liberty and individual property rights come before justice"
 (part-4 L4640-4641). No emergency suspends the axioms (part-4 L1862-1863). Rights are not
-votable (part-8 L789-793). Law that opposes individual liberty "must be vetoed" (part-8
-L51-53). Rights precede any registry (part-8 L2122-2123).
+votable (part-8 L789-793). Law that opposes individual liberty "must be vetoed"
+(part-8 L51-53). Rights precede any registry (part-8 L2122-2123).
 
 **On machines.** "Machines do not possess free will" (part-1 L1407). On contradiction, a
 machine "simply stops and waits for a new instruction" (part-7 L193-196). The book also
@@ -69,7 +69,7 @@ changed the rest. The full register is [`../DEVIATIONS.md`](../DEVIATIONS.md); i
    appointed in advance, never to one party alone and never to the operator by default
    (E38). DEFER never times out into ALLOW.
 5. **D5. Default-deny applies to agents only.** The book's liberty presumption ("permitted
-   everything except that one tree", part-2 L3015-3016) stays with humans acting on their own
+   everything except that one tree", part-2 L3024) stays with humans acting on their own
    domain. An agent's authority is delegated, so it starts from nothing.
 
 Further provisional decisions (E36-E42) correct the veto list toward the book (rights precede
@@ -86,7 +86,7 @@ political preferences.
 
 **A0.** The theological axioms are not checked and cannot be. The stack treats them as
 uninterpreted assumptions. What has been checked is narrower: the book's whole axiom set
-(A0 plus the ownership ontology) is satisfiable by a finite two-element model, and the
+(A0 plus the ownership ontology) is satisfiable by a finite model (two humans, one machine), and the
 ontology is satisfiable without A0 (relative consistency only; Lean file prepared on a local
 Sluicegate branch, not yet merged: see [`../AXIOM_TABLE.md`](../AXIOM_TABLE.md)). This says the
 axioms do not contradict each other. It does not say they are true.
@@ -96,8 +96,8 @@ axioms do not contradict each other. It does not say they are true.
 gives no operational definition. The provisional definition (E39) is a count of encroached
 owned rights, for reporting only. It is not built.
 
-**Economic predicates.** Related-party deals, self-dealing fees, rent, "equal per-capita access
-to shared wealth" (part-4 L2254-2257): the book treats these as recognisable; no machine
+**Economic predicates.** Related-party deals, self-dealing fees, rent, the return of common revenues to the people "on an equal,
+per-capita, and direct basis" (part-4 L2261-2262): the book treats these as recognisable; no machine
 definition exists. The kernel cannot decide them. Today they can only become DEFER, or an
 input attested by someone accountable. See scenario 1 in [`SCENARIOS.md`](SCENARIOS.md).
 

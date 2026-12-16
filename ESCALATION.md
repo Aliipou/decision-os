@@ -305,6 +305,6 @@ decision 2026-12-15; the owner may override any of them.
    the book) stays here or moves to a separate repository with its own license.
 5. **README.** `docs/README-draft.md` replaces `README.md` only after the trusted path (PR #17)
    is merged, because the draft states that the PEP is not yet on the shipped path.
-6. **A0 model** lives on Sluicegate local branch `ws/a0-model` (commit 4291bfe), off
+6. **A0 model** lives on Sluicegate local branch `ws/a0-model` (commits 4291bfe, 3061f15), off
    `nazariye-azadi`; not pushed. The owner decides whether it goes to `nazariye-azadi` or to
    a separate theory repository.

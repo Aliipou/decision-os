@@ -30,8 +30,8 @@ authority, is a precondition for that.
 - We add a formal layer: machine-checked models of the decision rules, and a closed axiom
   core with a conservative-extension amendment rule (E42).
 
-**What the stack offers that work:** a concrete, checkable instance of "least authority for AI
-agents" with consent bound to exact requests, revocation, and a tamper-evident record.
+**What the stack offers that work:** a concrete, checkable instance of least authority for AI
+agents, with consent bound to exact requests, revocation, and a tamper-evident record.
 **What it lacks:** the market and institutional side (reputation, insurance, arbitration
 markets) the book treats as essential. The stack only routes conflicts to humans (DEFER);
 it does not supply the institutions that resolve them.
@@ -62,7 +62,7 @@ part-4 L2338-2344) is a book requirement the closed-world default does not yet h
 Nozick's *Anarchy, State, and Utopia* (1974) holds that a distribution is just if it arose by
 just acquisition and just transfer, with rectification of past injustice; rights act as
 *side constraints* on action, not goals to be maximised; and the minimal state is a framework
-within which people may form their own communities ("utopia as framework").
+within which people may form their own communities (*utopia as framework*).
 
 | Nozick | stack |
 |---|---|

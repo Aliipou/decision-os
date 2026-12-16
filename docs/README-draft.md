@@ -65,8 +65,9 @@ with its workstream (A-G, listed in [`AXIOM_TABLE.md`](AXIOM_TABLE.md)). Only me
 | Revoked, expired or stale links invalidate a chain | [`Authority.lean`](../formal/authority/Authority.lean) `revoked_chain_invalid` `expired_chain_invalid`; [`chain.rs`](../crates/dos-authority/tests/chain.rs) `sg1_revoked_leaf_middle_and_root_each_refuse` |
 | Machine trust anchors are refused; chains stay in the owner's domain | [`Authority.lean`](../formal/authority/Authority.lean) `machine_anchor_refused` `owned_chain_within_domain`; [`owner_domain.rs`](../crates/dos-authority/tests/owner_domain.rs) `machine_anchor_is_refused` |
 | A decision runs at most once, also under concurrency | [`Pep.lean`](../formal/pep/Pep.lean) `second_spend_refused`; [`props.rs`](../crates/dos-pep/tests/props.rs) `sixteen_threads_one_decision_exactly_one_effect` |
-| The audit log shows forks and truncation | [`Audit.lean`](../formal/audit/Audit.lean) `fork_free` `truncation_visible`; [`killnine.rs`](../crates/dos-audit/tests/killnine.rs) `kill_nine_mid_append_is_recoverable` |
-| No audit write, no effect (gateway) | [`core_audit.rs`](../crates/dos-exec/tests/core_audit.rs) `a_failed_write_is_an_error_so_the_proxy_refuses` |
+| The audit log shows edits, reordering and forks; tail truncation only against the anchor, which today sits next to the log (an attacker who rewrites both is not detected) | [`Audit.lean`](../formal/audit/Audit.lean) `fork_free` `truncation_visible`; [`audit.rs`](../crates/dos-audit/tests/audit.rs) `edit_field_detected` `tail_truncation_needs_anchor` |
+| Truncation detected against an anchor on a separate host (E10 AnchorSink) | planned (PR #12) |
+| No audit write, no effect (gateway and shipped binary) | [`proxy.rs`](../crates/dos-exec/tests/proxy.rs) `audit_failure_refuses_before_the_effect`; [`e2e.rs`](../crates/dos-cli/tests/e2e.rs) `proxy_fails_closed_when_the_audit_log_is_unusable` |
 | Unanswered asks are refused; one approval releases one call | [`proxy.rs`](../crates/dos-exec/tests/proxy.rs) `ask_times_out`; [`redteam_gateway.rs`](../crates/dos-gateway/tests/redteam_gateway.rs) `rt_fail_one_approval_releases_one_call` |
 | The trusted path: PEP and delegation chains on the shipped binary; the model never permits | planned (D), open PR #17 |
 | Holder-only immediate revocation beating minted-unspent tokens | planned (A) |
@@ -76,7 +77,7 @@ with its workstream (A-G, listed in [`AXIOM_TABLE.md`](AXIOM_TABLE.md)). Only me
 | Write-ahead audit, owner-held replicas | planned (E) |
 | Ownership registry with provenance and disputed states | planned (F) |
 | Closed axiom core, amendment gate, constitution-hash handshake | planned (G) |
-| Formal Core v2 decision semantics (TD3, TD8, TD9) | planned (PR #25) |
+| Formal Core v2 decision semantics (TD3, TD8, TD9) | planned (PR #14), which now includes PR #25 |
 
 ## Status (measured on `rust/integrate` 7c82417)
 

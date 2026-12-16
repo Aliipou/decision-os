@@ -22,8 +22,8 @@ delegated authority, not alignment of agent values.
 ## 1. Introduction
 
 An AI agent with tools can pay, delete, send and sign. The question this paper asks is not
-"does the agent mean well?" but "may this action happen, on whose authority, and who said
-yes?". The first question is open and may stay open; the second can be answered by a machine
+*does the agent mean well?* but *may this action happen, on whose authority, and who said
+yes?* The first question is open and may stay open; the second can be answered by a machine
 for a well-defined class of actions, if the answer is written down as rules over signed
 facts.
 
@@ -42,7 +42,7 @@ We take a position with three parts:
 ## 2. The theory and its root
 
 The book behind the stack holds that liberty "is nothing other than individual property
-rights" and grounds this in three axioms: no human is God (no ultimate authority of one human
+rights" (part-1 L867) and grounds this in three axioms: no human is God (no ultimate authority of one human
 over another), a final and hidden accountability for every act, and closure of the axiom set.
 From these it derives an ownership hierarchy: persons are not owned; humans own machines;
 machines hold only delegated rights within their owner's property; delegation is explicit;
@@ -51,8 +51,8 @@ emergency suspends the axioms.
 
 Three features make the book unusually suitable as a starting point for an AI governance
 mechanism. It is written as axioms with derived rules, it addresses machines directly ("Machines
-do not possess free will"), and it prescribes the right failure behaviour: on an unresolved
-contradiction the machine "simply stops and waits for a new instruction".
+do not possess free will", part-1 L1406-1407), and it prescribes the right failure behaviour: on an unresolved
+contradiction the machine "simply stops and waits for a new instruction" (part-7 L193-196).
 
 It also makes claims we do not inherit: that the system is consistent because no
 contradiction has been observed, that finite axioms prevent jailbreaks, that a machine with a
@@ -67,12 +67,12 @@ The mechanism has four parts.
 carries a human owner and a resource domain; every link narrows its parent and needs the
 parent's right to delegate; expiry, epoch and revocation of any link invalidate the chain. In
 the implementation this is a Rust crate with Lean models of attenuation and chain validity
-(theorems such as "what a valid chain grants is within its root", and "a machine trust anchor
-is refused"), Kani bounded checks on the pure helpers, and property and red-team tests.
+(theorems `grants_within_root`, what a valid chain grants is within its root, and
+`machine_anchor_refused`), Kani bounded checks on the pure helpers, and property and red-team tests.
 
 **Composition.** Verdicts form a lattice ALLOW < LIMIT < CONTAIN < DEFER < DENY; inputs combine
 by meet; constraint inputs can only lower the verdict, and ALLOW requires the authority itself
-to allow. This is the formal shape of "constraints can only narrow, only a grant can permit".
+to allow. This is the formal shape of the rule that constraints can only narrow and only a grant can permit.
 
 **Execution.** A policy enforcement point verifies the signed decision, recomputes the binding
 to the exact request, spends a one-time token, writes the audit entry, and only then runs the
@@ -90,7 +90,7 @@ are proved and tested but not yet on the shipped path. Wiring them in is the nex
 We record five deviations from the book, each with its textual basis.
 
 - **D1.** A justice or deprivation measure only ranks permitted options. Gating on a contested
-  metric would let the metric override a right, which the book's "liberty before justice"
+  metric would let the metric override a right, which the book's "liberty and individual property rights come before justice" (part-4 L4640-4641)
   forbids. For amendments the book's own rule, that reforms must make rights clearer, is a
   gate.
 - **D2.** The machine never edits its own approval rules.
@@ -101,14 +101,16 @@ We record five deviations from the book, each with its textual basis.
   never to one party and never to the operator by default; silence never becomes permission.
 - **D5.** Default-deny applies to agents, whose authority is delegated; people acting on their
   own property keep the book's presumption of liberty. The kernel must never become the
-  "permission for everything" layer the book identifies as its central threat.
+  global permission layer the book identifies as its central threat ("no one can move
+  without permission", part-7 L2394).
 
 ## 5. The A0-free core and overlapping consensus
 
 No enforced invariant uses a theological symbol. The theological axioms motivate the
 ownership ontology but are not premises of any proof. We formalised the book's axiom set as a
-structure in Lean and exhibited a finite model with one human and one machine; we also showed
-that the ownership ontology alone is satisfiable and does not entail the theological axioms
+structure in Lean and exhibited a finite model with two humans and one machine; we also showed
+that the ownership ontology alone is satisfiable, in a model where reading the God-ownership
+predicate as empty violates the first theological axiom, so the ontology does not force it
 (relative consistency only; this model is prepared but not yet merged). The practical point is
 Rawlsian: the same core rules (no person is owned; authority only by revocable delegation;
 every effect attributable) can be accepted for religious reasons, on Lockean self-ownership,
