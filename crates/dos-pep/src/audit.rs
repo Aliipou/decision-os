@@ -63,21 +63,26 @@ pub(crate) fn intent<A: AuditSink>(
     now: i64,
     d: &Digests,
 ) -> Result<AuditReceipt, StoreError> {
-    write(
-        sink,
-        vec![
-            ("kind", string("intent")),
-            ("now_unix_ms", int(now)),
-            ("kid", string(&c.kid)),
-            ("tool", string(&c.tool)),
-            ("verdict", string(c.verdict.as_str())),
-            ("action_binding", string(&c.binding)),
-            ("payload_digest", string(&c.payload_digest)),
-            ("decision_digest", string(&d.decision)),
-            ("action_digest", string(&d.action)),
-            ("token_digest", string(&d.token)),
-        ],
-    )
+    let mut f = vec![
+        ("kind", string("intent")),
+        ("now_unix_ms", int(now)),
+        ("kid", string(&c.kid)),
+        ("tool", string(&c.tool)),
+        ("verdict", string(c.verdict.as_str())),
+        ("action_binding", string(&c.binding)),
+        ("payload_digest", string(&c.payload_digest)),
+        ("decision_digest", string(&d.decision)),
+        ("action_digest", string(&d.action)),
+        ("token_digest", string(&d.token)),
+    ];
+    // A quorum decision (v2) records which members' signatures counted.
+    if !c.cosigners.is_empty() {
+        f.push((
+            "cosigners",
+            Value::Array(c.cosigners.iter().map(|k| string(k)).collect()),
+        ));
+    }
+    write(sink, f)
 }
 
 pub(crate) fn outcome<A: AuditSink>(

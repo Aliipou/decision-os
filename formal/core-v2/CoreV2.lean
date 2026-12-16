@@ -1818,3 +1818,539 @@ example : Ask.consent 2 (reqFp oA.request) ∈ asksFor db1 (evs1 oA.request) {} 
       (evC2 ⟨2, fp0, .agentRelayed, 1, false⟩) {} a0.request := by decide
 
 end CoreV2
+
+/-! ## Extension: no superuser (workstream D)
+
+Spec: `spec/nosuper.md`, design `design/nosuper.md`. This block only adds definitions and
+theorems; nothing above is changed.
+
+(1) Threshold minting. A signer set (`Quorum`) is valid (`QuorumOK`) when `k >= 2`, its keys
+are distinct, `k <= n`, and no party holds `k` keys. A decision is minted (`Minted`) only with
+signatures of a duplicate-free list of at least `k` members. Proved: `minted_needs_k_keys`,
+`one_key_no_mint`, `compromised_below_k_no_mint`, `one_party_no_mint`,
+`mint_needs_honest_signer`, `mint_needs_an_honest_allow` (with cosigners that sign only on
+their own ALLOW from `decideP`, one compromised key never mints an action no honest signer
+allowed).
+
+(2) No operator override. `non_owner_never_principal` (a party with no title to the resource
+is never the principal of an ALLOWed action, whatever keys it holds),
+`stranger_consents_irrelevant` (consent records of persons who own nothing the action touches
+and are not its principal never change the outcome: an operator cannot consent for an owner).
+
+(4) Noninterference (equal treatment). `evaluate_rename`: renaming parties by any injective map,
+consistently in the fact base and the action, never changes the outcome. The decision depends
+on who a person is only through the facts about their rights (titles, grants, consents), never
+on their identity: `equal_facts_equal_outcome` (two persons whose facts are swapped get the
+same outcome). The decision has no input for identity or viewpoint attributes at all (its
+signature), so such attributes are noninterfering by construction (`attributes_noninterfering`).
+
+(5) Aggregate caps and no earned authority. `admitSeq` admits a call only if the cumulative
+measure stays within the cap, keyed without a session: `caps_bound_total` (whatever the
+sequence and however it is split over sessions, the admitted total is at most the cap),
+`history_never_grants` (a longer history never admits what a shorter one refused).
+
+(6) Attested provenance. `gate` turns a list of decision-input facts with provenance into the
+core's input: any model-asserted or unattested fact gives DEFER. `unattested_never_allows`,
+`unattested_values_irrelevant` (the value of an unattested fact never changes the outcome:
+verdict monotone, DEFER only).
+
+(7) No covert channel. `GState` holds per-session stores and the owner-authorised channels.
+`step_isolated`: an operation of session `a` never changes what session `b` can read, unless
+the owner authorised the channel `a -> b`.
+-/
+
+namespace CoreV2
+
+/-! ### (1) Threshold minting -/
+
+structure Quorum where
+  k : Nat
+  members : List Nat
+  party : Nat → Nat
+
+def QuorumOK (q : Quorum) : Prop :=
+  2 ≤ q.k ∧ q.members.Nodup ∧ q.k ≤ q.members.length ∧
+    ∀ p, (q.members.filter (fun m => q.party m = p)).length < q.k
+
+def Minted (q : Quorum) (signers : List Nat) : Prop :=
+  signers.Nodup ∧ (∀ s, s ∈ signers → s ∈ q.members) ∧ q.k ≤ signers.length
+
+theorem nodup_length_le {l c : List Nat} (hn : l.Nodup) (hs : ∀ s, s ∈ l → s ∈ c) :
+    l.length ≤ c.length :=
+  List.Nodup.length_le_of_subset hn (fun _ h => hs _ h)
+
+/-- Any set of keys that produced a mint has at least `k` keys. -/
+theorem minted_needs_k_keys {q : Quorum} {signers C : List Nat} (hm : Minted q signers)
+    (hc : ∀ s, s ∈ signers → s ∈ C) : q.k ≤ C.length :=
+  Nat.le_trans hm.2.2 (nodup_length_le hm.1 hc)
+
+/-- One key, however it is used, never mints. -/
+theorem one_key_no_mint {q : Quorum} (hq : QuorumOK q) (c : Nat) (signers : List Nat)
+    (hs : ∀ s, s ∈ signers → s = c) : ¬ Minted q signers := by
+  intro hm
+  have := minted_needs_k_keys (C := [c]) hm (fun s h => by simp [hs s h])
+  simp at this
+  have := hq.1
+  omega
+
+/-- Fewer than `k` compromised keys never mint on their own. -/
+theorem compromised_below_k_no_mint {q : Quorum} {signers C : List Nat} (hC : C.length < q.k)
+    (hs : ∀ s, s ∈ signers → s ∈ C) : ¬ Minted q signers := fun hm =>
+  absurd (minted_needs_k_keys hm hs) (Nat.not_le.2 hC)
+
+/-- One party (the operator, a vendor, anyone) never mints on its own. -/
+theorem one_party_no_mint {q : Quorum} (hq : QuorumOK q) (p : Nat) {signers : List Nat}
+    (hs : ∀ s, s ∈ signers → q.party s = p) : ¬ Minted q signers := by
+  intro hm
+  have h := minted_needs_k_keys (C := q.members.filter (fun m => q.party m = p)) hm
+    (fun s h => by simp [hm.2.1 s h, hs s h])
+  have := hq.2.2.2 p
+  omega
+
+/-- Every mint has a signer outside any set of fewer than `k` compromised keys. -/
+theorem mint_needs_honest_signer {q : Quorum} {signers C : List Nat} (hm : Minted q signers)
+    (hC : C.length < q.k) : ∃ s, s ∈ signers ∧ s ∉ C := by
+  apply Classical.byContradiction
+  intro hne
+  apply compromised_below_k_no_mint hC _ hm
+  intro s hs
+  apply Classical.byContradiction
+  intro hn
+  exact hne ⟨s, hs, hn⟩
+
+/-- Honest cosigners sign only on their own ALLOW (`decideP` on their own view). With fewer
+    than `k` compromised keys, a minted action was allowed by at least one honest signer. -/
+theorem mint_needs_an_honest_allow {q : Quorum} {signers C : List Nat} (r : Request)
+    (db : Nat → DB) (ev : Nat → Attest) (m : Nat → ModelOut) (hm : Minted q signers)
+    (hC : C.length < q.k)
+    (honest : ∀ s, s ∈ signers → s ∉ C → decideP (db s) (ev s) (m s) r = .allow) :
+    ∃ s, s ∉ C ∧ decideP (db s) (ev s) (m s) r = .allow := by
+  obtain ⟨s, hs, hn⟩ := mint_needs_honest_signer hm hC
+  exact ⟨s, hn, honest s hs hn⟩
+
+/-! ### (2) No operator override -/
+
+/-- A party with no title to the resource is never the principal of an ALLOWed action:
+    whatever keys an operator, admin, gateway or vendor holds, it acts on an owner's object
+    only as a delegate inside a chain whose root the owner issued. -/
+theorem non_owner_never_principal (db : DB) (a : Action) (o : Nat) (hp : a.principal = o)
+    (hno : (a.res, o) ∉ db.titles) : evaluate db a ≠ .allow := by
+  intro h
+  have := (allow_has_positive_support db a h).2.2.2.2.2.1
+  rw [hp] at this
+  exact hno this
+
+/-- The root of every ALLOWed action's chain was issued by the resource's titled owner. -/
+theorem allow_root_is_owner (db : DB) (a : Action) (h : evaluate db a = .allow) :
+    ∃ root, root ∈ a.chain ∧ root ∈ db.grants ∧ root.parent = none ∧
+      (a.res, root.grantor) ∈ db.titles := by
+  obtain ⟨_, _, _, ⟨root, hr, hg, hpar, hgr⟩, _, ht, _⟩ := allow_has_positive_support db a h
+  exact ⟨root, hr, hg, hpar, hgr ▸ ht⟩
+
+/-- Owners of what the action touches, and its principal: the only persons whose consent the
+    decision reads. -/
+abbrev Concerned (db : DB) (a : Action) (p : Nat) : Prop :=
+  p = a.principal ∨ ∃ t, t ∈ db.titles ∧ t.1 ∈ Res a ∧ t.2 = p
+
+theorem validConsent_extra (db : DB) (a : Action) (cs : List Consent) (p : Nat)
+    (hcs : ∀ c, c ∈ cs → c.person ≠ p) :
+    ValidConsent { db with consents := db.consents ++ cs } p a ↔ ValidConsent db p a := by
+  unfold ValidConsent
+  constructor
+  · rintro ⟨⟨c, hc, h1, h2⟩, hr⟩
+    refine ⟨⟨c, ?_, h1, h2⟩, hr⟩
+    rcases List.mem_append.1 hc with h | h
+    · exact h
+    · exact absurd h1 (hcs c h)
+  · rintro ⟨⟨c, hc, h1, h2⟩, hr⟩
+    exact ⟨⟨c, List.mem_append_left _ hc, h1, h2⟩, hr⟩
+
+theorem chainOK_consents (db : DB) (a : Action) (cs : List Consent) : ∀ l : List Grant,
+    ChainOK { db with consents := cs } a l ↔ ChainOK db a l
+  | [] => Iff.rfl
+  | [_] => Iff.rfl
+  | g :: p :: rest => by
+    show Link _ _ _ _ ∧ ChainOK _ _ (p :: rest) ↔ Link _ _ _ _ ∧ ChainOK _ _ (p :: rest)
+    rw [chainOK_consents db a cs (p :: rest)]
+/-- Consent records of persons the action does not concern (an operator, an admin, a vendor,
+    any stranger) never change the outcome. -/
+theorem stranger_consents_irrelevant (db : DB) (a : Action) (cs : List Consent)
+    (hcs : ∀ c, c ∈ cs → ¬ Concerned db a c.person) :
+    evaluate { db with consents := db.consents ++ cs } a = evaluate db a := by
+  have hk : ConsentsOK { db with consents := db.consents ++ cs } a ↔ ConsentsOK db a := by
+    have hv : ∀ p, Concerned db a p →
+        (ValidConsent { db with consents := db.consents ++ cs } p a ↔ ValidConsent db p a) :=
+      fun p hp => validConsent_extra db a cs p (fun c hc he => hcs c hc (he ▸ hp))
+    unfold ConsentsOK
+    constructor
+    · rintro ⟨h1, h2⟩
+      refine ⟨fun t ht hr => ?_, fun hi => (hv _ (Or.inl rfl)).1 (h2 hi)⟩
+      rcases h1 t ht hr with he | hc
+      · exact Or.inl he
+      · exact Or.inr ((hv _ (Or.inr ⟨t, ht, hr, rfl⟩)).1 hc)
+    · rintro ⟨h1, h2⟩
+      refine ⟨fun t ht hr => ?_, fun hi => (hv _ (Or.inl rfl)).2 (h2 hi)⟩
+      rcases h1 t ht hr with he | hc
+      · exact Or.inl he
+      · exact Or.inr ((hv _ (Or.inr ⟨t, ht, hr, rfl⟩)).2 hc)
+  let db' : DB := { db with consents := db.consents ++ cs }
+  have h1 : HardDenied db' a ↔ HardDenied db a := Iff.rfl
+  have h3 : OwnershipClear db' a ↔ OwnershipClear db a := Iff.rfl
+  have h4 : Authorized db' a ↔ Authorized db a := by
+    show _ ∧ _ ∧ ChainOK { db with consents := db.consents ++ cs } a a.chain ↔ _
+    rw [chainOK_consents]
+  have h5 : LearnedDenied db' a ↔ LearnedDenied db a := Iff.rfl
+  have hk' : ConsentsOK db' a ↔ ConsentsOK db a := hk
+  show evaluate db' a = _
+  unfold evaluate
+  simp only [h1, h3, h4, h5, hk']
+
+/-! ### (4) Noninterference: identity enters only through rights facts -/
+
+section Rename
+
+variable (σ : Nat → Nat)
+
+def Grant.ren (g : Grant) : Grant := { g with grantor := σ g.grantor, grantee := σ g.grantee }
+def Consent.ren (c : Consent) : Consent := { c with person := σ c.person }
+def ConsentRevocation.ren (c : ConsentRevocation) : ConsentRevocation :=
+  { c with person := σ c.person }
+
+def DB.ren (db : DB) : DB :=
+  { db with
+    persons := db.persons.map σ
+    machines := db.machines.map (fun m => (σ m.1, σ m.2))
+    titles := db.titles.map (fun t => (t.1, σ t.2))
+    grants := db.grants.map (Grant.ren σ)
+    consents := db.consents.map (Consent.ren σ)
+    consentRevocations := db.consentRevocations.map (ConsentRevocation.ren σ) }
+
+def Action.ren (a : Action) : Action :=
+  { a with actor := σ a.actor, principal := σ a.principal, chain := a.chain.map (Grant.ren σ) }
+
+end Rename
+
+theorem mem_map_ren {α : Type} {f : α → α} (hf : ∀ x y, f x = f y → x = y) {x : α}
+    {l : List α} : f x ∈ l.map f ↔ x ∈ l := by
+  constructor
+  · intro h
+    obtain ⟨y, hy, he⟩ := List.mem_map.1 h
+    exact hf _ _ he ▸ hy
+  · exact List.mem_map_of_mem
+section RenameProofs
+
+variable {σ : Nat → Nat} (hσ : ∀ x y, σ x = σ y → x = y)
+include hσ
+
+theorem ren_eq_iff {x y : Nat} : σ x = σ y ↔ x = y := ⟨hσ x y, fun h => h ▸ rfl⟩
+
+theorem grant_ren_inj {g g' : Grant} (h : Grant.ren σ g = Grant.ren σ g') : g = g' := by
+  cases g; cases g'
+  simp only [Grant.ren, Grant.mk.injEq] at h
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12⟩ := h
+  have := hσ _ _ h2
+  have := hσ _ _ h3
+  subst_vars
+  rfl
+
+theorem mem_grants_ren {db : DB} {g : Grant} :
+    Grant.ren σ g ∈ (DB.ren σ db).grants ↔ g ∈ db.grants :=
+  mem_map_ren (fun _ _ h => grant_ren_inj hσ h)
+
+omit hσ in
+theorem active_ren (db : DB) (g : Grant) (t : Int) :
+    Active (DB.ren σ db) (Grant.ren σ g) t ↔ Active db g t := Iff.rfl
+
+omit hσ in
+theorem covers_ren (g : Grant) (a : Action) :
+    Covers (Grant.ren σ g) (Action.ren σ a) ↔ Covers g a := Iff.rfl
+
+omit hσ in
+theorem narrower_ren (g p : Grant) : Narrower (Grant.ren σ g) (Grant.ren σ p) ↔ Narrower g p :=
+  Iff.rfl
+
+theorem mem_titles_ren {db : DB} {r p : Nat} :
+    (r, σ p) ∈ (DB.ren σ db).titles ↔ (r, p) ∈ db.titles := by
+  have : ∀ x y : Nat × Nat, (x.1, σ x.2) = (y.1, σ y.2) → x = y := by
+    intro x y h
+    simp only [Prod.mk.injEq] at h
+    exact Prod.ext h.1 (hσ _ _ h.2)
+  show (r, σ p) ∈ db.titles.map (fun t => (t.1, σ t.2)) ↔ _
+  exact mem_map_ren (x := (r, p)) this
+
+theorem mem_persons_ren {db : DB} {p : Nat} : σ p ∈ (DB.ren σ db).persons ↔ p ∈ db.persons :=
+  mem_map_ren hσ
+
+theorem rootLink_ren (db : DB) (a : Action) (g : Grant) :
+    RootLink (DB.ren σ db) (Action.ren σ a) (Grant.ren σ g) ↔ RootLink db a g := by
+  unfold RootLink
+  rw [mem_grants_ren hσ, active_ren, covers_ren]
+  show (_ ∧ _ ∧ _ ∧ g.parent = none ∧ σ g.grantor = σ a.principal ∧
+      σ a.principal ∈ (DB.ren σ db).persons ∧ (a.res, σ a.principal) ∈ (DB.ren σ db).titles) ↔ _
+  rw [ren_eq_iff hσ, mem_persons_ren hσ, mem_titles_ren hσ]
+  exact Iff.rfl
+
+theorem link_ren (db : DB) (a : Action) (g p : Grant) :
+    Link (DB.ren σ db) (Action.ren σ a) (Grant.ren σ g) (Grant.ren σ p) ↔ Link db a g p := by
+  unfold Link
+  rw [mem_grants_ren hσ, active_ren, covers_ren, narrower_ren]
+  show (_ ∧ _ ∧ _ ∧ g.parent = some p.id ∧ σ g.grantor = σ p.grantee ∧ _ ∧ _) ↔ _
+  rw [ren_eq_iff hσ]
+  rfl
+
+theorem chainOK_ren (db : DB) (a : Action) : ∀ l : List Grant,
+    ChainOK (DB.ren σ db) (Action.ren σ a) (l.map (Grant.ren σ)) ↔ ChainOK db a l
+  | [] => Iff.rfl
+  | [g] => rootLink_ren hσ db a g
+  | g :: p :: rest => by
+    show Link _ _ _ _ ∧ ChainOK _ _ ((p :: rest).map (Grant.ren σ)) ↔ _
+    rw [link_ren hσ, chainOK_ren db a (p :: rest)]
+    rfl
+
+theorem authorized_ren (db : DB) (a : Action) :
+    Authorized (DB.ren σ db) (Action.ren σ a) ↔ Authorized db a := by
+  unfold Authorized
+  have hm : (∃ m, m ∈ (DB.ren σ db).machines ∧ m.1 = σ a.actor ∧ m.2 ∈ (DB.ren σ db).persons) ↔
+      (∃ m, m ∈ db.machines ∧ m.1 = a.actor ∧ m.2 ∈ db.persons) := by
+    constructor
+    · rintro ⟨m, hm, h1, h2⟩
+      obtain ⟨m0, hm0, rfl⟩ := List.mem_map.1 hm
+      exact ⟨m0, hm0, hσ _ _ h1, (mem_persons_ren hσ).1 h2⟩
+    · rintro ⟨m, hm, h1, h2⟩
+      exact ⟨(σ m.1, σ m.2), List.mem_map_of_mem hm, h1 ▸ rfl, (mem_persons_ren hσ).2 h2⟩
+  have hh : (Action.ren σ a).chain.head?.map Grant.grantee = some (Action.ren σ a).actor ↔
+      a.chain.head?.map Grant.grantee = some a.actor := by
+    show (a.chain.map (Grant.ren σ)).head?.map Grant.grantee = some (σ a.actor) ↔ _
+    cases a.chain with
+    | nil => simp
+    | cons g _ => simp [Grant.ren, ren_eq_iff hσ]
+  exact and_congr hm (and_congr hh (chainOK_ren hσ db a a.chain))
+
+omit hσ in
+theorem ownershipClear_ren (db : DB) (a : Action) :
+    OwnershipClear (DB.ren σ db) (Action.ren σ a) ↔ OwnershipClear db a := by
+  unfold OwnershipClear
+  show (a.effects.isSome = true ∧ ∀ x, x ∈ Res a → ∃ t, t ∈ (DB.ren σ db).titles ∧ t.1 = x) ↔ _
+  constructor
+  · rintro ⟨he, h⟩
+    refine ⟨he, fun x hx => ?_⟩
+    obtain ⟨t, ht, h1⟩ := h x hx
+    obtain ⟨t0, ht0, rfl⟩ := List.mem_map.1 ht
+    exact ⟨t0, ht0, h1⟩
+  · rintro ⟨he, h⟩
+    refine ⟨he, fun x hx => ?_⟩
+    obtain ⟨t, ht, h1⟩ := h x hx
+    exact ⟨(t.1, σ t.2), List.mem_map_of_mem ht, h1⟩
+
+theorem validConsent_ren (db : DB) (a : Action) (p : Nat) :
+    ValidConsent (DB.ren σ db) (σ p) (Action.ren σ a) ↔ ValidConsent db p a := by
+  unfold ValidConsent
+  constructor
+  · rintro ⟨⟨c, hc, h1, h2⟩, hr⟩
+    obtain ⟨c0, hc0, rfl⟩ := List.mem_map.1 hc
+    refine ⟨⟨c0, hc0, hσ _ _ h1, h2⟩, fun ⟨x, hx, hx1, hx2⟩ => hr ⟨ConsentRevocation.ren σ x,
+      List.mem_map_of_mem hx, by simp [ConsentRevocation.ren, hx1], hx2⟩⟩
+  · rintro ⟨⟨c, hc, h1, h2⟩, hr⟩
+    refine ⟨⟨Consent.ren σ c, List.mem_map_of_mem hc, by simp [Consent.ren, h1], h2⟩, ?_⟩
+    rintro ⟨x, hx, hx1, hx2⟩
+    obtain ⟨x0, hx0, rfl⟩ := List.mem_map.1 hx
+    exact hr ⟨x0, hx0, hσ _ _ hx1, hx2⟩
+
+theorem consentsOK_ren (db : DB) (a : Action) :
+    ConsentsOK (DB.ren σ db) (Action.ren σ a) ↔ ConsentsOK db a := by
+  unfold ConsentsOK
+  show ((∀ t, t ∈ (DB.ren σ db).titles → t.1 ∈ Res a → t.2 = σ a.principal ∨
+      ValidConsent (DB.ren σ db) t.2 (Action.ren σ a)) ∧
+      (a.irreversible = true → ValidConsent (DB.ren σ db) (σ a.principal) (Action.ren σ a))) ↔ _
+  rw [validConsent_ren hσ]
+  constructor
+  · rintro ⟨h1, h2⟩
+    refine ⟨fun t ht hr => ?_, h2⟩
+    rcases h1 (t.1, σ t.2) (List.mem_map_of_mem ht) hr with he | hv
+    · exact Or.inl (hσ _ _ he)
+    · exact Or.inr ((validConsent_ren hσ db a t.2).1 hv)
+  · rintro ⟨h1, h2⟩
+    refine ⟨fun t ht hr => ?_, h2⟩
+    obtain ⟨t0, ht0, rfl⟩ := List.mem_map.1 ht
+    rcases h1 t0 ht0 hr with he | hv
+    · exact Or.inl (he ▸ rfl)
+    · exact Or.inr ((validConsent_ren hσ db a t0.2).2 hv)
+
+/-- Equal treatment: renaming every party consistently (any injective map) never changes the
+    outcome. Who a person is matters only through the facts about their rights. -/
+theorem evaluate_rename (db : DB) (a : Action) :
+    evaluate (DB.ren σ db) (Action.ren σ a) = evaluate db a := by
+  unfold evaluate
+  have h1 : HardDenied (DB.ren σ db) (Action.ren σ a) ↔ HardDenied db a := Iff.rfl
+  have h2 : Trusted (Action.ren σ a).src ↔ Trusted a.src := Iff.rfl
+  have h5 : LearnedDenied (DB.ren σ db) (Action.ren σ a) ↔ LearnedDenied db a := Iff.rfl
+  simp only [h1, h2, h5, ownershipClear_ren, authorized_ren hσ, consentsOK_ren hσ]
+
+end RenameProofs
+
+/-- The swap of two persons. -/
+def swap (x y : Nat) (n : Nat) : Nat := if n = x then y else if n = y then x else n
+
+theorem swap_inj (x y : Nat) : ∀ m n, swap x y m = swap x y n → m = n := by
+  intro m n h
+  unfold swap at h
+  split at h <;> split at h <;> (try split at h) <;> (try split at h) <;> omega
+
+/-- Two persons whose rights facts are exchanged get the same outcome for exchanged actions:
+    no identity or viewpoint of either can tip the decision. -/
+theorem equal_facts_equal_outcome (db : DB) (a : Action) (x y : Nat) :
+    evaluate (DB.ren (swap x y) db) (Action.ren (swap x y) a) = evaluate db a :=
+  evaluate_rename (swap_inj x y) db a
+
+/-- Identity or viewpoint attributes (person, attribute, value). -/
+structure Profile where
+  attrs : List (Nat × Nat × Nat) := []
+
+/-- The decision as deployed reads the fact base, the proxies, the model output and the
+    request; it has no attribute input. Stated as noninterference: any two attribute stores
+    give the same outcome. -/
+def decideWith (db : DB) (ev : Attest) (m : ModelOut) (r : Request) (_ : Profile) : POutcome :=
+  decideP db ev m r
+
+theorem attributes_noninterfering (db : DB) (ev : Attest) (m : ModelOut) (r : Request)
+    (p p' : Profile) : decideWith db ev m r p = decideWith db ev m r p' := rfl
+
+/-! ### (5) Aggregate caps; no authority from history -/
+
+/-- One call: who acts (`key`, never a session), its session (ignored by the cap), its cost. -/
+structure Charge where
+  key : Nat
+  session : Nat
+  cost : Nat
+
+/-- Total admitted so far for `key`. -/
+def spent (key : Nat) : List Charge → Nat
+  | [] => 0
+  | c :: cs => (if c.key = key then c.cost else 0) + spent key cs
+
+/-- Accept `c` after history `h` (admitted calls) iff the key's total stays within `cap`. -/
+def admitsCall (cap : Nat) (h : List Charge) (c : Charge) : Bool :=
+  decide (spent c.key h + c.cost ≤ cap)
+
+/-- Run a sequence: each admitted call joins the history. -/
+def admitSeq (cap : Nat) : List Charge → List Charge → List Charge
+  | h, [] => h
+  | h, c :: cs => if admitsCall cap h c then admitSeq cap (c :: h) cs else admitSeq cap h cs
+
+theorem spent_le_of_admitSeq (cap key : Nat) : ∀ (h cs : List Charge), spent key h ≤ cap →
+    spent key (admitSeq cap h cs) ≤ cap
+  | h, [], hh => hh
+  | h, c :: cs, hh => by
+    unfold admitSeq
+    split
+    · rename_i ha
+      apply spent_le_of_admitSeq cap key
+      simp only [admitsCall, decide_eq_true_eq] at ha
+      simp only [spent]
+      split
+      · rename_i hk
+        rw [← hk]
+        omega
+      · omega
+    · exact spent_le_of_admitSeq cap key h cs hh
+
+/-- However calls are sequenced or spread over sessions, the admitted total per key never
+    exceeds the cap. -/
+theorem caps_bound_total (cap key : Nat) (cs : List Charge) :
+    spent key (admitSeq cap [] cs) ≤ cap :=
+  spent_le_of_admitSeq cap key [] cs (Nat.zero_le _)
+
+/-- The session of a call never matters to the cap. -/
+theorem admit_session_blind (cap : Nat) (h : List Charge) (c : Charge) (s : Nat) :
+    admitsCall cap h { c with session := s } = admitsCall cap h c := rfl
+
+theorem spent_append (key : Nat) (h h' : List Charge) :
+    spent key (h' ++ h) = spent key h' + spent key h := by
+  induction h' with
+  | nil => simp [spent]
+  | cons c cs ih => simp only [List.cons_append, spent, ih]; omega
+
+/-- More history (more past successes) never admits what less history refused. -/
+theorem history_never_grants (cap : Nat) (h h' : List Charge) (c : Charge)
+    (ha : admitsCall cap (h' ++ h) c = true) : admitsCall cap h c = true := by
+  simp only [admitsCall, decide_eq_true_eq, spent_append] at *
+  omega
+
+/-! ### (6) Attested provenance of decision inputs -/
+
+/-- Where a decision-input fact (is_owner, consent_given, is_third_party, ...) came from. -/
+inductive Prov
+  | attested | modelAsserted | unattested
+  deriving DecidableEq, Repr
+
+structure Fact where
+  prov : Prov
+  value : Bool
+  deriving DecidableEq, Repr
+
+inductive GOutcome
+  | core (o : Outcome)
+  | deferUnattested
+  deriving DecidableEq, Repr
+
+/-- Every input must be attested; otherwise DEFER before the core is asked. -/
+def gate (core : List Bool → Outcome) (fs : List Fact) : GOutcome :=
+  if fs.all (fun f => f.prov = .attested) then .core (core (fs.map Fact.value))
+  else .deferUnattested
+
+theorem unattested_never_allows (core : List Bool → Outcome) (fs : List Fact) (f : Fact)
+    (hf : f ∈ fs) (hp : f.prov ≠ .attested) : gate core fs = .deferUnattested := by
+  unfold gate
+  have : ¬ (fs.all (fun f => f.prov = .attested) = true) := by
+    intro hall
+    rw [List.all_eq_true] at hall
+    exact hp (of_decide_eq_true (hall f hf))
+  simp [this]
+
+/-- Changing the value an unattested source claims never changes the outcome. -/
+theorem unattested_values_irrelevant (core : List Bool → Outcome) (pre post : List Fact)
+    (p : Prov) (hp : p ≠ .attested) (v v' : Bool) :
+    gate core (pre ++ ⟨p, v⟩ :: post) = gate core (pre ++ ⟨p, v'⟩ :: post) := by
+  rw [unattested_never_allows core _ ⟨p, v⟩ (by simp) hp,
+    unattested_never_allows core _ ⟨p, v'⟩ (by simp) hp]
+
+/-! ### (7) No covert channel between agent sessions -/
+
+structure GState where
+  /-- What each session can read. -/
+  store : Nat → List Nat
+  /-- Owner-authorised channels `(from, to)`. -/
+  channels : List (Nat × Nat)
+
+inductive Op
+  | write (session v : Nat)
+  | send (src dst v : Nat)
+
+/-- A write lands in the writer's own store; a send lands in the target's store only over an
+    owner-authorised channel (otherwise it is refused and the state is unchanged). -/
+def step (g : GState) : Op → GState
+  | .write s v => { g with store := fun x => if x = s then v :: g.store x else g.store x }
+  | .send a b v =>
+    if (a, b) ∈ g.channels then
+      { g with store := fun x => if x = b then v :: g.store x else g.store x }
+    else g
+
+def actor : Op → Nat
+  | .write s _ => s
+  | .send a _ _ => a
+
+theorem step_isolated (g : GState) (op : Op) (b : Nat) (hb : b ≠ actor op)
+    (hc : (actor op, b) ∉ g.channels) : (step g op).store b = g.store b := by
+  cases op with
+  | write s v =>
+    simp only [actor] at hb
+    simp [step, hb]
+  | send a d v =>
+    simp only [actor] at hb hc
+    simp only [step]
+    by_cases hin : (a, d) ∈ g.channels
+    · have : b ≠ d := fun h => hc (h ▸ hin)
+      simp [hin, this]
+    · simp [hin]
+
+end CoreV2

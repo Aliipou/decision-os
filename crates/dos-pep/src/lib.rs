@@ -13,10 +13,12 @@
 mod audit;
 mod check;
 mod code;
+mod quorum;
 mod value;
 
 pub use audit::unknown_outcomes;
 pub use code::{Class, Code};
+pub use quorum::{Cosignature, MAX_COSIGNATURES, NoQuorums, QuorumSource};
 
 use audit::Digests;
 use dos_core::canon::Value;
@@ -131,10 +133,23 @@ impl<'a, K: KeyStore, R: RevocationSource, S: SpentStore, A: AuditSink> Pep<'a, 
     where
         F: FnOnce(Permit<'_>) -> Result<T, E>,
     {
+        self.execute_checked(req, |now| check::run(self.keys, self.revocations, req, now), effect)
+    }
+
+    /// Audit, spend once, run: shared by the v1 path and the quorum path (`quorum.rs`).
+    /// `check` gets the monotone `now` and runs rows 0 to 23.
+    pub(crate) fn execute_checked<T, E, F>(
+        &self,
+        req: &Request<'_>,
+        check: impl FnOnce(i64) -> Result<check::Checked, Code>,
+        effect: F,
+    ) -> Result<Executed<T, E>, Refusal>
+    where
+        F: FnOnce(Permit<'_>) -> Result<T, E>,
+    {
         let digests = Digests::of(req.decision, req.action, req.token_id);
         let now = self.clock(req.now_unix_ms);
-        let checked = check::run(self.keys, self.revocations, req, now)
-            .map_err(|code| self.refuse(code, now, &digests))?;
+        let checked = check(now).map_err(|code| self.refuse(code, now, &digests))?;
         let intent = audit::intent(self.audit, &checked, now, &digests)
             .map_err(|_| self.refuse(Code::AuditUnavailable, now, &digests))?;
         match self.spent.try_spend(req.token_id, checked.expires_at) {

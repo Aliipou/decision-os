@@ -62,4 +62,9 @@ codes! {
     AlreadySpent => "already_spent", Denied;
     BadTokenId => "bad_token_id", Denied;
     EffectPanicked => "effect_panicked", Indeterminate;
+    // Quorum (v2) decisions, workstream D (design/nosuper.md).
+    UnknownQuorum => "unknown_quorum", Denied;
+    DuplicateSigner => "duplicate_signer", Denied;
+    NotAQuorumMember => "not_a_quorum_member", Denied;
+    QuorumNotMet => "quorum_not_met", Denied;
 }

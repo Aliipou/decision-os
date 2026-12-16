@@ -24,6 +24,8 @@ pub(crate) struct Checked {
     pub expires_at: i64,
     pub binding: String,
     pub kid: String,
+    /// Kids of the quorum members whose signatures counted (empty for v1).
+    pub cosigners: Vec<String>,
     pub payload_digest: String,
 }
 
@@ -36,11 +38,63 @@ fn string_list(v: &Value) -> Option<Vec<String>> {
     a.iter().map(|x| as_str(x).map(str::to_owned)).collect()
 }
 
+/// Who signed a decision: the label the epoch is looked up under (the kid, or the quorum
+/// id of a v2 decision) and, for a quorum, the kids of the members whose signatures counted.
+pub(crate) struct Signers {
+    pub label: String,
+    pub cosigners: Vec<String>,
+}
+
+/// Rows 6 to 9 for a v1 decision: one trusted key, strict verify, domain `decision`.
+fn single_key<K: KeyStore>(
+    keys: &K,
+    signature: &str,
+    d: &[(String, Value)],
+    dvalue: &Value,
+    now: i64,
+) -> Result<Signers, Code> {
+    let kid_hex = get(d, "kid").and_then(as_str).ok_or(Code::BadKid)?;
+    let kid = Kid::from_hex(kid_hex).map_err(|_| Code::BadKid)?;
+    let sig = Signature::from_hex(signature).map_err(|_| Code::BadSignature)?;
+    let key_bytes = keys
+        .verifying_key(kid_hex, now)
+        .map_err(|_| Code::KeyStoreUnavailable)?
+        .ok_or(Code::UnknownKid)?;
+    let key = VerifyingKey::from_bytes(&key_bytes).map_err(|_| Code::UntrustedKey)?;
+    if key.is_conformance_test_key() {
+        return Err(Code::UntrustedKey);
+    }
+    let jcs = to_jcs(dvalue).map_err(|_| Code::MalformedDecision)?;
+    key.verify_with_kid(Domain::Decision, &jcs, &sig, &kid)
+        .map_err(|e| match e {
+            SignError::KidMismatch => Code::KidMismatch,
+            _ => Code::BadSignature,
+        })?;
+    Ok(Signers {
+        label: kid_hex.to_owned(),
+        cosigners: Vec::new(),
+    })
+}
+
 pub(crate) fn run<K: KeyStore, R: RevocationSource>(
     keys: &K,
     revs: &R,
     req: &Request<'_>,
     now: i64,
+) -> Result<Checked, Code> {
+    run_with(revs, req, now, 1, |d, dvalue| {
+        single_key(keys, req.signature, d, dvalue, now)
+    })
+}
+
+/// The pipeline with rows 6 to 9 supplied by `authenticate` (one key for v1, a k-of-n
+/// quorum for v2, `crate::quorum`). `version` is the only `v` accepted.
+pub(crate) fn run_with<R: RevocationSource>(
+    revs: &R,
+    req: &Request<'_>,
+    now: i64,
+    version: i64,
+    authenticate: impl FnOnce(&[(String, Value)], &Value) -> Result<Signers, Code>,
 ) -> Result<Checked, Code> {
     // 1, 0: bounds before any parsing
     if req.decision.len() > MAX_DECISION_BYTES
@@ -56,27 +110,13 @@ pub(crate) fn run<K: KeyStore, R: RevocationSource>(
     // 2 to 5: shape of the untrusted decision
     let dvalue = parse_strict(req.decision).map_err(|_| Code::MalformedDecision)?;
     let d = as_obj(&dvalue).ok_or(Code::MalformedDecision)?;
-    if get(d, "v").and_then(as_int) != Some(1) {
+    if get(d, "v").and_then(as_int) != Some(version) {
         return Err(Code::BadVersion);
     }
-    let kid_hex = get(d, "kid").and_then(as_str).ok_or(Code::BadKid)?;
-    let kid = Kid::from_hex(kid_hex).map_err(|_| Code::BadKid)?;
-    let sig = Signature::from_hex(req.signature).map_err(|_| Code::BadSignature)?;
-    // 6 to 9: trusted key, strict verify over the JCS bytes, domain `decision`
-    let key_bytes = keys
-        .verifying_key(kid_hex, now)
-        .map_err(|_| Code::KeyStoreUnavailable)?
-        .ok_or(Code::UnknownKid)?;
-    let key = VerifyingKey::from_bytes(&key_bytes).map_err(|_| Code::UntrustedKey)?;
-    if key.is_conformance_test_key() {
-        return Err(Code::UntrustedKey);
-    }
-    let jcs = to_jcs(&dvalue).map_err(|_| Code::MalformedDecision)?;
-    key.verify_with_kid(Domain::Decision, &jcs, &sig, &kid)
-        .map_err(|e| match e {
-            SignError::KidMismatch => Code::KidMismatch,
-            _ => Code::BadSignature,
-        })?;
+    // 4 to 9: who signed (trusted key or quorum, strict verify over the JCS bytes,
+    // domain `decision`)
+    let signers = authenticate(d, &dvalue)?;
+    let kid_hex = signers.label.as_str();
     // 10: signed fields have their types (the signature proves who wrote them, not that
     // they are well formed)
     let issued_at = get(d, "issued_at_ms")
@@ -205,6 +245,7 @@ pub(crate) fn run<K: KeyStore, R: RevocationSource>(
         expires_at,
         binding: view.binding,
         kid: kid_hex.to_owned(),
+        cosigners: signers.cosigners,
         payload_digest,
     })
 }

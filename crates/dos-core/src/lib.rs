@@ -9,6 +9,7 @@ extern crate alloc;
 
 pub mod canon;
 pub mod fingerprint;
+pub mod quorum;
 pub mod sign;
 pub mod store;
 pub mod verdict;
