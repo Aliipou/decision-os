@@ -1,5 +1,10 @@
 //! Replication and anchoring: loss, rollback, tamper and partial writes are DENY.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
 mod common;
 
@@ -17,7 +22,10 @@ fn reg_rec(i: u8) -> dos_registry::Record {
     rec(
         Kind::RegisterPerson,
         0,
-        vec![("person", s(&kid(i))), ("key", s(&pk(i).verifying_key().to_hex()))],
+        vec![
+            ("person", s(&kid(i))),
+            ("key", s(&pk(i).verifying_key().to_hex())),
+        ],
         &[&pk(i), &ak(1), &ak(2)],
     )
 }
@@ -62,8 +70,14 @@ fn reopen<'a>(r: &[&'a MemReplica], a: &[&'a MemAnchor], p: &LoadPolicy) -> Anch
 
 fn denies(ar: &AnchoredRegistry<'_>) {
     let d = ar.decide("f", &kid(1), Access::Use, LATER);
-    assert_eq!((d.verdict, d.reason), (Verdict::Deny, Reason::RegistryUnverifiable));
-    assert_eq!(ar.decide("water:w", &kid(1), Access::Use, LATER).verdict, Verdict::Deny);
+    assert_eq!(
+        (d.verdict, d.reason),
+        (Verdict::Deny, Reason::RegistryUnverifiable)
+    );
+    assert_eq!(
+        ar.decide("water:w", &kid(1), Access::Use, LATER).verdict,
+        Verdict::Deny
+    );
 }
 
 #[test]
@@ -74,7 +88,10 @@ fn reload_reproduces_the_state() {
     let again = reopen(&[&r1, &r2], &[&a1, &a2], &p);
     assert_eq!(again.load_error(), None);
     assert_eq!(again.registry(), ar.registry());
-    assert_eq!(again.decide("f", &kid(1), Access::Exclusive, LATER).verdict, Verdict::Allow);
+    assert_eq!(
+        again.decide("f", &kid(1), Access::Exclusive, LATER).verdict,
+        Verdict::Allow
+    );
 }
 
 #[test]
@@ -171,14 +188,19 @@ fn a_rewritten_chain_with_a_reanchored_head_still_fails_replay() {
     }
     // splice it with correct hashes and re-anchor: replay refuses it
     let head = b1.latest().unwrap().unwrap();
-    let (line, hash) = dos_registry::entry_line(head.seq + 1, T0, &head.entry_hash, &forged).unwrap();
+    let (line, hash) =
+        dos_registry::entry_line(head.seq + 1, T0, &head.entry_hash, &forged).unwrap();
     for r in [&n1, &n2] {
         let mut l = r.lines();
         l.push(line.clone());
         r.set_lines(l);
     }
     for a in [&b1, &b2] {
-        a.publish(&dos_audit::Head { seq: head.seq + 1, entry_hash: hash.clone() }).unwrap();
+        a.publish(&dos_audit::Head {
+            seq: head.seq + 1,
+            entry_hash: hash.clone(),
+        })
+        .unwrap();
     }
     let ar = reopen(&[&n1, &n2], &[&b1, &b2], &p);
     assert_eq!(ar.load_error(), Some(LoadError::Corrupt(head.seq + 1)));
@@ -194,17 +216,27 @@ fn anchor_rollback_and_conflict() {
     let lines = r1.lines();
     let old = {
         let v = dos_core::canon::parse_strict(&lines[1]).unwrap();
-        let dos_core::canon::Value::Object(m) = v else { panic!() };
+        let dos_core::canon::Value::Object(m) = v else {
+            panic!()
+        };
         let h = m.iter().find(|(k, _)| k == "hash").unwrap();
-        let dos_core::canon::Value::String(h) = &h.1 else { panic!() };
+        let dos_core::canon::Value::String(h) = &h.1 else {
+            panic!()
+        };
         h.clone()
     };
-    *a2.head.lock().unwrap() = Some(dos_audit::Head { seq: 1, entry_hash: old });
+    *a2.head.lock().unwrap() = Some(dos_audit::Head {
+        seq: 1,
+        entry_hash: old,
+    });
     let ar = reopen(&[&r1, &r2], &[&a1, &a2], &p);
     assert_eq!(ar.load_error(), None);
     assert_eq!(ar.head().unwrap().seq, 3);
     // a head that is not on the chain
-    *a2.head.lock().unwrap() = Some(dos_audit::Head { seq: 1, entry_hash: "11".repeat(32) });
+    *a2.head.lock().unwrap() = Some(dos_audit::Head {
+        seq: 1,
+        entry_hash: "11".repeat(32),
+    });
     let ar = reopen(&[&r1, &r2], &[&a1, &a2], &p);
     assert_eq!(ar.load_error(), Some(LoadError::AnchorConflict));
     denies(&ar);
@@ -227,9 +259,15 @@ fn a_failed_append_poisons_and_hides_the_new_state() {
     let (a1, a2) = (MemAnchor::default(), MemAnchor::default());
     let (mut ar, p) = build(&[&r1, &r2], &[&a1, &a2]);
     r2.set_failing(true);
-    assert_eq!(ar.submit(&reg_rec(3), T0, &Ctx::default()), Err(SubmitError::Replica));
+    assert_eq!(
+        ar.submit(&reg_rec(3), T0, &Ctx::default()),
+        Err(SubmitError::Replica)
+    );
     denies(&ar);
-    assert_eq!(ar.submit(&reg_rec(4), T0, &Ctx::default()), Err(SubmitError::Poisoned));
+    assert_eq!(
+        ar.submit(&reg_rec(4), T0, &Ctx::default()),
+        Err(SubmitError::Poisoned)
+    );
     // reload: r1 has an unanchored tail, r2 is down -> one intact needed of two: refused
     r2.set_failing(false);
     let again = reopen(&[&r1, &r2], &[&a1, &a2], &p);
@@ -238,13 +276,19 @@ fn a_failed_append_poisons_and_hides_the_new_state() {
     assert!(again.registry().unwrap().person(&kid(3)).is_none());
     // and the replica with the torn tail blocks appends until repaired
     let mut again = again;
-    assert_eq!(again.submit(&reg_rec(5), T0, &Ctx::default()), Err(SubmitError::Poisoned));
+    assert_eq!(
+        again.submit(&reg_rec(5), T0, &Ctx::default()),
+        Err(SubmitError::Poisoned)
+    );
     // anchor failure poisons too
     let (q1, q2) = (MemReplica::new(), MemReplica::new());
     let (b1, b2) = (MemAnchor::default(), MemAnchor::default());
     let (mut ar, _) = build(&[&q1, &q2], &[&b1, &b2]);
     *b2.fail_publish.lock().unwrap() = true;
-    assert_eq!(ar.submit(&reg_rec(3), T0, &Ctx::default()), Err(SubmitError::Anchor));
+    assert_eq!(
+        ar.submit(&reg_rec(3), T0, &Ctx::default()),
+        Err(SubmitError::Anchor)
+    );
     denies(&ar);
 }
 
@@ -255,7 +299,10 @@ fn a_rejected_record_changes_nothing_anywhere() {
     let (mut ar, _) = build(&[&r1, &r2], &[&a1, &a2]);
     let before = (r1.lines(), a1.head.lock().unwrap().clone());
     let bad = acq("water:w", 1, 2, 0);
-    assert!(matches!(ar.submit(&bad, T0, &Ctx::default()), Err(SubmitError::Rejected(_))));
+    assert!(matches!(
+        ar.submit(&bad, T0, &Ctx::default()),
+        Err(SubmitError::Rejected(_))
+    ));
     assert_eq!((r1.lines(), a1.head.lock().unwrap().clone()), before);
     assert!(ar.registry().is_some());
 }
@@ -271,7 +318,10 @@ fn create_refuses_over_an_existing_registry() {
     let fresh = MemReplica::new();
     let reps: Vec<&dyn Replica> = vec![&fresh];
     let anc: Vec<&dyn Anchor> = vec![&a1];
-    assert_eq!(AnchoredRegistry::create(&genesis(), reps, anc, T0).err(), Some(SubmitError::Anchor));
+    assert_eq!(
+        AnchoredRegistry::create(&genesis(), reps, anc, T0).err(),
+        Some(SubmitError::Anchor)
+    );
 }
 
 #[test]
@@ -282,8 +332,13 @@ fn file_replica_and_signed_file_anchor_round_trip() {
     let rep = FileReplica::new(dir.join("reg.jsonl"));
     let anc = FileAnchor::new(dir.join("head.json"), SigningKey::from_bytes(&[77; 32]));
     let gh = {
-        let (mut ar, gh) =
-            AnchoredRegistry::create(&genesis(), vec![&rep], vec![&anc], T0).unwrap();
+        let (mut ar, gh) = AnchoredRegistry::create(
+            &genesis(),
+            vec![&rep as &dyn Replica],
+            vec![&anc as &dyn Anchor],
+            T0,
+        )
+        .unwrap();
         ar.submit(&reg_rec(1), T0, &Ctx::default()).unwrap();
         ar.submit(&reg_rec(2), T0, &Ctx::default()).unwrap();
         ar.submit(&acq("f", 1, 2, 0), T0, &Ctx::default()).unwrap();
@@ -293,22 +348,31 @@ fn file_replica_and_signed_file_anchor_round_trip() {
         genesis_hash: gh,
         min_intact_replicas: 1,
     };
-    let ar = AnchoredRegistry::open(vec![&rep], vec![&anc], &p);
+    let ar = AnchoredRegistry::open(vec![&rep as &dyn Replica], vec![&anc as &dyn Anchor], &p);
     assert_eq!(ar.load_error(), None);
-    assert_eq!(ar.decide("f", &kid(1), Access::Exclusive, LATER).verdict, Verdict::Allow);
+    assert_eq!(
+        ar.decide("f", &kid(1), Access::Exclusive, LATER).verdict,
+        Verdict::Allow
+    );
     // a torn final line (crash mid-append)
     let path = dir.join("reg.jsonl");
     let mut bytes = std::fs::read(&path).unwrap();
     bytes.extend_from_slice(b"{\"at_ms\":1");
     std::fs::write(&path, &bytes).unwrap();
     // is past the anchored head: the state is the anchored one, appends are refused
-    let mut ar = AnchoredRegistry::open(vec![&rep], vec![&anc], &p);
+    let mut ar = AnchoredRegistry::open(vec![&rep as &dyn Replica], vec![&anc as &dyn Anchor], &p);
     assert_eq!(ar.load_error(), None);
-    assert_eq!(ar.decide("f", &kid(1), Access::Exclusive, LATER).verdict, Verdict::Allow);
-    assert_eq!(ar.submit(&reg_rec(3), T0, &Ctx::default()), Err(SubmitError::Poisoned));
+    assert_eq!(
+        ar.decide("f", &kid(1), Access::Exclusive, LATER).verdict,
+        Verdict::Allow
+    );
+    assert_eq!(
+        ar.submit(&reg_rec(3), T0, &Ctx::default()),
+        Err(SubmitError::Poisoned)
+    );
     // deleting the head file: lost, not empty
     std::fs::remove_file(dir.join("head.json")).unwrap();
-    let ar = AnchoredRegistry::open(vec![&rep], vec![&anc], &p);
+    let ar = AnchoredRegistry::open(vec![&rep as &dyn Replica], vec![&anc as &dyn Anchor], &p);
     assert_eq!(ar.load_error(), Some(LoadError::NoAnchoredHead));
     let _ = std::fs::remove_dir_all(&dir);
 }

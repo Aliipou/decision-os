@@ -1,5 +1,11 @@
-//! Properties over random record sequences.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
+//! Properties over random record sequences. 128 cases each: every case signs and verifies
+//! dozens of Ed25519 signatures, which is slow in debug builds; raise with PROPTEST_CASES.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
 mod common;
 
@@ -13,13 +19,27 @@ use proptest::prelude::*;
 const OBJECTS: [&str; 4] = ["f", "g", "water:w", "park"];
 
 /// A random record about a random object/person, signed by `signers`.
-fn random_record(kind: usize, o: usize, p: u8, q: u8, nonce: u64, signers: &[&SigningKey]) -> Record {
+fn random_record(
+    kind: usize,
+    o: usize,
+    p: u8,
+    q: u8,
+    nonce: u64,
+    signers: &[&SigningKey],
+) -> Record {
     let o = OBJECTS[o % OBJECTS.len()];
     let kind = Kind::ALL[1 + kind % (Kind::ALL.len() - 1)];
     let d = |x: &str| s(&x.repeat(32));
     let fields = match kind {
-        Kind::RegisterPerson => vec![("person", s(&kid(p))), ("key", s(&pk(p).verifying_key().to_hex()))],
-        Kind::RegisterEntity => vec![("entity", s("entity:e")), ("class", s("private")), ("members", l(&[kid(p)]))],
+        Kind::RegisterPerson => vec![
+            ("person", s(&kid(p))),
+            ("key", s(&pk(p).verifying_key().to_hex())),
+        ],
+        Kind::RegisterEntity => vec![
+            ("entity", s("entity:e")),
+            ("class", s("private")),
+            ("members", l(&[kid(p)])),
+        ],
         Kind::AmendEntity => vec![("entity", s("entity:e")), ("members", l(&[kid(q)]))],
         Kind::Acquire => vec![
             ("object", s(o)),
@@ -33,12 +53,29 @@ fn random_record(kind: usize, o: usize, p: u8, q: u8, nonce: u64, signers: &[&Si
             ("agent_key", s(&pk(p).verifying_key().to_hex())),
             ("chain", dos_core::canon::Value::Array(vec![])),
         ],
-        Kind::Transfer => vec![("object", s(o)), ("to", l(&[kid(q)])), ("kind", s("deed")), ("terms", d("cd"))],
-        Kind::Will => vec![("object", s(o)), ("testator", s(&kid(p))), ("heirs", l(&[kid(q)]))],
+        Kind::Transfer => vec![
+            ("object", s(o)),
+            ("to", l(&[kid(q)])),
+            ("kind", s("deed")),
+            ("terms", d("cd")),
+        ],
+        Kind::Will => vec![
+            ("object", s(o)),
+            ("testator", s(&kid(p))),
+            ("heirs", l(&[kid(q)])),
+        ],
         Kind::Succession => vec![("object", s(o)), ("deceased", s(&kid(p)))],
-        Kind::Challenge => vec![("object", s(o)), ("challenger", s(&kid(p))), ("grounds", d("ef"))],
+        Kind::Challenge => vec![
+            ("object", s(o)),
+            ("challenger", s(&kid(p))),
+            ("grounds", d("ef")),
+        ],
         Kind::Withdraw => vec![("object", s(o)), ("challenger", s(&kid(p)))],
-        Kind::Appoint => vec![("object", s(o)), ("party", s(&kid(p))), ("arbiter", s(&kid(q)))],
+        Kind::Appoint => vec![
+            ("object", s(o)),
+            ("party", s(&kid(p))),
+            ("arbiter", s(&kid(q))),
+        ],
         Kind::Adjudicate => vec![
             ("object", s(o)),
             ("arbiter", s(&kid(p))),
@@ -47,7 +84,11 @@ fn random_record(kind: usize, o: usize, p: u8, q: u8, nonce: u64, signers: &[&Si
             ("decision", d("12")),
         ],
         Kind::DedicateCommons => vec![("object", s(o))],
-        Kind::JointMandate => vec![("object", s(o)), ("actor", s(&kid(p))), ("expires_at_ms", n(LATER as u64))],
+        Kind::JointMandate => vec![
+            ("object", s(o)),
+            ("actor", s(&kid(p))),
+            ("expires_at_ms", n(LATER as u64)),
+        ],
         Kind::RevokeMandate => vec![("object", s(o)), ("actor", s(&kid(p))), ("by", s(&kid(q)))],
         Kind::AttestDeath | Kind::AttestIncapacity | Kind::RestoreCapacity | Kind::Genesis => {
             vec![("person", s(&kid(p)))]
@@ -57,7 +98,10 @@ fn random_record(kind: usize, o: usize, p: u8, q: u8, nonce: u64, signers: &[&Si
 }
 
 fn titles(w: &W) -> Vec<Option<Title>> {
-    OBJECTS.iter().map(|o| w.reg.object(o).map(|e| e.title.clone())).collect()
+    OBJECTS
+        .iter()
+        .map(|o| w.reg.object(o).map(|e| e.title.clone()))
+        .collect()
 }
 
 /// A world with persons 1..=4, f owned by 1, g joint 1+2, park dedicated, a challenge
@@ -66,15 +110,21 @@ fn world() -> W {
     let mut w = W::with(4);
     w.own("f", 1, 2);
     w.own("g", 1, 3);
-    w.transfer("g", &[kid(1), kid(2)], &[&pk(1), &pk(2)]).unwrap();
+    w.transfer("g", &[kid(1), kid(2)], &[&pk(1), &pk(2)])
+        .unwrap();
     w.own("park", 3, 4);
-    let r = rec(Kind::DedicateCommons, w.nonce("park"), vec![("object", s("park"))], &[&pk(3)]);
+    let r = rec(
+        Kind::DedicateCommons,
+        w.nonce("park"),
+        vec![("object", s("park"))],
+        &[&pk(3)],
+    );
     w.apply(&r).unwrap();
     w
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(256))]
+    #![proptest_config(ProptestConfig::with_cases(128))]
 
     /// No record signed only by the operator and/or attestors changes any title.
     #[test]

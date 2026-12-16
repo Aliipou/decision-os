@@ -27,8 +27,10 @@ pub const LATER: i64 = T0 + 10 * WINDOW;
 pub fn pk(i: u8) -> SigningKey {
     SigningKey::from_bytes(&[i; 32])
 }
+/// Kid of person key `i`, memoized (deriving a public key is slow in debug builds).
 pub fn kid(i: u8) -> String {
-    pk(i).kid().to_hex()
+    static KIDS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    KIDS.get_or_init(|| (0..=255u8).map(|j| pk(j).kid().to_hex()).collect())[usize::from(i)].clone()
 }
 /// Attestor key `i` (1..=3).
 pub fn ak(i: u8) -> SigningKey {
@@ -63,7 +65,12 @@ pub fn genesis() -> Record {
     sign(&b, &[]).unwrap()
 }
 
-pub fn rec(kind: Kind, version: u64, fields: Vec<(&str, Value)>, signers: &[&SigningKey]) -> Record {
+pub fn rec(
+    kind: Kind,
+    version: u64,
+    fields: Vec<(&str, Value)>,
+    signers: &[&SigningKey],
+) -> Record {
     sign(&body_value(kind, REG, version, fields).unwrap(), signers).unwrap()
 }
 
@@ -98,7 +105,10 @@ impl W {
         let r = rec(
             Kind::RegisterPerson,
             0,
-            vec![("person", s(&kid(i))), ("key", s(&pk(i).verifying_key().to_hex()))],
+            vec![
+                ("person", s(&kid(i))),
+                ("key", s(&pk(i).verifying_key().to_hex())),
+            ],
             &[&pk(i), &ak(1), &ak(2)],
         );
         self.apply(&r)
@@ -124,7 +134,12 @@ impl W {
         );
         self.apply(&r)
     }
-    pub fn transfer(&mut self, o: &str, to: &[String], signers: &[&SigningKey]) -> Result<u64, Reject> {
+    pub fn transfer(
+        &mut self,
+        o: &str,
+        to: &[String],
+        signers: &[&SigningKey],
+    ) -> Result<u64, Reject> {
         let r = rec(
             Kind::Transfer,
             self.nonce(o),
@@ -150,14 +165,29 @@ impl W {
         signers.push(&a1);
         signers.push(&a2);
         signers.extend_from_slice(extra);
-        let r = rec(kind, self.pver(who), vec![("person", s(&kid(who)))], &signers);
+        let r = rec(
+            kind,
+            self.pver(who),
+            vec![("person", s(&kid(who)))],
+            &signers,
+        );
         self.apply(&r)
     }
-    pub fn entity(&mut self, id: &str, class: &str, members: &[String], signers: &[&SigningKey]) -> Result<u64, Reject> {
+    pub fn entity(
+        &mut self,
+        id: &str,
+        class: &str,
+        members: &[String],
+        signers: &[&SigningKey],
+    ) -> Result<u64, Reject> {
         let r = rec(
             Kind::RegisterEntity,
             0,
-            vec![("entity", s(id)), ("class", s(class)), ("members", l(members))],
+            vec![
+                ("entity", s(id)),
+                ("class", s(class)),
+                ("members", l(members)),
+            ],
             signers,
         );
         self.apply(&r)
@@ -166,7 +196,11 @@ impl W {
         let r = rec(
             Kind::Appoint,
             self.nonce(o),
-            vec![("object", s(o)), ("party", s(&kid(party))), ("arbiter", s(&kid(arbiter)))],
+            vec![
+                ("object", s(o)),
+                ("party", s(&kid(party))),
+                ("arbiter", s(&kid(arbiter))),
+            ],
             &[&pk(party)],
         );
         self.apply(&r)
@@ -175,7 +209,11 @@ impl W {
         let r = rec(
             Kind::Challenge,
             self.nonce(o),
-            vec![("object", s(o)), ("challenger", s(&kid(who))), ("grounds", s(&"ef".repeat(32)))],
+            vec![
+                ("object", s(o)),
+                ("challenger", s(&kid(who))),
+                ("grounds", s(&"ef".repeat(32))),
+            ],
             &[&pk(who)],
         );
         self.apply(&r)
@@ -195,11 +233,21 @@ impl W {
         );
         self.apply(&r)
     }
-    pub fn mandate(&mut self, o: &str, actor: u8, exp: i64, signers: &[&SigningKey]) -> Result<u64, Reject> {
+    pub fn mandate(
+        &mut self,
+        o: &str,
+        actor: u8,
+        exp: i64,
+        signers: &[&SigningKey],
+    ) -> Result<u64, Reject> {
         let r = rec(
             Kind::JointMandate,
             self.nonce(o),
-            vec![("object", s(o)), ("actor", s(&kid(actor))), ("expires_at_ms", n(exp as u64))],
+            vec![
+                ("object", s(o)),
+                ("actor", s(&kid(actor))),
+                ("expires_at_ms", n(exp as u64)),
+            ],
             signers,
         );
         self.apply(&r)
@@ -221,18 +269,39 @@ pub fn grant(subject: &str, res: &[&str], rs: &[Right], exp: i64) -> Grant {
 }
 
 /// principal -> agent, one root link on `res` with `rs`.
-pub fn chain_to(principal: &SigningKey, agent: &str, res: &[&str], rs: &[Right]) -> Vec<SignedCapability> {
+pub fn chain_to(
+    principal: &SigningKey,
+    agent: &str,
+    res: &[&str],
+    rs: &[Right],
+) -> Vec<SignedCapability> {
     vec![issue_root(principal, &grant(agent, res, rs, LATER * 10)).unwrap()]
 }
 
 /// principal -> middle -> agent.
-pub fn chain2(principal: &SigningKey, middle: &SigningKey, agent: &str, res: &[&str]) -> Vec<SignedCapability> {
+pub fn chain2(
+    principal: &SigningKey,
+    middle: &SigningKey,
+    agent: &str,
+    res: &[&str],
+) -> Vec<SignedCapability> {
     let c0 = issue_root(
         principal,
-        &grant(&middle.kid().to_hex(), res, &[Right::Delegate, Right::Write], LATER * 10),
+        &grant(
+            &middle.kid().to_hex(),
+            res,
+            &[Right::Delegate, Right::Write],
+            LATER * 10,
+        ),
     )
     .unwrap();
-    let c1 = delegate(&c0, middle, &grant(agent, res, &[Right::Write], LATER * 10), T0).unwrap();
+    let c1 = delegate(
+        &c0,
+        middle,
+        &grant(agent, res, &[Right::Write], LATER * 10),
+        T0,
+    )
+    .unwrap();
     vec![c0, c1]
 }
 
@@ -240,7 +309,12 @@ pub fn chain_value(c: &[SignedCapability]) -> Value {
     Value::Array(c.iter().map(|x| x.to_value().unwrap()).collect())
 }
 
-pub fn artifact(w: &mut W, o: &str, agent: &SigningKey, chain: &[SignedCapability]) -> Result<u64, Reject> {
+pub fn artifact(
+    w: &mut W,
+    o: &str,
+    agent: &SigningKey,
+    chain: &[SignedCapability],
+) -> Result<u64, Reject> {
     let r = rec(
         Kind::CreateArtifact,
         w.nonce(o),

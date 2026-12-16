@@ -19,8 +19,7 @@ use dos_core::store::{RevocationSource, StoreError};
 
 use crate::error::Reject;
 use crate::ids::{
-    commons_pattern_is_valid, is_digest, is_entity_id, is_party_id, is_person_id,
-    object_is_valid,
+    commons_pattern_is_valid, is_digest, is_entity_id, is_party_id, is_person_id, object_is_valid,
 };
 use crate::record::{Body, Kind, MAX_LIST, RECORD_DOMAIN, Record};
 
@@ -273,7 +272,10 @@ impl Registry {
     /// True if the object is commons (genesis pattern or dedicated).
     pub fn is_commons(&self, object: &str) -> bool {
         self.genesis_commons(object)
-            || matches!(self.objects.get(object).map(|e| &e.title), Some(Title::Commons))
+            || matches!(
+                self.objects.get(object).map(|e| &e.title),
+                Some(Title::Commons)
+            )
     }
 
     pub fn is_living(&self, kid: &str) -> bool {
@@ -712,9 +714,7 @@ impl Registry {
                 };
                 let valid = verify_chain_owned(&chain, &PersonAnchors(self), revs, now).map_err(
                     |e| match e {
-                        dos_authority::AuthorityError::StoreUnavailable => {
-                            Reject::StoreUnavailable
-                        }
+                        dos_authority::AuthorityError::StoreUnavailable => Reject::StoreUnavailable,
                         _ => Reject::BadChain,
                     },
                 )?;
@@ -801,7 +801,10 @@ impl Registry {
             Kind::Succession => {
                 let o = self.check_object(b)?;
                 let d = b.str("deceased")?.to_string();
-                let dead = self.persons.get(&d).is_some_and(|p| p.status == Status::Dead);
+                let dead = self
+                    .persons
+                    .get(&d)
+                    .is_some_and(|p| p.status == Status::Dead);
                 if !dead {
                     return Err(Reject::NotDead);
                 }

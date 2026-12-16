@@ -110,7 +110,13 @@ impl Registry {
     /// what it alone decides. Commons, joint without a mandate, disputed, estate and
     /// unknown titles are DEFER (no owner is picked); a title that is someone else's is
     /// DENY (the root's domain does not cover it).
-    pub fn decide_root(&self, object: &str, root: &str, access: Access, now_ms: i64) -> TitleDecision {
+    pub fn decide_root(
+        &self,
+        object: &str,
+        root: &str,
+        access: Access,
+        now_ms: i64,
+    ) -> TitleDecision {
         self.decide_inner(object, root, access, now_ms, true)
     }
 
@@ -187,9 +193,7 @@ impl Registry {
             .filter(|r| self.is_living(r))
             .cloned()
             .collect();
-        if basis.has_window()
-            && now_ms < since.saturating_add(self.genesis().challenge_window_ms)
-        {
+        if basis.has_window() && now_ms < since.saturating_add(self.genesis().challenge_window_ms) {
             return defer(Reason::ChallengeWindow).routed(&roots);
         }
         if roots

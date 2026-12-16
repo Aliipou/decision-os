@@ -34,7 +34,8 @@ pub mod state;
 
 pub use error::Reject;
 pub use log::{
-    AnchoredRegistry, FileReplica, LoadError, LoadPolicy, MemReplica, Replica, SubmitError, entry_line, load,
+    AnchoredRegistry, FileReplica, LoadError, LoadPolicy, MemReplica, Replica, SubmitError,
+    entry_line, load,
 };
 pub use lookup::{Access, Reason, TitleDecision};
 pub use record::{Kind, Record};

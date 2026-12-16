@@ -191,7 +191,9 @@ struct Entry {
 }
 
 fn num(x: f64) -> Result<Value, Reject> {
-    Number::new(x).map(Value::Number).map_err(|_| Reject::BadShape)
+    Number::new(x)
+        .map(Value::Number)
+        .map_err(|_| Reject::BadShape)
 }
 
 fn entry_hash(seq: u64, at_ms: i64, prev: &str, record: &Value) -> Result<String, Reject> {
@@ -394,10 +396,13 @@ impl<'a> AnchoredRegistry<'a> {
             replicas,
             anchors,
         };
-        me.write(&line, Head {
-            seq: 0,
-            entry_hash: hash.clone(),
-        })?;
+        me.write(
+            &line,
+            Head {
+                seq: 0,
+                entry_hash: hash.clone(),
+            },
+        )?;
         Ok((me, hash))
     }
 
@@ -452,7 +457,12 @@ impl<'a> AnchoredRegistry<'a> {
 
     /// Applies, then appends to every replica, then anchors. The new state is visible
     /// only after all of it succeeded.
-    pub fn submit(&mut self, record: &Record, now_ms: i64, ctx: &Ctx<'_>) -> Result<Head, SubmitError> {
+    pub fn submit(
+        &mut self,
+        record: &Record,
+        now_ms: i64,
+        ctx: &Ctx<'_>,
+    ) -> Result<Head, SubmitError> {
         if self.poisoned || !self.writable {
             return Err(SubmitError::Poisoned);
         }
@@ -491,7 +501,13 @@ impl<'a> AnchoredRegistry<'a> {
     }
 
     /// [`Registry::decide`], or DENY `registry_unverifiable`.
-    pub fn decide(&self, object: &str, principal: &str, access: Access, now_ms: i64) -> TitleDecision {
+    pub fn decide(
+        &self,
+        object: &str,
+        principal: &str,
+        access: Access,
+        now_ms: i64,
+    ) -> TitleDecision {
         match self.registry() {
             Some(r) => r.decide(object, principal, access, now_ms),
             None => TitleDecision::new(Verdict::Deny, Reason::RegistryUnverifiable),
@@ -499,7 +515,13 @@ impl<'a> AnchoredRegistry<'a> {
     }
 
     /// [`Registry::decide_root`], or DENY `registry_unverifiable`.
-    pub fn decide_root(&self, object: &str, root: &str, access: Access, now_ms: i64) -> TitleDecision {
+    pub fn decide_root(
+        &self,
+        object: &str,
+        root: &str,
+        access: Access,
+        now_ms: i64,
+    ) -> TitleDecision {
         match self.registry() {
             Some(r) => r.decide_root(object, root, access, now_ms),
             None => TitleDecision::new(Verdict::Deny, Reason::RegistryUnverifiable),

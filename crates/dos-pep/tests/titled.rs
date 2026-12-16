@@ -1,6 +1,11 @@
 //! Titled mode (`Pep::execute_titled`, workstream F): the registry's title verdict is met
 //! with the signed, authority and evaluator verdicts; it can only lower them.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
 mod common;
 
@@ -11,7 +16,8 @@ use dos_pep::{Access, Class, Code, Executed, Refusal, Request, TitleQuery, Title
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 
-const TITLE: &str = r#"{"object":"file:/a","principal":"0123456789abcdef0123456789abcdef","access":"exclusive"}"#;
+const TITLE: &str =
+    r#"{"object":"file:/a","principal":"0123456789abcdef0123456789abcdef","access":"exclusive"}"#;
 
 struct Titles {
     verdict: Verdict,
@@ -85,7 +91,11 @@ fn owner_allow_runs_and_the_question_is_the_signed_one() {
 #[test]
 fn title_defer_refuses_as_deferred() {
     let env = Env::new();
-    let e = refused_with(&env, run(&titled(), &env, &Titles::new(Verdict::Defer)), Code::TitleDefer);
+    let e = refused_with(
+        &env,
+        run(&titled(), &env, &Titles::new(Verdict::Defer)),
+        Code::TitleDefer,
+    );
     assert_eq!(e.class(), Class::Deferred);
     assert!(e.audit.is_ok());
     assert!(env.audit.texts().last().unwrap().contains("title_defer"));
@@ -94,7 +104,11 @@ fn title_defer_refuses_as_deferred() {
 #[test]
 fn title_deny_refuses() {
     let env = Env::new();
-    let e = refused_with(&env, run(&titled(), &env, &Titles::new(Verdict::Deny)), Code::TitleDeny);
+    let e = refused_with(
+        &env,
+        run(&titled(), &env, &Titles::new(Verdict::Deny)),
+        Code::TitleDeny,
+    );
     assert_eq!(e.class(), Class::Denied);
 }
 
@@ -124,7 +138,11 @@ fn missing_or_malformed_title_refuses_before_any_lookup() {
             Some(r) => Dec::allow().set("title", r),
         };
         let t = Titles::new(Verdict::Allow);
-        refused_with(&env, run(&Case::new().dec(dec), &env, &t), Code::TitleMissing);
+        refused_with(
+            &env,
+            run(&Case::new().dec(dec), &env, &t),
+            Code::TitleMissing,
+        );
         assert!(t.seen.lock().unwrap().is_empty(), "{raw:?}");
     }
 }
@@ -161,7 +179,11 @@ fn title_allow_never_raises_a_lower_verdict() {
 #[test]
 fn title_limit_obliges_a_minimized_payload() {
     let env = Env::new();
-    refused_with(&env, run(&titled(), &env, &Titles::new(Verdict::Limit)), Code::LimitWithoutPayload);
+    refused_with(
+        &env,
+        run(&titled(), &env, &Titles::new(Verdict::Limit)),
+        Code::LimitWithoutPayload,
+    );
 }
 
 #[test]

@@ -314,6 +314,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "dos-registry"
+version = "0.1.0"
+dependencies = [
+ "dos-audit",
+ "dos-authority",
+ "dos-core",
+ "dos-pep",
+ "proptest",
+ "sha2",
+]
+
+[[package]]
 name = "dos-store"
 version = "0.1.0"
 dependencies = [

@@ -444,7 +444,11 @@ pub fn s(x: &str) -> Value {
 }
 /// A list member.
 pub fn l<S: AsRef<str>>(xs: &[S]) -> Value {
-    Value::Array(xs.iter().map(|x| Value::String(x.as_ref().into())).collect())
+    Value::Array(
+        xs.iter()
+            .map(|x| Value::String(x.as_ref().into()))
+            .collect(),
+    )
 }
 /// An integer member (0..=2^53-1; larger values become `null`, which every schema refuses).
 pub fn n(x: u64) -> Value {
