@@ -314,3 +314,51 @@ core would allow). Vector: `v_td3_no_grant_before_gap`. `decideP_allow_iff` keep
 Grant problems that need evidence to see (expired at the kernel clock, op class or purpose not
 covered, amount over the limit) still come after the evidence checks, because they cannot be
 decided without it.
+
+## E36 (workstream F, ownership registry): relied on, PROVISIONAL
+
+Status: PROVISIONAL, lead decision 2026-12-15, the owner may override. Source:
+`theory-read/JUDGE-SYNTHESIS.md` (E36 veto list) and row F. `dos-registry` relies on it in two
+places: a right of an identified person (registered, or evidenced and unregistered, i.e. a
+challenger with a grounds digest) gives DEFER routed to that person, never ALLOW
+(`owner_consent_required`, `disputed`); an unknown owner, an unregistered party or a pending or
+challenged claim gives DEFER (`no_owner`, `disputed`, `challenge_window`), never ALLOW. A vague
+claim (no evidence digest) is refused and gives no veto. It also relies on E38 (DEFER is routed
+to the affected owners or claimants, `TitleDecision::route_to`, never to the operator) and E41
+(`dos_decision::with_title` is not relaxed by observe mode). Design: `design/registry.md`.
+
+## E-REG-1 (workstream F): registry records are signed under the `consent` domain
+
+`dos_core::sign::Domain` is a closed set and has no `title` domain. Registry evidence records are
+signed over `JCS(body)` under `consent`; every body carries its own tag
+`t = "dos-registry/v1/<kind>"` and an exact member set, so a consent record of another shape does
+not parse as evidence. A dedicated `title` domain would make the separation cryptographic instead
+of structural. Owner decision: add `Domain::Title` (changes `dos-core` and `spec/sign.md`) or keep
+the structural separation. Recommended: add the domain before any production use. Same question
+as E-OWN-1 on the stopped `task/ownership` branch.
+
+## E-REG-2 (workstream F): spec 4.2 says a disputed resource is `deny(0, R, *)`; E36 says DEFER
+
+`spec/formal-core-v2.md` section 4.2: "Disputed resources (`disputed(R)`) are frozen:
+`deny(0, R, *)` until an arbiter's verdict." E36 and J3-02 say a challenged title yields DEFER
+(not ALLOW, not an automatic DENY of the owner). `dos-registry` returns DEFER `disputed` routed to
+the parties, and the Lean bridge `reg_disputed_no_allow` proves only "never ALLOW". No existing
+test or theorem encodes the DENY rule, so nothing was changed in the spec text. Owner decision:
+confirm DEFER (then amend spec 4.2) or keep DENY.
+
+## E-REG-3 (workstream F): estates without a will
+
+Spec 4.2 has `valid_succession(R, F, To) :- deceased(F), !will_for(F, R), default_heir(F, To)`.
+`dos-registry` has no default heir: without a will registered while alive, an estate stays
+frozen (DEFER `estate`) until an arbiter appointed by every party, including the deceased while
+alive at the current title version, adjudicates. Reason: a default-heir table is a rule someone
+(the operator, a state) writes, which is the escheat path J5-12 and J8-12 forbid. Cost: estates
+of people who left no will and no appointment stay frozen forever. Owner decision: keep, or name
+who may define default heirs (k-of-n attestors? a law-as-data record signed by whom?).
+
+## E-REG-4 (workstream F): the trusted-core line budget
+
+`dos-pep` gains the titled path (`title.rs`, about 60 code lines, and about 20 in `check.rs` and
+`lib.rs`). The trusted core was already 14 lines over the 1,500 budget (`docs/PROJECT.md` 3).
+Owner decision: accept, or move `title::parse` out of the PEP (the PEP would then take an
+already-parsed question, which weakens the binding to the signed decision).

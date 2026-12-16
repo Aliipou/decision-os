@@ -80,6 +80,7 @@ lines are everything under `tests/`. Tests are the results of one full workspace
 | `dos-cli` | the `decision-os` binary | 396 | 959 | 16 | 0 | 0 |
 | `dos-conformance` | runs vectors against any adapter and diffs | 2,076 | 1,861 | 36 | 5 | 0 |
 | `dos-core-adapter` | Rust adapter for the conformance runner | 902 | 0 | 8 | 0 | 0 |
+| `dos-registry` | ownership registry: evidence-only title, dispute/joint/commons, look-through, replicated and anchored (workstream F, not yet in the totals) | see `status/registry.md` | | | | |
 | **Total** | | **16,648** | **17,907** | **629** | **5** | **8** |
 
 The 5 failures are Windows-only environment failures in `dos-conformance`

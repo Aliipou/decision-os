@@ -1,0 +1,24 @@
+[package]
+name = "dos-registry"
+version = "0.1.0"
+description = "Decision OS ownership registry: evidence-only title with a provenance chain, undisputed/disputed/joint/commons states, look-through to a living human root, replicated and anchored; fail closed."
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+dos-core = { path = "../dos-core" }
+# Capability chains (artifact evidence, E15 owned-only chain verdict).
+dos-authority = { path = "../dos-authority" }
+# Anchors (`Anchor`, `Head`) are reused for the registry log head.
+dos-audit = { path = "../dos-audit" }
+# `TitleSource`, the lookup seam of the enforcement point.
+dos-pep = { path = "../dos-pep" }
+sha2 = { version = "=0.10.9", default-features = false }
+
+[dev-dependencies]
+proptest = "1.12.0"

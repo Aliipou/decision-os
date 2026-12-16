@@ -4,6 +4,7 @@
 
 use crate::Request;
 use crate::code::Code;
+use crate::title::{self, TitleSource};
 use crate::value::{MAX_SAFE, as_int, as_obj, as_str, get, sha256_hex};
 use dos_core::canon::{Value, parse_strict, to_jcs};
 use dos_core::fingerprint::{self, FingerprintError};
@@ -41,6 +42,7 @@ pub(crate) fn run<K: KeyStore, R: RevocationSource>(
     revs: &R,
     req: &Request<'_>,
     now: i64,
+    titles: Option<&dyn TitleSource>,
 ) -> Result<Checked, Code> {
     // 1, 0: bounds before any parsing
     if req.decision.len() > MAX_DECISION_BYTES
@@ -105,6 +107,11 @@ pub(crate) fn run<K: KeyStore, R: RevocationSource>(
     let signed_verdict = get(d, "verdict")
         .and_then(as_str)
         .map_or(Verdict::Deny, verdict::parse);
+    // 10a (titled mode only): the signed title question
+    let title_q = match titles {
+        None => None,
+        Some(_) => Some(title::parse(d)?),
+    };
     // 11 to 14: the action is parsed once; its fingerprint must be the signed binding
     let action = parse_strict(req.action).map_err(|_| Code::MalformedAction)?;
     let view = fingerprint::view(&action).map_err(|e| match e {
@@ -119,10 +126,27 @@ pub(crate) fn run<K: KeyStore, R: RevocationSource>(
     }
     // 15, 16: signed verdict met with the live authority and evaluators. An empty
     // evaluator set cannot yield ALLOW without authority: the fold starts at it.
-    let effective = meet(
+    let mut effective = meet(
         signed_verdict,
         compose_with(req.authority, req.evaluators.iter().copied()),
     );
+    // 14a (titled mode only): the registry's title verdict, from the PEP's own source,
+    // met in. It can only lower the result (F, E36: disputed, joint without the joint
+    // rule, unowned and someone else's property never pass as ALLOW).
+    let mut title_verdict = None;
+    if let (Some(src), Some(q)) = (titles, title_q.as_ref()) {
+        let tv = title::lookup(src, q, now)?;
+        if effective.is_permitting() {
+            if tv == Verdict::Deny {
+                return Err(Code::TitleDeny);
+            }
+            if tv == Verdict::Defer {
+                return Err(Code::TitleDefer);
+            }
+        }
+        effective = meet(effective, tv);
+        title_verdict = Some(tv);
+    }
     if effective == Verdict::Defer {
         return Err(Code::VerdictDefer);
     }
@@ -188,7 +212,8 @@ pub(crate) fn run<K: KeyStore, R: RevocationSource>(
     // verdict won the meet (E14): the meet keeps one verdict, not every obligation.
     let limit_owed = signed_verdict == Verdict::Limit
         || req.authority == Verdict::Limit
-        || req.evaluators.contains(&Verdict::Limit);
+        || req.evaluators.contains(&Verdict::Limit)
+        || title_verdict == Some(Verdict::Limit);
     if (effective == Verdict::Limit || limit_owed) && transformed.is_none() {
         return Err(Code::LimitWithoutPayload);
     }

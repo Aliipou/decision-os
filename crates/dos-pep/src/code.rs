@@ -62,4 +62,9 @@ codes! {
     AlreadySpent => "already_spent", Denied;
     BadTokenId => "bad_token_id", Denied;
     EffectPanicked => "effect_panicked", Indeterminate;
+    // Titled mode (`Pep::execute_titled`, design/registry.md).
+    TitleMissing => "title_missing", Denied;
+    TitleUnavailable => "title_unavailable", Indeterminate;
+    TitleDefer => "title_defer", Deferred;
+    TitleDeny => "title_deny", Denied;
 }

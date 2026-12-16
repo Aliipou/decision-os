@@ -19,8 +19,9 @@ pub mod py;
 mod toml10;
 
 pub use eval::{
-    Action, AuthorityResult, Call, Match, Source, ToolKind, authority_verdict, classify_tool,
-    evaluate, learned_key, parse_action, rule_matches, slug, tool_tokens,
+    Action, AuthorityResult, Call, Match, Source, TitleAnswer, ToolKind, authority_verdict,
+    classify_tool, evaluate, learned_key, parse_action, rule_matches, slug, tool_tokens,
+    with_title,
 };
 pub use path::{FixedEnv, Flavor, PathEnv, normalize_path};
 pub use policy::{

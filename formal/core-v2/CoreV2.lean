@@ -1818,3 +1818,544 @@ example : Ask.consent 2 (reqFp oA.request) ∈ asksFor db1 (evs1 oA.request) {} 
       (evC2 ⟨2, fp0, .agentRelayed, 1, false⟩) {} a0.request := by decide
 
 end CoreV2
+
+/-! # Part 3: the ownership registry (workstream F, `design/registry.md`, decision E36)
+
+Model of `crates/dos-registry`: title is the fold of evidence events; nothing else sets it.
+Persons are `Nat` keys. `registered` never changes in the model (registration needs the
+person's own key and an attestor quorum and gives no title); `living` only shrinks (death,
+by an attestor quorum, removes a person from it). Every title-changing event needs the
+signature of a LIVING person who is a party of that title (claimant, current holders and
+recipients, challenger, an arbiter appointed by every party). The operator, the kernel and
+the attestors are keys that are not living persons.
+
+Proved:
+  * `reg_operator_never_changes_title`, `reg_operator_trace_never_changes_title`: an event
+    (or any trace of events) none of whose signers is a living person leaves every title
+    exactly as it was; `reg_decree_is_noop`: a decree is not evidence;
+  * `reg_artifact_to_principal`, `reg_holders_registered` (invariant), `reg_agent_never_holds`,
+    `reg_agent_never_holds_trace`: an artifact vests in the verified chain root; every holder
+    and every claimant is a registered person, so an agent (not a person) never holds;
+  * `reg_first_registration_not_acquisition`: a registration on a held object makes it
+    disputed, it never replaces the holder;
+  * lookup: `reg_lookup_disputed_defer`, `reg_lookup_unowned_defer` (no default owner),
+    `reg_lookup_commons_exclusive_deny`, `reg_lookup_dead_deny`, `reg_lookup_allow_sound`;
+  * bridge to the decision function of part 1 (`evaluate`): `reg_not_held_no_allow`,
+    `reg_disputed_no_allow`, `reg_commons_no_allow`, `reg_unowned_no_allow`: with the titles
+    the registry exports, an action touching a disputed, commons or unowned object is never
+    ALLOWed (so no grant over commons is ever exercised);
+  * `reg_witness_*`: every lookup outcome and the main transitions are reachable.
+-/
+
+namespace CoreV2
+
+inductive RKind
+  | acquire | artifact | transfer | challenge | withdraw | appoint | adjudicate | dedicate
+  | death | decree
+  deriving DecidableEq, Repr
+
+inductive TState
+  | none
+  | held (hs : List Nat)
+  | disputed (prior : List Nat) (claims : List Nat)
+  | commons
+  deriving DecidableEq, Repr
+
+structure RReg where
+  registered : List Nat
+  living : List Nat
+  title : Nat → TState
+  appointed : Nat → Nat → Option Nat
+
+/-- One evidence record. `chainRoot` is the root of the verified capability chain of an
+    artifact (the chain is signed by it, so it must also be among the signers). -/
+structure Ev where
+  kind : RKind
+  obj : Nat
+  party : Nat
+  to : List Nat
+  arbiter : Nat
+  signers : List Nat
+  chainRoot : Option Nat
+  quorum : Bool
+
+def setTitle (r : RReg) (o : Nat) (t : TState) : RReg :=
+  { r with title := fun x => if x = o then t else r.title x }
+
+/-- A claim never overwrites: on a held object it opens a dispute. -/
+def claim (r : RReg) (o p : Nat) : RReg :=
+  match r.title o with
+  | TState.none => setTitle r o (TState.held [p])
+  | TState.held hs => setTitle r o (TState.disputed hs [p])
+  | TState.disputed pr c => setTitle r o (TState.disputed pr (p :: c))
+  | TState.commons => r
+
+abbrev SignedLiving (r : RReg) (e : Ev) (x : Nat) : Prop := x ∈ r.living ∧ x ∈ e.signers
+
+def step (r : RReg) (e : Ev) : RReg :=
+  match e.kind with
+  | .acquire => if SignedLiving r e e.party then claim r e.obj e.party else r
+  | .artifact =>
+    match e.chainRoot with
+    | some p => if SignedLiving r e p then claim r e.obj p else r
+    | Option.none => r
+  | .challenge =>
+    if SignedLiving r e e.party then
+      match r.title e.obj with
+      | TState.held _ => claim r e.obj e.party
+      | TState.disputed _ _ => claim r e.obj e.party
+      | _ => r
+    else r
+  | .transfer =>
+    match r.title e.obj with
+    | TState.held hs =>
+      if hs ≠ [] ∧ (∀ h, h ∈ hs → SignedLiving r e h) ∧ e.to ≠ [] ∧
+          (∀ t, t ∈ e.to → SignedLiving r e t) then setTitle r e.obj (TState.held e.to) else r
+    | _ => r
+  | .withdraw =>
+    match r.title e.obj with
+    | TState.disputed pr c =>
+      if e.party ∈ c ∧ SignedLiving r e e.party then
+        setTitle r e.obj
+          (if c.erase e.party = [] then TState.held pr else TState.disputed pr (c.erase e.party))
+      else r
+    | _ => r
+  | .appoint =>
+    if SignedLiving r e e.party ∧ e.arbiter ∈ r.living then
+      { r with appointed := fun o x =>
+          if o = e.obj ∧ x = e.party then some e.arbiter else r.appointed o x }
+    else r
+  | .adjudicate =>
+    match r.title e.obj with
+    | TState.disputed pr c =>
+      if SignedLiving r e e.arbiter ∧ (∀ x, x ∈ pr ++ c → r.appointed e.obj x = some e.arbiter) ∧
+          e.to ≠ [] ∧ (∀ t, t ∈ e.to → t ∈ pr ++ c) then
+        setTitle r e.obj (TState.held e.to)
+      else r
+    | _ => r
+  | .dedicate =>
+    match r.title e.obj with
+    | TState.held hs =>
+      if hs ≠ [] ∧ (∀ h, h ∈ hs → SignedLiving r e h) then setTitle r e.obj TState.commons else r
+    | _ => r
+  | .death => if e.quorum = true then { r with living := r.living.erase e.party } else r
+  | .decree => r
+
+def run (r : RReg) (es : List Ev) : RReg := es.foldl step r
+
+/-! ### Frame lemmas -/
+
+theorem claim_living (r : RReg) (o p : Nat) : (claim r o p).living = r.living := by
+  unfold claim; split <;> rfl
+
+theorem claim_registered (r : RReg) (o p : Nat) : (claim r o p).registered = r.registered := by
+  unfold claim; split <;> rfl
+
+theorem step_living (r : RReg) (e : Ev) :
+    (step r e).living = r.living ∨ (step r e).living = r.living.erase e.party := by
+  unfold step
+  split <;> (repeat' split) <;> simp [claim_living, setTitle]
+
+theorem step_living_sub (r : RReg) (e : Ev) (x : Nat) (h : x ∈ (step r e).living) :
+    x ∈ r.living := by
+  rcases step_living r e with h1 | h1
+  · rw [h1] at h; exact h
+  · rw [h1] at h; exact List.mem_of_mem_erase h
+
+theorem step_registered (r : RReg) (e : Ev) : (step r e).registered = r.registered := by
+  unfold step
+  split <;> (repeat' split) <;> simp [claim_registered, setTitle]
+
+/-! ### No operator action changes title -/
+
+/-- No signer is a living person: the operator, a kernel key, attestors, nobody. -/
+abbrev NoPersonSigns (r : RReg) (e : Ev) : Prop := ∀ s, s ∈ e.signers → s ∉ r.living
+
+theorem reg_decree_is_noop (r : RReg) (e : Ev) (h : e.kind = .decree) : step r e = r := by
+  simp [step, h]
+
+theorem reg_operator_never_changes_title (r : RReg) (e : Ev) (hop : NoPersonSigns r e) :
+    (step r e).title = r.title := by
+  have nsl : ∀ x, ¬ SignedLiving r e x := fun x ⟨hl, hs⟩ => hop x hs hl
+  unfold step
+  split
+  · simp [nsl]
+  · split
+    · simp [nsl]
+    · rfl
+  · simp [nsl]
+  · split
+    · rename_i hs _
+      split
+      · rename_i hc
+        obtain ⟨_, _, hto, hall⟩ := hc
+        cases hto' : e.to with
+        | nil => exact absurd hto' hto
+        | cons t _ =>
+          exact absurd (hall t (by rw [hto']; exact List.mem_cons_self ..)) (nsl t)
+      · rfl
+    · rfl
+  · split
+    · split
+      · rename_i hc; exact absurd hc.2 (nsl _)
+      · rfl
+    · rfl
+  · split <;> rfl
+  · split
+    · split
+      · rename_i hc; exact absurd hc.1 (nsl _)
+      · rfl
+    · rfl
+  · split
+    · rename_i hs _
+      split
+      · rename_i hc
+        obtain ⟨hne, hall⟩ := hc
+        cases hs' : hs with
+        | nil => exact absurd hs' hne
+        | cons h _ =>
+          exact absurd (hall h (by rw [hs']; exact List.mem_cons_self ..)) (nsl h)
+      · rfl
+    · rfl
+  · split <;> rfl
+  · rfl
+
+theorem reg_operator_trace_never_changes_title (es : List Ev) :
+    ∀ (r : RReg), (∀ e, e ∈ es → ∀ s, s ∈ e.signers → s ∉ r.living) →
+      (run r es).title = r.title := by
+  induction es with
+  | nil => intro r _; rfl
+  | cons e es ih =>
+    intro r hop
+    have h1 : (step r e).title = r.title :=
+      reg_operator_never_changes_title r e (hop e (List.mem_cons_self ..))
+    have h2 : ∀ e', e' ∈ es → ∀ s, s ∈ e'.signers → s ∉ (step r e).living :=
+      fun e' he s hs hl => hop e' (List.mem_cons_of_mem _ he) s hs (step_living_sub r e s hl)
+    show (run (step r e) es).title = r.title
+    rw [ih (step r e) h2, h1]
+
+/-! ### Holders are registered persons; agents never hold; artifacts go to the principal -/
+
+def Holds : TState → Nat → Prop
+  | TState.held hs, x => x ∈ hs
+  | TState.disputed pr c, x => x ∈ pr ∨ x ∈ c
+  | _, _ => False
+
+structure Wf (r : RReg) : Prop where
+  living_reg : ∀ x, x ∈ r.living → x ∈ r.registered
+  holds_reg : ∀ o x, Holds (r.title o) x → x ∈ r.registered
+
+theorem setTitle_holds {r : RReg} {o' : Nat} {t : TState} (hw : Wf r)
+    (ht : ∀ x, Holds t x → x ∈ r.registered) (o x : Nat)
+    (h : Holds ((setTitle r o' t).title o) x) : x ∈ r.registered := by
+  unfold setTitle at h
+  simp only [] at h
+  split at h
+  · exact ht x h
+  · exact hw.holds_reg o x h
+
+theorem claim_holds {r : RReg} {o' p : Nat} (hw : Wf r) (hp : p ∈ r.registered) (o x : Nat)
+    (h : Holds ((claim r o' p).title o) x) : x ∈ r.registered := by
+  unfold claim at h
+  split at h
+  · refine setTitle_holds hw ?_ o x h
+    intro y hy
+    simp only [Holds, List.mem_singleton] at hy
+    rw [hy]; exact hp
+  · rename_i hs heq
+    refine setTitle_holds hw ?_ o x h
+    intro y hy
+    simp only [Holds, List.mem_singleton] at hy
+    rcases hy with hy | hy
+    · exact hw.holds_reg o' y (by rw [heq]; exact hy)
+    · rw [hy]; exact hp
+  · rename_i pr c heq
+    refine setTitle_holds hw ?_ o x h
+    intro y hy
+    simp only [Holds, List.mem_cons] at hy
+    rcases hy with hy | hy | hy
+    · exact hw.holds_reg o' y (by rw [heq]; exact Or.inl hy)
+    · rw [hy]; exact hp
+    · exact hw.holds_reg o' y (by rw [heq]; exact Or.inr hy)
+  · exact hw.holds_reg o x h
+
+theorem reg_holders_registered (r : RReg) (e : Ev) (hw : Wf r) : Wf (step r e) := by
+  constructor
+  · intro x hx
+    rw [step_registered]
+    exact hw.living_reg x (step_living_sub r e x hx)
+  · intro o x h
+    rw [step_registered]
+    revert h
+    unfold step
+    split
+    · split
+      · rename_i hc; exact claim_holds hw (hw.living_reg _ hc.1) o x
+      · exact hw.holds_reg o x
+    · split
+      · split
+        · rename_i hc; exact claim_holds hw (hw.living_reg _ hc.1) o x
+        · exact hw.holds_reg o x
+      · exact hw.holds_reg o x
+    · split
+      · rename_i hc
+        split
+        · exact claim_holds hw (hw.living_reg _ hc.1) o x
+        · exact claim_holds hw (hw.living_reg _ hc.1) o x
+        · exact hw.holds_reg o x
+      · exact hw.holds_reg o x
+    · split
+      · split
+        · rename_i hc
+          refine setTitle_holds hw ?_ o x
+          intro y hy
+          exact hw.living_reg y (hc.2.2.2 y hy).1
+        · exact hw.holds_reg o x
+      · exact hw.holds_reg o x
+    · split
+      · rename_i pr c heq
+        split
+        · refine setTitle_holds hw ?_ o x
+          intro y hy
+          split at hy
+          · exact hw.holds_reg e.obj y (by rw [heq]; exact Or.inl hy)
+          · rcases hy with hy | hy
+            · exact hw.holds_reg e.obj y (by rw [heq]; exact Or.inl hy)
+            · exact hw.holds_reg e.obj y (by rw [heq]; exact Or.inr (List.mem_of_mem_erase hy))
+        · exact hw.holds_reg o x
+      · exact hw.holds_reg o x
+    · split
+      · exact hw.holds_reg o x
+      · exact hw.holds_reg o x
+    · split
+      · rename_i pr c heq
+        split
+        · rename_i hc
+          refine setTitle_holds hw ?_ o x
+          intro y hy
+          have hy' := hc.2.2.2 y hy
+          rcases List.mem_append.1 hy' with hy'' | hy''
+          · exact hw.holds_reg e.obj y (by rw [heq]; exact Or.inl hy'')
+          · exact hw.holds_reg e.obj y (by rw [heq]; exact Or.inr hy'')
+        · exact hw.holds_reg o x
+      · exact hw.holds_reg o x
+    · split
+      · split
+        · refine setTitle_holds hw ?_ o x
+          intro y hy
+          exact absurd hy (by simp [Holds])
+        · exact hw.holds_reg o x
+      · exact hw.holds_reg o x
+    · split
+      · exact hw.holds_reg o x
+      · exact hw.holds_reg o x
+    · exact hw.holds_reg o x
+
+theorem reg_agent_never_holds (r : RReg) (e : Ev) (agent o : Nat) (hw : Wf r)
+    (ha : agent ∉ r.registered) : ¬ Holds ((step r e).title o) agent := fun h =>
+  ha (by
+    have := (reg_holders_registered r e hw).holds_reg o agent h
+    rw [step_registered] at this
+    exact this)
+
+theorem run_wf (es : List Ev) : ∀ (r : RReg), Wf r → Wf (run r es) ∧
+    (run r es).registered = r.registered := by
+  induction es with
+  | nil => intro r hw; exact ⟨hw, rfl⟩
+  | cons e es ih =>
+    intro r hw
+    have := ih (step r e) (reg_holders_registered r e hw)
+    exact ⟨this.1, this.2.trans (step_registered r e)⟩
+
+theorem reg_agent_never_holds_trace (r : RReg) (es : List Ev) (agent o : Nat) (hw : Wf r)
+    (ha : agent ∉ r.registered) : ¬ Holds ((run r es).title o) agent := fun h => by
+  have ⟨hw', hreg⟩ := run_wf es r hw
+  have := hw'.holds_reg o agent h
+  rw [hreg] at this
+  exact ha this
+
+theorem reg_artifact_to_principal (r : RReg) (e : Ev) (p : Nat) (hk : e.kind = .artifact)
+    (hc : e.chainRoot = some p) (hs : SignedLiving r e p) (hn : r.title e.obj = TState.none) :
+    (step r e).title e.obj = TState.held [p] := by
+  simp only [step, hk, hc]
+  have hT : SignedLiving r e p = True := eq_true hs
+  simp only [hT, ↓reduceIte]
+  simp [claim, hn, setTitle]
+
+theorem reg_first_registration_not_acquisition (r : RReg) (e : Ev) (hs : List Nat)
+    (hk : e.kind = .acquire) (hh : r.title e.obj = TState.held hs) :
+    (step r e).title e.obj = TState.disputed hs [e.party] ∨
+      (step r e).title e.obj = TState.held hs := by
+  by_cases h : SignedLiving r e e.party
+  · left
+    simp only [step, hk]
+    have hT : SignedLiving r e e.party = True := eq_true h
+    simp only [hT, ↓reduceIte]
+    simp [claim, hh, setTitle]
+  · right; simp [step, hk, h, hh]
+
+/-! ### Lookup -/
+
+inductive RV
+  | allow | defer | deny
+  deriving DecidableEq, Repr
+
+/-- The registry's title verdict for principal `p` on object `o` (`excl`: an exclusive act;
+    `mandate`: a live joint mandate from every co-owner for `p`). -/
+def lookup (r : RReg) (o p : Nat) (excl mandate : Bool) : RV :=
+  if p ∈ r.living then
+    match r.title o with
+    | TState.none => .defer
+    | TState.commons => if excl = true then .deny else .allow
+    | TState.disputed _ _ => .defer
+    | TState.held hs =>
+      if hs = [p] then .allow else if p ∈ hs ∧ mandate = true then .allow else .defer
+  else .deny
+
+theorem reg_lookup_disputed_defer (r : RReg) (o p : Nat) (excl m : Bool) (pr c : List Nat)
+    (h : r.title o = TState.disputed pr c) : lookup r o p excl m ≠ .allow := by
+  unfold lookup; rw [h]; split <;> simp
+
+theorem reg_lookup_unowned_defer (r : RReg) (o p : Nat) (excl m : Bool)
+    (h : r.title o = TState.none) : lookup r o p excl m ≠ .allow := by
+  unfold lookup; rw [h]; split <;> simp
+
+theorem reg_lookup_commons_exclusive_deny (r : RReg) (o p : Nat) (m : Bool)
+    (h : r.title o = TState.commons) : lookup r o p true m = .deny := by
+  unfold lookup; rw [h]; split <;> simp
+
+theorem reg_lookup_dead_deny (r : RReg) (o p : Nat) (excl m : Bool) (h : p ∉ r.living) :
+    lookup r o p excl m = .deny := by
+  simp [lookup, h]
+
+theorem reg_lookup_allow_sound (r : RReg) (o p : Nat) (excl m : Bool)
+    (h : lookup r o p excl m = .allow) :
+    p ∈ r.living ∧ ((∃ hs, r.title o = TState.held hs ∧ p ∈ hs) ∨
+      (r.title o = TState.commons ∧ excl = false)) := by
+  unfold lookup at h
+  split at h
+  · rename_i hl
+    refine ⟨hl, ?_⟩
+    split at h
+    · cases h
+    · rename_i heq
+      split at h
+      · cases h
+      · exact Or.inr ⟨heq, by simpa using ‹¬excl = true›⟩
+    · cases h
+    · rename_i hs heq
+      left
+      refine ⟨hs, heq, ?_⟩
+      split at h
+      · rename_i h1; rw [h1]; exact List.mem_singleton_self p
+      · split at h
+        · rename_i h2; exact h2.1
+        · cases h
+  · cases h
+
+/-! ### Bridge: registry titles drive the decision function of part 1 -/
+
+def exportOne (r : RReg) (o : Nat) : List (Nat × Nat) :=
+  match r.title o with
+  | TState.held hs => hs.map (fun h => (o, h))
+  | _ => []
+
+/-- The titles the registry hands to `evaluate`: undisputed holdings only (a joint holding
+    gives one title per co-owner, so `ConsentsOK` needs every co-owner). -/
+def exportTitles (r : RReg) (objs : List Nat) : List (Nat × Nat) := objs.flatMap (exportOne r)
+
+theorem mem_exportTitles {r : RReg} {objs : List Nat} {t : Nat × Nat}
+    (h : t ∈ exportTitles r objs) : ∃ hs, r.title t.1 = TState.held hs ∧ t.2 ∈ hs := by
+  unfold exportTitles at h
+  obtain ⟨o, _, ho⟩ := List.mem_flatMap.1 h
+  unfold exportOne at ho
+  split at ho
+  · rename_i hs heq
+    obtain ⟨y, hy, rfl⟩ := List.mem_map.1 ho
+    exact ⟨hs, heq, hy⟩
+  · cases ho
+
+theorem reg_not_held_no_allow (r : RReg) (objs : List Nat) (db : DB) (a : Action) (x : Nat)
+    (hx : x ∈ Res a) (hn : ∀ hs, r.title x ≠ TState.held hs) :
+    evaluate { db with titles := exportTitles r objs } a ≠ .allow := by
+  intro h
+  obtain ⟨_, _, ⟨_, hown⟩, _⟩ := (evaluate_allow_iff _ _).1 h
+  obtain ⟨t, ht, htx⟩ := hown x hx
+  obtain ⟨hs, heq, _⟩ := mem_exportTitles ht
+  rw [htx] at heq
+  exact hn hs heq
+
+theorem reg_disputed_no_allow (r : RReg) (objs : List Nat) (db : DB) (a : Action) (x : Nat)
+    (pr c : List Nat) (hx : x ∈ Res a) (hd : r.title x = TState.disputed pr c) :
+    evaluate { db with titles := exportTitles r objs } a ≠ .allow :=
+  reg_not_held_no_allow r objs db a x hx (fun hs h => by rw [hd] at h; cases h)
+
+theorem reg_commons_no_allow (r : RReg) (objs : List Nat) (db : DB) (a : Action) (x : Nat)
+    (hx : x ∈ Res a) (hc : r.title x = TState.commons) :
+    evaluate { db with titles := exportTitles r objs } a ≠ .allow :=
+  reg_not_held_no_allow r objs db a x hx (fun hs h => by rw [hc] at h; cases h)
+
+theorem reg_unowned_no_allow (r : RReg) (objs : List Nat) (db : DB) (a : Action) (x : Nat)
+    (hx : x ∈ Res a) (hc : r.title x = TState.none) :
+    evaluate { db with titles := exportTitles r objs } a ≠ .allow :=
+  reg_not_held_no_allow r objs db a x hx (fun hs h => by rw [hc] at h; cases h)
+
+/-- No grant over a commons object is ever exercised: its resource is the action's own. -/
+theorem reg_commons_never_granted (r : RReg) (objs : List Nat) (db : DB) (a : Action)
+    (hc : r.title a.res = TState.commons) :
+    evaluate { db with titles := exportTitles r objs } a ≠ .allow :=
+  reg_commons_no_allow r objs db a a.res (List.mem_cons_self ..) hc
+
+/-! ### Witnesses (non-vacuity) -/
+
+def rTitle0 (o : Nat) : TState :=
+  if o = 1 then TState.held [1] else if o = 2 then TState.disputed [1] [2]
+  else if o = 3 then TState.commons else if o = 4 then TState.held [1, 2] else TState.none
+
+def r0 : RReg := { registered := [1, 2, 3], living := [1, 2, 3], title := rTitle0,
+                   appointed := fun _ _ => Option.none }
+
+theorem reg_witness_lookup :
+    lookup r0 1 1 true false = .allow ∧ lookup r0 1 2 true false = .defer ∧
+    lookup r0 2 1 false false = .defer ∧ lookup r0 3 1 false false = .allow ∧
+    lookup r0 3 1 true false = .deny ∧ lookup r0 9 1 false false = .defer ∧
+    lookup r0 4 1 true false = .defer ∧ lookup r0 4 1 true true = .allow ∧
+    lookup r0 1 7 false false = .deny := by decide
+
+def evT0 : Ev :=
+  { kind := RKind.transfer, obj := 1, party := 1, to := [3], arbiter := 0, signers := [1, 3],
+    chainRoot := (Option.none : Option Nat), quorum := false }
+
+theorem reg_witness_transfer : (step r0 evT0).title 1 = TState.held [3] := by
+  simp [step, evT0, r0, rTitle0, setTitle, SignedLiving]
+
+theorem reg_witness_operator_refused :
+    (step r0 { evT0 with signers := [99] }).title 1 = TState.held [1] := by
+  simp [step, evT0, r0, rTitle0, SignedLiving]
+
+theorem reg_witness_artifact :
+    (step r0 { evT0 with kind := .artifact, obj := 9, chainRoot := (some 2), signers := [2] }).title 9
+      = TState.held [2] := by
+  simp [step, r0, rTitle0, setTitle, SignedLiving, claim]
+
+theorem reg_witness_dispute :
+    (step r0 { evT0 with kind := .acquire, party := 2, signers := [2] }).title 1
+      = TState.disputed [1] [2] := by
+  simp [step, evT0, r0, rTitle0, setTitle, SignedLiving, claim]
+
+theorem reg_witness_wf : Wf r0 := by
+  constructor
+  · intro x hx; exact hx
+  · intro o x h
+    simp only [r0, rTitle0] at h
+    split at h
+    · simp [Holds] at h; simp [h, r0]
+    · split at h
+      · simp [Holds] at h; rcases h with h | h <;> simp [h, r0]
+      · split at h
+        · simp [Holds] at h
+        · split at h
+          · simp [Holds] at h; rcases h with h | h <;> simp [h, r0]
+          · simp [Holds] at h
+
+end CoreV2

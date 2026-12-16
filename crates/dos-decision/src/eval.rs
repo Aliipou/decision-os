@@ -569,6 +569,33 @@ pub fn authority_verdict(
     }
 }
 
+/// The ownership registry's answer for the object a call touches (workstream F).
+/// `Err` means the registry could not answer (unverifiable, unreachable): DENY.
+pub type TitleAnswer<'a> = Result<(Verdict, &'a str), &'a str>;
+
+/// Meets an authority result with the registry's title verdict. The title can only lower
+/// the result, in every mode: observe mode, an approval or a learned allow never lift a
+/// title DEFER or DENY (E41: no mode relaxes enforcement). A title ALLOW leaves the
+/// result exactly as it was.
+pub fn with_title(result: AuthorityResult, title: TitleAnswer<'_>) -> AuthorityResult {
+    let (tv, why) = match title {
+        Ok((v, r)) => (v, r),
+        Err(e) => (Verdict::Deny, e),
+    };
+    let met = dos_core::verdict::meet(result.verdict, tv);
+    if met == result.verdict {
+        return result;
+    }
+    let reason = match title {
+        Ok(_) => format!("ownership: {} ({why})", tv.as_str().to_ascii_lowercase()),
+        Err(_) => format!("ownership registry unavailable (fail-closed): {why}"),
+    };
+    AuthorityResult {
+        verdict: met,
+        reason,
+    }
+}
+
 /// Python truthiness of a JSON value (`action.get("payload") or {}`).
 fn py_truthy(v: &Value) -> bool {
     match v {

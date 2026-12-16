@@ -13,10 +13,12 @@
 mod audit;
 mod check;
 mod code;
+mod title;
 mod value;
 
 pub use audit::unknown_outcomes;
 pub use code::{Class, Code};
+pub use title::{Access, TitleQuery, TitleSource};
 
 use audit::Digests;
 use dos_core::canon::Value;
@@ -131,9 +133,37 @@ impl<'a, K: KeyStore, R: RevocationSource, S: SpentStore, A: AuditSink> Pep<'a, 
     where
         F: FnOnce(Permit<'_>) -> Result<T, E>,
     {
+        self.execute_inner(req, None, effect)
+    }
+
+    /// As [`Pep::execute`], and the decision must also carry a signed `title` question
+    /// whose answer from `titles` (the ownership registry, trusted, never the request) is
+    /// met with the other verdicts. A title DEFER or DENY refuses (`title_defer`,
+    /// `title_deny`); a source error refuses (`title_unavailable`). See `title.rs`.
+    pub fn execute_titled<T, E, F>(
+        &self,
+        req: &Request<'_>,
+        titles: &dyn TitleSource,
+        effect: F,
+    ) -> Result<Executed<T, E>, Refusal>
+    where
+        F: FnOnce(Permit<'_>) -> Result<T, E>,
+    {
+        self.execute_inner(req, Some(titles), effect)
+    }
+
+    fn execute_inner<T, E, F>(
+        &self,
+        req: &Request<'_>,
+        titles: Option<&dyn TitleSource>,
+        effect: F,
+    ) -> Result<Executed<T, E>, Refusal>
+    where
+        F: FnOnce(Permit<'_>) -> Result<T, E>,
+    {
         let digests = Digests::of(req.decision, req.action, req.token_id);
         let now = self.clock(req.now_unix_ms);
-        let checked = check::run(self.keys, self.revocations, req, now)
+        let checked = check::run(self.keys, self.revocations, req, now, titles)
             .map_err(|code| self.refuse(code, now, &digests))?;
         let intent = audit::intent(self.audit, &checked, now, &digests)
             .map_err(|_| self.refuse(Code::AuditUnavailable, now, &digests))?;

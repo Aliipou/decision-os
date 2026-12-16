@@ -127,6 +127,11 @@ negation is over the absence of an owner, and its only consequence is DEFER, nev
 Destroying or rewriting a title is a layer 0 violation (`forbidden_op(destroy_title)`).
 Disputed resources (`disputed(R)`) are frozen: `deny(0, R, *)` until an arbiter's verdict.
 
+Implementation (workstream F, `crates/dos-registry`, `design/registry.md`): titles are derived
+only from a closed list of signed evidence records; a disputed object is DEFER (not `deny`,
+see ESCALATION E-REG-2); there is no `default_heir` (E-REG-3); commons objects are never held
+exclusively; look-through ends at living human roots. Lean: `CoreV2.lean` part 3 (`reg_*`).
+
 ### 4.3 Joint ownership and groups (F3)
 
 Every co-owner of every touched resource must consent or be the principal (default
