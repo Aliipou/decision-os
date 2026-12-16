@@ -2074,8 +2074,8 @@ inductive COut
 def decideN (W : CWorld) (rd : CReq → Terms → Manifest → Option Nat) (req : CReq)
     (n : NeedsV2) (t : Int) : COut :=
     if n.rclass = .inalienable then .deny .inalienable
-    else if W.current = false then .defer .stale
     else if ∃ q, q ∈ needed n ∧ InalSigned W req q.1 then .deny .inalienable
+    else if W.current = false then .defer .stale
     else if ∀ q, q ∈ needed n → PersonOK W rd req n q t then .allow
     else if ∃ q, q ∈ needed n ∧ ¬ PersonOK W rd req n q t ∧ DisavowedReached W rd req n q t
       then .defer .disavowed
@@ -2104,12 +2104,12 @@ theorem decideC_allow_iff (W : CWorld) (rd : CReq → Terms → Manifest → Opt
     by_cases h1 : n.rclass = .inalienable
     · rw [ite_eq_left h1] at h; cases h
     rw [ite_eq_right h1] at h
-    by_cases h2 : W.current = false
-    · rw [ite_eq_left h2] at h; cases h
-    rw [ite_eq_right h2] at h
     by_cases h3 : ∃ q, q ∈ needed n ∧ InalSigned W req q.1
     · rw [ite_eq_left h3] at h; cases h
     rw [ite_eq_right h3] at h
+    by_cases h2 : W.current = false
+    · rw [ite_eq_left h2] at h; cases h
+    rw [ite_eq_right h2] at h
     by_cases h4 : ∀ q, q ∈ needed n → PersonOK W rd req n q t
     · refine ⟨?_, ?_, fun q hq hi => h3 ⟨q, hq, hi⟩, h4⟩
       · cases hr : n.rclass
@@ -2124,18 +2124,20 @@ theorem decideC_allow_iff (W : CWorld) (rd : CReq → Terms → Manifest → Opt
     have e1 : ¬ n.rclass = .inalienable := by rw [h1]; decide
     have e2 : ¬ W.current = false := by rw [h2]; decide
     have e3 : ¬ ∃ q, q ∈ needed n ∧ InalSigned W req q.1 := fun ⟨q, hq, hi⟩ => h3 q hq hi
-    rw [ite_eq_right e1, ite_eq_right e2, ite_eq_right e3, ite_eq_left h4]
+    rw [ite_eq_right e1, ite_eq_right e3, ite_eq_right e2, ite_eq_left h4]
 
 theorem cv2_needs_unknown_defers (W : CWorld) (rd : CReq → Terms → Manifest → Option Nat)
     (req : CReq) (t : Int) : decideC W rd req none t = .defer .needsUnknown := rfl
 
 theorem cv2_stale_defers (W : CWorld) (rd : CReq → Terms → Manifest → Option Nat)
-    (req : CReq) (n : NeedsV2) (t : Int) (h1 : n.rclass = .waivable) (h : W.current = false) :
+    (req : CReq) (n : NeedsV2) (t : Int) (h1 : n.rclass = .waivable)
+    (hi : ∀ q, q ∈ needed n → ¬ InalSigned W req q.1) (h : W.current = false) :
     decideC W rd req (some n) t = .defer .stale := by
   have e1 : ¬ n.rclass = .inalienable := by rw [h1]; decide
+  have e3 : ¬ ∃ q, q ∈ needed n ∧ InalSigned W req q.1 := fun ⟨q, hq, h'⟩ => hi q hq h'
   rw [decideC_some]
   unfold decideN
-  rw [ite_eq_right e1, ite_eq_left h]
+  rw [ite_eq_right e1, ite_eq_right e3, ite_eq_left h]
 
 /-- An action touching an inalienable right is DENY, whatever consents exist. -/
 theorem cv2_inalienable_action_denied (W : CWorld) (rd : CReq → Terms → Manifest → Option Nat)
@@ -2147,16 +2149,16 @@ theorem cv2_inalienable_action_denied (W : CWorld) (rd : CReq → Terms → Mani
 
 /-- A consent that touches an inalienable right (tagged so, not terminable at will, or whose
     manifest waives such a right), signed by a needed person, makes the action DENY, even when
-    every needed person also holds a valid consent. -/
+    every needed person also holds a valid consent, and even when a source is stale (a
+    corrupt record elsewhere cannot hide a verified waiver behind a DEFER). -/
 theorem cv2_inalienable_record_denied (W : CWorld) (rd : CReq → Terms → Manifest → Option Nat)
-    (req : CReq) (n : NeedsV2) (t : Int) (h1 : n.rclass = .waivable) (h2 : W.current = true)
+    (req : CReq) (n : NeedsV2) (t : Int) (h1 : n.rclass = .waivable)
     (q : Nat × Bool) (hq : q ∈ needed n) (hi : InalSigned W req q.1) :
     decideC W rd req (some n) t = .deny .inalienable := by
   have e1 : ¬ n.rclass = .inalienable := by rw [h1]; decide
-  have e2 : ¬ W.current = false := by rw [h2]; decide
   rw [decideC_some]
   unfold decideN
-  rw [ite_eq_right e1, ite_eq_right e2, ite_eq_left ⟨q, hq, hi⟩]
+  rw [ite_eq_right e1, ite_eq_left ⟨q, hq, hi⟩]
 
 theorem cv2_allow_person (W : CWorld) (rd : CReq → Terms → Manifest → Option Nat) (req : CReq)
     (n : NeedsV2) (t : Int) (h : decideC W rd req (some n) t = .allow) (q : Nat × Bool)
@@ -2472,6 +2474,9 @@ theorem v_cv2_inalienable :
         (some needsW) 50 = .deny .inalienable ∧
       decideC { worldW with consents := [conW, { conW with rclass := .inalienable }] } rdW reqW
         (some needsW) 50 = .deny .inalienable ∧
+      -- a stale source does not hide a verified waiver
+      decideC { worldW with current := false, consents := [{ conW with atWill := false }] }
+        rdW reqW (some needsW) 50 = .deny .inalienable ∧
       -- an unsigned waiver does not deny (no DoS by injecting records)
       decideC { worldW with consents := [{ conW with signer := 13, rclass := .inalienable }, conW] }
         rdW reqW (some needsW) 50 = .allow := by decide

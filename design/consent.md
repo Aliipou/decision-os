@@ -49,15 +49,16 @@ much, never allow more than the policy and the authority already do.
 | 1 | the action has no kernel fingerprint | `DENY(malformed_request)` |
 | 2 | no attested requirement (`Needs` absent) | `DEFER(consent_needs_unknown)` |
 | 3 | the action touches the inalienable class | `DENY(inalienable_right)` |
-| 4 | a blocking source not current or unreadable | `DEFER(consent_sources_stale)` |
-| 5 | a needed person signed a record bound to this request that touches an inalienable right | `DENY(inalienable_right)` |
+| 4 | a needed person signed a record bound to this request that touches an inalienable right | `DENY(inalienable_right)` |
+| 5 | a blocking source not current or unreadable | `DEFER(consent_sources_stale)` |
 | 6 | a needed person has no valid record; one reached the disavowal check | `DEFER(consent_disavowed)` |
 | 7 | a needed person has no valid record | `DEFER(consent_missing)` with a typed detail |
 | 8 | otherwise | `ALLOW`, naming the consents relied on |
 
 The gate reads every record of every needed person before it applies rows 4 to 8, so the
-verdict does not depend on the order of persons or records (review round 1; E-B7 asks
-whether row 5 should move before row 4).
+verdict does not depend on the order of persons or records (review round 1). A verified,
+bound waiver is decisive whatever else is unreadable: row 4 (waiver) comes before row 5
+(stale), owner decision E-B7 (2026-12-17); the Lean `decideN` has the same order.
 
 Needed persons: owners of touched resources other than the principal; for an irreversible action
 also the principal, per-act only (core 4.3). The validity rule of one record is section 3 of the

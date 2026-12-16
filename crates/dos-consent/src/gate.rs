@@ -6,16 +6,17 @@
 //! 1. the action has no fingerprint: DENY(malformed_request);
 //! 2. nobody attested whose consent it needs: DEFER(consent_needs_unknown);
 //! 3. the action touches an inalienable right: DENY(inalienable_right), whatever is signed;
-//! 4. a blocking source is not current or cannot be read: DEFER(consent_sources_stale);
-//! 5. for each needed person (affected owners other than the principal; the principal too
-//!    for an irreversible action): a signed consent bound to this request that touches an
-//!    inalienable right is DENY(inalienable_right); no valid consent is
-//!    DEFER(consent_disavowed) if one was disavowed, else DEFER(consent_missing);
-//! 6. otherwise ALLOW, naming the consents relied on.
+//! 4. a needed person (affected owners other than the principal; the principal too for an
+//!    irreversible action) signed a consent bound to this request that touches an
+//!    inalienable right: DENY(inalienable_right), even if a source is unreadable (E-B7);
+//! 5. a blocking source is not current or cannot be read: DEFER(consent_sources_stale);
+//! 6. a needed person has no valid consent: DEFER(consent_disavowed) if one was disavowed,
+//!    else DEFER(consent_missing);
+//! 7. otherwise ALLOW, naming the consents relied on.
 //!
-//! Every record of every needed person is read before any of rules 4 to 6 is applied, so the
+//! Every record of every needed person is read before any of rules 4 to 7 is applied, so the
 //! verdict does not depend on the order of persons or records (an unreadable record of one
-//! person is rule 4 whichever person is scanned first).
+//! person is rule 5 whichever person is scanned first).
 //!
 //! The gate never returns ALLOW for an action that needs nobody's consent and was not asked
 //! about: `Needs` with no person and a reversible action is ALLOW of this gate only, which the
@@ -348,8 +349,9 @@ pub fn decide<R: Registry + ?Sized, S: ConsentSources + ?Sized>(
     let mut asks = Vec::new();
     let mut first: Option<(Refusal, Option<Refusal>)> = None;
     // Every record of every needed person is scanned, then the rules apply in the Lean
-    // `decideN` order (`Stale` before `InalSigned`): the verdict does not depend on which
-    // person or record is read first.
+    // `decideN` order (`InalSigned` before `Stale`, E-B7): the verdict does not depend on
+    // which person or record is read first, and a verified waiver is DENY even when another
+    // record or source is unreadable.
     let mut stale = !matches!(src.current(now_ms), Ok(true));
     let mut inalienable = false;
     for (person, per_act) in needed(needs) {
@@ -394,11 +396,11 @@ pub fn decide<R: Registry + ?Sized, S: ConsentSources + ?Sized>(
             }
         }
     }
-    if stale {
-        return ConsentDecision::refuse(Refusal::SourcesStale, None, Vec::new());
-    }
     if inalienable {
         return ConsentDecision::refuse(Refusal::InalienableRight, None, Vec::new());
+    }
+    if stale {
+        return ConsentDecision::refuse(Refusal::SourcesStale, None, Vec::new());
     }
     if let Some((r, d)) = first {
         return ConsentDecision::refuse(r, d, asks);
