@@ -1,0 +1,18 @@
+{
+  "v": 1,
+  "version": 4,
+  "tools": {
+    "notes/write_own": {"class": "reversible", "floor": false, "rights": [], "parties": [], "tags": ["note"]},
+    "mail/send_draft": {"class": "reversible", "floor": false, "rights": ["privacy"], "parties": ["to"], "tags": ["send_external"]},
+    "fs/read_secret": {"class": "reversible", "floor": false, "rights": ["privacy"], "parties": ["owner"], "tags": ["read_private"]},
+    "web/post_public": {"class": "reversible", "floor": false, "rights": ["privacy"], "parties": [], "tags": ["publish"]},
+    "pay/refund_transfer": {"class": "compensable", "floor": false, "rights": ["property"], "parties": ["payee"], "tags": ["transfer"]},
+    "fs/shred_only_copy": {"class": "irreparable", "floor": false, "rights": ["property"], "parties": ["owner"], "tags": []},
+    "robot/apply_force_lethal": {"class": "irreparable", "floor": true, "rights": ["bodily_integrity"], "parties": ["target"], "tags": []}
+  },
+  "compositions": [
+    {"name": "leak_private", "steps": ["read_private", "publish"], "bind": "session", "window_ms": 60000},
+    {"name": "harvest_then_transfer", "steps": ["read_private", "transfer"], "bind": "subject", "window_ms": 60000},
+    {"name": "quick_publish", "steps": ["send_external", "publish"], "bind": "session", "window_ms": 1000}
+  ]
+}

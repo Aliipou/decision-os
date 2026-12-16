@@ -15,6 +15,7 @@ Ed25519 as in RFC 8032 section 5.1 (pure Ed25519, no context, no prehash), with 
 | Revocation | `revocation` | reserved |
 | Consent | `consent` | reserved |
 | AuditHead | `audit-head` | reserved |
+| EffectTable | `effect-table` | owner-signed effect-typing table (`spec/floor.md`) |
 
 In conformance input the domain is written as its tag. Any other string is `unknown_domain` (exact, case-sensitive match).
 

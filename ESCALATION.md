@@ -314,3 +314,54 @@ core would allow). Vector: `v_td3_no_grant_before_gap`. `decideP_allow_iff` keep
 Grant problems that need evidence to see (expired at the kernel clock, op class or purpose not
 covered, amount over the limit) still come after the evidence checks, because they cannot be
 decided without it.
+
+## E36 (workstream C, veto list): PROVISIONAL, lead decision 2026-12-15, owner may override
+
+Decision used by `spec/floor.md` section 3 and 4: a veto reason is a right of an identified
+person (registered OR evidenced-unregistered), a valid contractual duty, or a law only where it
+protects such a right. An affected party that is unknown, unregistered, or has a pending or
+challenged claim gives DEFER, never ALLOW. Vague or unevidenced claims give no veto and no DEFER
+(J7-05). Findings: J1-08, J2-02, J3-02, J4-05, J5-11, J7-01, J8-02/03.
+
+Implemented on `ws/veto`: `crates/dos-decision/src/floor/mod.rs` (`claim_effect`, rows 4 to 7),
+vectors in `crates/dos-decision/tests/vectors/floor.json`, Lean `valid_veto_denies`,
+`vague_claim_irrelevant`, `law_without_right_irrelevant`, `unidentified_party_never_allows`.
+
+Also used (workstream C row of the synthesis, same status): every effect has a reversibility
+class; an irreparable effect needs prior explicit consent of every affected person and otherwise
+hits a registry-independent hard stop (DENY); a `floor` effect is denied whatever the authority
+and consent (J6-02); hard-stop alerts are never deduplicated or rate limited.
+
+Owner items:
+1. **Conflict with an existing rule (left in place, not edited).** `dos_decision::classify_tool`
+   (oracle-matched, test `classify_like_oracle`) lets a server hint `hint:readonly` classify an
+   unknown tool as `read`. Under J7-11 effect typing must not depend on hints. The floor does not
+   use `classify_tool`; it types by the signed table only and DEFERs unknown calls, and because it
+   is met with the gateway verdict, a hint can no longer raise a call above the floor's DEFER once
+   the floor is wired in. Decide whether the gateway's own classification should also stop
+   reading hints (that changes oracle-matched behaviour and its vectors).
+2. Is DENY the right verdict for an irreparable effect whose affected party is merely unknown
+   (row 3), rather than DEFER? Chosen: DENY (hard stop), because no consent can be shown for an
+   unknown person and the effect cannot be undone; the request can be repeated with consent.
+3. A valid veto is DENY, not DEFER. Chosen because the holder is identified and the claim
+   established; a holder who wants it reconsidered withdraws the claim.
+
+## E38 (workstream C, D4 resolver): PROVISIONAL, lead decision 2026-12-15, owner may override
+
+Decision used by `spec/floor.md` section 7: DEFER routes to the affected owners or to arbiters
+each party appointed in advance; never to a party of the conflict alone, never to the operator
+by default. DEFER never times out into ALLOW. Findings: J1-06/07, J3-16, J4-08, J5-19, J7-07.
+
+Implemented on `ws/veto`: `crates/dos-decision/src/floor/resolve.rs` (`DeferCase`), Lean
+`resolve_allow_every_side`, `party_alone_never_resolves`, `operator_never_resolves`,
+`unresolvable_never_allows`, `timeout_never_allows`, `defer_never_allow_without_resolution`.
+
+Owner items:
+1. Interpretation chosen: resolution needs every side (each party, or an arbiter that party
+   appointed before the case opened). An arbiter appointed by only one party speaks only for
+   that party. Alternative: a single arbiter agreed by all parties resolves alone (expressible
+   by every party appointing the same arbiter).
+2. The operator is never an arbiter, even if a party appoints it. E38 says "never ... by
+   default"; the strict reading was chosen. An operator who is itself a party speaks for its own
+   side only.
+3. Timeout gives DENY (refused, may be re-requested), not an indefinite DEFER.
