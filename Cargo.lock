@@ -309,7 +309,6 @@ dependencies = [
  "dos-core",
  "dos-pep",
  "proptest",
- "sha2",
 ]
 
 [[package]]

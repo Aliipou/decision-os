@@ -18,13 +18,13 @@ use dos_authority::cap::{Right, RightSet, SignedCapability};
 use dos_authority::mint::{Grant, delegate, issue_root};
 use dos_authority::{
     Accepted, Attestors, BuiltinPdp, Determination, DisqualificationNotice, OwnerKind, Record,
-    SignedDisqualification, SignedRevocation, TrustAnchor, TrustAnchors,
+    SignedDisqualification, SignedRevocation, SignedRotation, TrustAnchor, TrustAnchors,
 };
 use dos_core::canon::{Value, parse_strict};
 use dos_core::sign::SigningKey;
 use dos_core::store::{
-    AuditReceipt, AuditSink, KeyStore, RevocationSource, Spend, SpentStore, StalenessBound,
-    StoreError,
+    AuditReceipt, AuditSink, KeyStore, RevocationFreshness, RevocationSource, Spend, SpentStore,
+    StalenessBound, StoreError,
 };
 use dos_core::verdict::Verdict;
 use dos_kernel::{
@@ -223,7 +223,7 @@ fn disqualify(reg: &RevocationRegistry, who: &SigningKey) {
             determination: Determination::Disqualify,
             subject: who.kid(),
             evidence: [3; 32],
-            at_ms: NOW,
+            at_ms: NOW + i64::from(who.kid().to_bytes()[0]),
         },
         &[&att(1), &att(2)],
     )
@@ -487,11 +487,14 @@ fn records_survive_a_restart() {
     let p = tmp("restart");
     let c = chain();
     {
-        let reg = RevocationRegistry::open(&p, Some(attestors()), None).unwrap();
+        let reg =
+            RevocationRegistry::open_with(&p, Some(attestors()), Some(Arc::new(RootKeys)), None)
+                .unwrap();
         revoke(&reg, &key(1), &c, 2);
         disqualify(&reg, &key(4));
     }
-    let reg = RevocationRegistry::open(&p, Some(attestors()), None).unwrap();
+    let reg = RevocationRegistry::open_with(&p, Some(attestors()), Some(Arc::new(RootKeys)), None)
+        .unwrap();
     assert_eq!(reg.revocation_epoch(), Ok(2));
     assert_eq!(
         mint(&minter(), &c, &reg, 1).unwrap_err(),
@@ -505,14 +508,14 @@ fn an_altered_file_refuses_to_open() {
     let p = tmp("altered");
     let c = chain();
     {
-        let reg = RevocationRegistry::open(&p, None, None).unwrap();
+        let reg = RevocationRegistry::open_with(&p, None, Some(Arc::new(RootKeys)), None).unwrap();
         revoke(&reg, &key(1), &c, 2);
     }
     let good = std::fs::read(&p).unwrap();
     // Unterminated last record (a torn write).
     std::fs::write(&p, &good[..good.len() - 1]).unwrap();
     assert!(matches!(
-        RevocationRegistry::open(&p, None, None),
+        RevocationRegistry::open_with(&p, None, Some(Arc::new(RootKeys)), None),
         Err(RegistryError::Corrupt(_))
     ));
     // The same record twice.
@@ -520,7 +523,7 @@ fn an_altered_file_refuses_to_open() {
     twice.extend_from_slice(&good);
     std::fs::write(&p, &twice).unwrap();
     assert!(matches!(
-        RevocationRegistry::open(&p, None, None),
+        RevocationRegistry::open_with(&p, None, Some(Arc::new(RootKeys)), None),
         Err(RegistryError::Corrupt(_))
     ));
     // A flipped byte.
@@ -529,11 +532,11 @@ fn an_altered_file_refuses_to_open() {
     flipped[i] = b'\'';
     std::fs::write(&p, &flipped).unwrap();
     assert!(matches!(
-        RevocationRegistry::open(&p, None, None),
+        RevocationRegistry::open_with(&p, None, Some(Arc::new(RootKeys)), None),
         Err(RegistryError::Corrupt(_))
     ));
     std::fs::write(&p, &good).unwrap();
-    assert!(RevocationRegistry::open(&p, None, None).is_ok());
+    assert!(RevocationRegistry::open_with(&p, None, Some(Arc::new(RootKeys)), None).is_ok());
 }
 
 #[test]
@@ -542,7 +545,8 @@ fn a_stale_replica_refuses_minting_and_spending() {
     let c = chain();
     let upstream = RevocationRegistry::in_memory(None, None);
     revoke(&upstream, &key(1), &c, 2);
-    let replica = RevocationRegistry::in_memory(None, None);
+    let replica = RevocationRegistry::in_memory(None, None).with_keys(Arc::new(RootKeys));
+    replica.observe_now(NOW);
     let bounded = StalenessBound::new(&replica, 5_000);
     // Never synced: stale.
     assert_eq!(
@@ -563,6 +567,7 @@ fn a_stale_replica_refuses_minting_and_spending() {
     );
     // Past the bound with no new sync: refused whatever the state.
     let later = RevocationRegistry::in_memory(None, None);
+    later.observe_now(NOW);
     later.mark_synced(NOW - 5_002);
     let (d, action) = mint(&m, &c, &RevocationRegistry::in_memory(None, None), 4).unwrap();
     assert_eq!(
@@ -582,7 +587,7 @@ fn a_stale_replica_refuses_minting_and_spending() {
 fn a_replica_does_not_take_an_unverifiable_reinstatement() {
     let upstream = RevocationRegistry::in_memory(Some(attestors()), None);
     disqualify(&upstream, &key(2));
-    let replica = RevocationRegistry::in_memory(None, None);
+    let replica = RevocationRegistry::in_memory(Some(attestors()), None);
     for r in upstream.records().unwrap() {
         replica.ingest(r).unwrap();
     }
@@ -604,4 +609,213 @@ fn a_replica_does_not_take_an_unverifiable_reinstatement() {
             .is_err()
     );
     assert_eq!(replica.any_disqualified(&[kid(&key(2))], NOW), Ok(true));
+}
+
+// ---- review fixes (RV-1 .. RV-4 and extras) ----
+
+fn anchor_record(by: &SigningKey, target: &SignedCapability) -> Record {
+    Record::Anchor {
+        notice: SignedRevocation::issue(by, target.id(), NOW).unwrap(),
+    }
+}
+
+#[test]
+fn ingest_applies_the_live_rules_to_every_record_kind() {
+    let c = chain();
+    let replica =
+        RevocationRegistry::in_memory(Some(attestors()), None).with_keys(Arc::new(RootKeys));
+    replica.observe_now(NOW);
+    // A genuine anchor record is taken; one signed by a non-anchor is not.
+    assert!(matches!(
+        replica.ingest(anchor_record(&root(), &c[2])),
+        Ok(Accepted::Appended(1))
+    ));
+    assert!(matches!(
+        replica.ingest(anchor_record(&key(1), &c[1])),
+        Err(RegistryError::Refused(_))
+    ));
+    // A holder record whose signer is below the target is refused, even over ingest.
+    let n = SignedRevocation::issue(&key(2), c[1].id(), NOW).unwrap();
+    assert!(
+        replica
+            .ingest(Record::Holder {
+                notice: n,
+                chain: c[..2].to_vec()
+            })
+            .is_err()
+    );
+    // Without anchor keys a replica takes no anchor or holder record at all.
+    let bare = RevocationRegistry::in_memory(Some(attestors()), None);
+    assert!(bare.ingest(anchor_record(&root(), &c[2])).is_err());
+    assert_eq!(bare.revocation_epoch(), Ok(0));
+}
+
+#[test]
+fn ingest_refuses_a_replayed_determination() {
+    let upstream = RevocationRegistry::in_memory(Some(attestors()), None);
+    let det = |d, at| {
+        SignedDisqualification::issue(
+            DisqualificationNotice {
+                determination: d,
+                subject: key(2).kid(),
+                evidence: [1; 32],
+                at_ms: at,
+            },
+            &[&att(1), &att(2)],
+        )
+        .unwrap()
+    };
+    let r1 = det(Determination::Reinstate, NOW + 1);
+    upstream
+        .attest(det(Determination::Disqualify, NOW))
+        .unwrap();
+    upstream.attest(r1.clone()).unwrap();
+    upstream
+        .attest(det(Determination::Disqualify, NOW + 2))
+        .unwrap();
+    let replica = RevocationRegistry::in_memory(Some(attestors()), None);
+    for r in upstream.records().unwrap() {
+        replica.ingest(r).unwrap();
+    }
+    assert_eq!(
+        replica.ingest(Record::Attested { determination: r1 }),
+        Err(RegistryError::Refused(
+            dos_authority::AuthorityError::StaleDetermination
+        ))
+    );
+    assert_eq!(replica.any_disqualified(&[kid(&key(2))], NOW), Ok(true));
+}
+
+#[test]
+fn a_sync_time_ahead_of_the_local_clock_is_clamped_and_audited() {
+    let log = Arc::new(Log::default());
+    let reg = RevocationRegistry::in_memory(None, Some(log.clone()));
+    reg.observe_now(NOW);
+    reg.mark_synced(NOW + 1_000_000);
+    assert_eq!(reg.synced_at_ms(), Ok(NOW));
+    let e = log.entries.lock().unwrap().clone();
+    assert_eq!(e.len(), 1);
+    assert!(
+        String::from_utf8(e[0].clone())
+            .unwrap()
+            .contains("revocation_sync_clamped")
+    );
+    // Fresh now, stale once the local clock is past the bound.
+    let b = StalenessBound::new(&reg, 1_000);
+    assert!(b.any_revoked(&["x".into()], NOW + 1_000).is_ok());
+    assert!(b.any_revoked(&["x".into()], NOW + 1_001).is_err());
+    // Within the clock it is taken as is.
+    reg.observe_now(NOW + 5_000);
+    reg.mark_synced(NOW + 4_000);
+    assert_eq!(reg.synced_at_ms(), Ok(NOW + 4_000));
+}
+
+#[test]
+fn the_minter_clock_never_goes_back() {
+    let m = minter();
+    let reg = RevocationRegistry::in_memory(None, None);
+    let issued = |d: &Minted| {
+        let Value::Object(f) = parse_strict(&d.decision).unwrap() else {
+            panic!()
+        };
+        match &f.iter().find(|(k, _)| k == "issued_at_ms").unwrap().1 {
+            Value::Number(n) => n.get() as i64,
+            _ => panic!(),
+        }
+    };
+    let later = m
+        .mint_with_chain(
+            &proposal(),
+            &[],
+            None,
+            &[],
+            &[1; 16],
+            &[1; 16],
+            NOW + 60_000,
+            &chain(),
+            &BuiltinPdp::new(Vec::new(), false),
+            &Anchors,
+            &reg,
+        )
+        .unwrap();
+    let Decided::Minted(later) = later.decided else {
+        panic!()
+    };
+    // A rolled-back clock: the decision is still issued at the high-water time.
+    let (back, _) = mint(&m, &chain(), &reg, 2).unwrap();
+    assert_eq!(issued(&later), NOW + 60_000);
+    assert_eq!(issued(&back), NOW + 60_000);
+}
+
+#[test]
+fn the_audit_log_holds_the_chain_head() {
+    let log = Arc::new(Log::default());
+    let p = tmp("head");
+    let c = chain();
+    let reg = RevocationRegistry::open_with(
+        &p,
+        Some(attestors()),
+        Some(Arc::new(RootKeys)),
+        Some(log.clone()),
+    )
+    .unwrap();
+    revoke(&reg, &key(1), &c, 2);
+    disqualify(&reg, &key(4));
+    let head = dos_core::sign::hex_encode(&reg.head().unwrap());
+    let last = String::from_utf8(log.entries.lock().unwrap().last().unwrap().clone()).unwrap();
+    assert!(
+        last.contains(&format!(r#""entry_sha256":"{head}""#)),
+        "{last}"
+    );
+    drop(reg);
+    // Cutting the last line leaves a valid shorter chain whose head no longer matches the
+    // audit log: detectable against it (and owner replicas), not from the file alone.
+    let bytes = std::fs::read(&p).unwrap();
+    let cut = bytes[..bytes.len() - 1]
+        .iter()
+        .rposition(|b| *b == b'\n')
+        .unwrap()
+        + 1;
+    std::fs::write(&p, &bytes[..cut]).unwrap();
+    let reopened =
+        RevocationRegistry::open_with(&p, Some(attestors()), Some(Arc::new(RootKeys)), None)
+            .unwrap();
+    assert_ne!(dos_core::sign::hex_encode(&reopened.head().unwrap()), head);
+    drop(reopened);
+    // Removing the FIRST line breaks the chain: refused.
+    let first = bytes.iter().position(|b| *b == b'\n').unwrap() + 1;
+    std::fs::write(&p, &bytes[first..]).unwrap();
+    assert!(matches!(
+        RevocationRegistry::open_with(&p, Some(attestors()), Some(Arc::new(RootKeys)), None),
+        Err(RegistryError::Corrupt(_))
+    ));
+}
+
+#[test]
+fn rotation_survives_a_restart() {
+    let p = tmp("rotate");
+    let new_set = || {
+        dos_authority::Attestors::new(vec![att(3).verifying_key(), att(4).verifying_key()], 2)
+            .unwrap()
+    };
+    {
+        let reg = RevocationRegistry::open_with(&p, Some(attestors()), None, None).unwrap();
+        reg.rotate(SignedRotation::issue(new_set(), 1, &[&att(1), &att(2)]).unwrap())
+            .unwrap();
+        let d = SignedDisqualification::issue(
+            DisqualificationNotice {
+                determination: Determination::Disqualify,
+                subject: key(7).kid(),
+                evidence: [2; 32],
+                at_ms: NOW,
+            },
+            &[&att(3), &att(4)],
+        )
+        .unwrap();
+        reg.attest(d).unwrap();
+    }
+    // Reopened from the GENESIS set: the rotation in the file brings it to the new set.
+    let reg = RevocationRegistry::open_with(&p, Some(attestors()), None, None).unwrap();
+    assert_eq!(reg.any_disqualified(&[kid(&key(7))], NOW), Ok(true));
+    assert_eq!(reg.revocation_epoch(), Ok(2));
 }

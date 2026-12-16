@@ -59,6 +59,9 @@ pub enum AuthorityError {
     /// A disqualification has fewer than `threshold` valid signatures from distinct
     /// configured attestors, or the attestor set itself is malformed.
     AttestationInsufficient,
+    /// A determination not newer than the subject's last accepted one, a rotation out of
+    /// sequence, or a record that does not chain to the log head: a replay.
+    StaleDetermination,
     // ---- owner domain ----
     /// The anchor is a machine: a machine is never a root.
     MachineRoot,
@@ -113,6 +116,7 @@ impl AuthorityError {
             AuthorityError::TargetNotInChain => "target_not_in_chain",
             AuthorityError::RevokerNotAncestor => "revoker_not_ancestor",
             AuthorityError::AttestationInsufficient => "attestation_insufficient",
+            AuthorityError::StaleDetermination => "stale_determination",
             AuthorityError::MachineRoot => "machine_root",
             AuthorityError::EmptyDomain => "empty_domain",
             AuthorityError::BadDomain => "bad_domain",

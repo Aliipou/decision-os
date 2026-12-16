@@ -11,6 +11,7 @@ use dos_authority::{
 };
 use dos_core::store::RevocationSource;
 use dos_core::verdict::Verdict;
+use std::sync::atomic::{AtomicI64, Ordering};
 
 use crate::{ActionBuilder, ActionBytes, AuthorityBinding, Decided, Kernel, KernelError, Proposal};
 
@@ -66,11 +67,26 @@ pub struct Minting {
 pub struct Minter<P> {
     kernel: Kernel,
     policy: P,
+    /// Highest `now` seen: time never goes backwards for this minter (a rolled-back
+    /// clock cannot re-open an expired or revoked window), as in the PEP.
+    high_water: AtomicI64,
 }
 
 impl<P: PolicySource> Minter<P> {
     pub fn new(kernel: Kernel, policy: P) -> Minter<P> {
-        Minter { kernel, policy }
+        Minter {
+            kernel,
+            policy,
+            high_water: AtomicI64::new(i64::MIN),
+        }
+    }
+
+    /// `now` raised to the highest time this minter has seen.
+    fn clock(&self, now: i64) -> i64 {
+        if !(0..=crate::MAX_SAFE_MS).contains(&now) {
+            return now; // refused as bad_time; must not poison the high-water mark
+        }
+        self.high_water.fetch_max(now, Ordering::SeqCst).max(now)
     }
 
     pub fn kid_hex(&self) -> String {
@@ -104,6 +120,7 @@ impl<P: PolicySource> Minter<P> {
         token: &[u8; 16],
         now_ms: i64,
     ) -> Result<Minting, MintError> {
+        let now_ms = self.clock(now_ms);
         let action = ActionBuilder::build(proposal, nonce).map_err(MintError::Kernel)?;
         let authority = self
             .policy
@@ -154,6 +171,7 @@ impl<P: PolicySource> Minter<P> {
         A: TrustAnchors + ?Sized,
         R: RevocationSource + ?Sized,
     {
+        let now_ms = self.clock(now_ms);
         let action = ActionBuilder::build(proposal, nonce).map_err(MintError::Kernel)?;
         let labels: Vec<&str> = proposal.labels.iter().map(String::as_str).collect();
         let request = AuthRequest {
