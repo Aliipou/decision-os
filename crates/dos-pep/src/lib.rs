@@ -111,6 +111,7 @@ impl<'a, K: KeyStore, R: RevocationSource, S: SpentStore, A: AuditSink> Pep<'a, 
         }
     }
 
+    // `now` must be the host clock.
     fn clock(&self, now: i64) -> i64 {
         if !check::in_range(now) {
             return now; // refused as bad_time; must not poison the high-water mark

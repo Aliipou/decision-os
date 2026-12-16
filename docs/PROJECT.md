@@ -129,7 +129,7 @@ The benchmark program is a throwaway outside the repo. It is not committed.
 |---|---|---|---|
 | Trusted core code lines | 1,500 | 1,514 | over by 14 |
 | Tests passing, Windows run | all | 629 of 634 | 5 environment failures (pass in Linux CI) |
-| Conformance vector files | n/a | 795 files, 941 named cases | see section 5 |
+| Conformance vector files | n/a | 796 files (2026-12-14) | see section 5 |
 | Kani harnesses | all prove | 20 (11 `dos-core`, 9 `dos-authority`) | all verify in CI |
 | Lean theorems | 0 `sorry`, standard axioms | 68 in 4 files | checked locally with Lean 4.36.0, CI pending |
 | Fuzz targets | build in CI | 5 written in `fuzz/` | build and CI run not verified (the audit target was never built, status/audit.md) |
@@ -151,10 +151,10 @@ from the oracle, the vector records both: `oracle_expected` and `expected`.
 | `meet` | 108 | the verdict lattice, parse, compose |
 | `jcs` | 106 | RFC 8785 canonical form |
 | `sign` | 84 | domain tags, `kid`, strict verification, small-order keys |
-| `llm` | 26 | model gateway rewrites |
+| `llm` | 27 | model gateway rewrites; a stream that is not UTF-8 is refused (the oracle relays it, ESCALATION E-SSE) |
 | `audit` | 16 | chain, truncation, fork, anchors |
 | `selftest` | 15 | the runner itself |
-| **Total** | **795** | |
+| **Total** | **796** | |
 
 Not yet covered: the `executor` area (every refusal of the PEP, KNOWN_GAPS CS-1), `mcp`,
 `fingerprint`, `authority`, `attenuation`, `guardrails`. The Rust adapter answers
