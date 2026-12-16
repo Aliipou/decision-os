@@ -204,9 +204,11 @@ structure Exit where
   time : Int
   deriving DecidableEq, Repr
 
+/-- A pledge is live at `t` if it is in its term and no exit of the same person from the
+    same scope falls in `[since, t]`. Rejoining takes a newer pledge of the person's own. -/
 abbrev Live (ps : List Pledge) (es : List Exit) (c s : Nat) (t : Int) (p : Nat) : Prop :=
-  (∃ x, x ∈ ps ∧ x.person = p ∧ x.scope = s ∧ x.constitution = c ∧ x.since ≤ t ∧ t < x.upto) ∧
-    ¬ ∃ e, e ∈ es ∧ e.person = p ∧ e.scope = s ∧ e.time ≤ t
+  ∃ x, x ∈ ps ∧ x.person = p ∧ x.scope = s ∧ x.constitution = c ∧ x.since ≤ t ∧ t < x.upto ∧
+    ¬ ∃ e, e ∈ es ∧ e.person = p ∧ e.scope = s ∧ x.since ≤ e.time ∧ e.time ≤ t
 
 def dedup : List Nat → List Nat
   | [] => []
@@ -241,21 +243,25 @@ theorem binds_only_members (ps : List Pledge) (es : List Exit) (c s : Nat) (t : 
   unfold Binds members at h
   exact of_decide_eq_true (List.mem_filter.1 h).2
 
-/-- Exit needs only the member's own record: once it is in the exit list, no pledge and no
-    other input keeps the member bound. -/
+/-- Exit needs only the member's own record: after it, the member is bound again only by a
+    pledge made later than the exit (which, on the wire, only the member can sign). -/
 theorem exit_unblockable (ps : List Pledge) (es : List Exit) (c s : Nat) (t : Int) (e : Exit)
-    (he : e ∈ es) (hs : e.scope = s) (ht : e.time ≤ t) : ¬ Binds ps es c s t e.person := by
-  intro hb
-  exact (binds_only_members ps es c s t e.person hb).2 ⟨e, he, rfl, hs, ht⟩
+    (he : e ∈ es) (hs : e.scope = s) (ht : e.time ≤ t) (hb : Binds ps es c s t e.person) :
+    ∃ x, x ∈ ps ∧ x.person = e.person ∧ e.time < x.since := by
+  obtain ⟨x, hx, hp, hsc, _, _, _, hno⟩ := binds_only_members ps es c s t e.person hb
+  refine ⟨x, hx, hp, ?_⟩
+  by_cases hlt : e.time < x.since
+  · exact hlt
+  · exact absurd ⟨e, he, rfl, hs, by omega, ht⟩ hno
 
 theorem exit_never_adds_members (ps : List Pledge) (es es' : List Exit) (c s : Nat) (t : Int)
     (p : Nat) (h : Binds ps (es' ++ es) c s t p) : Binds ps es c s t p := by
   unfold Binds members at h ⊢
   have ⟨hm, hl⟩ := List.mem_filter.1 h
-  have hl' := of_decide_eq_true hl
-  refine List.mem_filter.2 ⟨hm, decide_eq_true ⟨hl'.1, fun ⟨e, he, h1, h2, h3⟩ => ?_⟩⟩
-  exact hl'.2 ⟨e, List.mem_append_right _ he, h1, h2, h3⟩
-
+  obtain ⟨x, hx, h1, h2, h3, h4, h5, hno⟩ := of_decide_eq_true hl
+  refine List.mem_filter.2 ⟨hm, decide_eq_true ⟨x, hx, h1, h2, h3, h4, h5, ?_⟩⟩
+  intro ⟨e, he, e1, e2, e3, e4⟩
+  exact hno ⟨e, List.mem_append_right _ he, e1, e2, e3, e4⟩
 /-- The authority of a scope root is the count of live pledges. -/
 abbrev Authority (ps : List Pledge) (es : List Exit) (c s : Nat) (t : Int) (k : Nat) : Prop :=
   1 ≤ k ∧ k ≤ (members ps es c s t).length
@@ -402,7 +408,8 @@ def ps : List Pledge := [⟨1, 5, 77, 0, 100⟩, ⟨2, 5, 77, 0, 100⟩, ⟨3, 5
 
 theorem w_members :
     members ps [] 77 5 10 = [1, 2] ∧ members ps [⟨2, 5, 9⟩] 77 5 10 = [1] ∧
-      members ps [] 77 5 100 = [] := by decide
+      members ps [] 77 5 100 = [] ∧
+      members (ps ++ [⟨2, 5, 77, 20, 100⟩]) [⟨2, 5, 9⟩] 77 5 30 = [1, 2] := by decide
 example : Authority ps [] 77 5 10 2 := by decide
 example : ¬ Authority ps [⟨2, 5, 9⟩] 77 5 10 2 := by decide
 

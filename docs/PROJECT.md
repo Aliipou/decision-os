@@ -79,6 +79,7 @@ lines are everything under `tests/`. Tests are the results of one full workspace
 | `dos-ui` | loopback dashboard, approvals, shared home formats | 883 | 881 | 25 | 0 | 0 |
 | `dos-cli` | the `decision-os` binary | 396 | 959 | 16 | 0 | 0 |
 | `dos-conformance` | runs vectors against any adapter and diffs | 2,076 | 1,861 | 36 | 5 | 0 |
+| `dos-govern` | amendment bundles, votable domains, clarity gate, federation handshake, scopes, pledges, exit/export (workstream G, branch `ws/amend`, not in the totals) | see `status/amend.md` | | | | |
 | `dos-core-adapter` | Rust adapter for the conformance runner | 902 | 0 | 8 | 0 | 0 |
 | **Total** | | **16,648** | **17,907** | **629** | **5** | **8** |
 
@@ -169,6 +170,8 @@ selftest, audit, jcs, meet, sign, policy, llm and install (merged from `task/ada
 | `formal/authority/Authority.lean` | attenuation, delegation, expiry, epoch, revocation | 23 |
 | `formal/pep/Pep.lean` | verdict composition and one-time spend | 21 |
 | **Total (Lean 4.36.0)** | | **68** |
+
+Branch `ws/amend` adds `formal/core-v2/Amendment.lean` and `formal/core-v2/Federation.lean`, and pins the core: `scripts/entrenched_gate.py` checks the entrenched declarations and the `#print axioms` inventory of every core theorem (CI job `entrenched`, mutant script included). See `design/amendment.md` and `docs/RFC-PROCESS.md`.
 
 Plus 20 Kani harnesses on the real code (bounded), and Rocq/Iris models of the old
 delegation walk in `formal/iris/` (prior art, not built in CI).

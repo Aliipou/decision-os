@@ -285,6 +285,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "dos-govern"
+version = "0.1.0"
+dependencies = [
+ "dos-core",
+ "ed25519-dalek",
+ "proptest",
+ "sha2",
+]
+
+[[package]]
 name = "dos-install"
 version = "0.1.0"
 dependencies = [

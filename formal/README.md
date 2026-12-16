@@ -14,6 +14,8 @@ never edited to make something pass (RUST_REWRITE.md rule 7).
 | `audit/Audit.lean` | hash chain of `crates/dos-audit` | `append_valid`, `seq_eq_index`, `fork_free`, `valid_prefix`, `anchor_binds`, `truncation_visible` |
 | `audit/Verdict.lean` | `crates/dos-core/src/verdict.rs` | `meet_comm`, `meet_assoc`, `meet_idem`, `deny_absorbs`, `allow_identity`, `meet_permitting`, `composeWith_permitting`, `composeWith_rank`, `composeWith_deny`, `parse_other_is_deny` |
 | `core-v2/CoreV2.lean` | decision semantics of `spec/formal-core-v2.md` (a specification, not yet code) | `consistent`, `allow_has_positive_support`, `no_allow_from_empty_facts`, `silence_is_not_consent`, `allow_antitone`, `revocation_never_grants`, `deny_never_grants`, `coowner_never_grants`, `allow_respects_every_person`, `violation_never_chosen`, `chain_within_root`, `delegation_within_owner_rights`, `owner_cannot_delegate_forbidden`, `halt_when_nothing_permissible`, `layer0_frozen`, `witness_*` (full list in the file header) |
+| `core-v2/Amendment.lean` | derived-policy amendments, votable domains, rights clarity (`design/amendment.md`, `crates/dos-govern`) | `votable_rights_disjoint`, `right_needs_every_owner`, `admissible_core_denied`, `amendment_preserves_core`, `tighten_never_widens`, `no_widening_before_notice`, `vested_not_reduced`, `clarity_count_mono`, `transition_keeps_owners`, `w_*` |
+| `core-v2/Federation.lean` | handshake, nested scopes, pledges, exit, export, plural issuers (`design/federation.md`) | `mismatch_refuses`, `bilateral_same_transcript`, `one_interaction_per_handshake`, `local_rule_cannot_lower_floor`, `exit_unblockable`, `export_complete_*`, `no_single_authority`, `w_*` |
 | `authority/Authority.lean` | attenuation and delegation chain of `crates/dos-authority` | `attenuates_monotone`, `covers_trans`, `narrower_trans`, `chain_narrower_root`, `chain_narrower_ancestor`, `chain_delegate_on_parents`, `grants_within_root`, `expired_chain_invalid`, `revoked_chain_invalid`, `revoked_prefix_invalid`, `stale_epoch_invalid`, `empty_chain_invalid`, `empty_chain_grants_nothing`, `witness_*` |
 | `pep/Pep.lean` | verdict composition and one-time spend of `crates/dos-pep` | `final_rank_authority`, `final_rank_evaluator`, `final_rank_signed`, `final_permitting`, `final_allow_needs_authority`, `empty_evaluators_allow_needs_authority`, `second_spend_refused`, `step_held`, `held_after_trace`, `no_second_grant`, `effect_failure_irrelevant`, `store_down_refuses`, `witness_*`, `reuse_after_expiry_with_new_expiry` |
 
@@ -30,6 +32,8 @@ What each theorem group says, in one line:
 - Pep spend: a second spend of a token id is refused; once spent, a token stays spent or
   expired through any trace of later operations (garbage collection, failing effects, store
   errors, any clock values); the effect outcome never changes the spent set.
+
+The core files are pinned by `scripts/entrenched_gate.py` (entrenched declarations and the `#print axioms` inventory, `core-v2/entrenched.lock.json`); see `docs/RFC-PROCESS.md`.
 
 ## Kani harnesses (bounded, on the real code, `#[cfg(kani)]` next to the code)
 

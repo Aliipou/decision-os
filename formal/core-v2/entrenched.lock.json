@@ -896,7 +896,7 @@
         "Fed.Exit": "8e105ef489851c3c1a6f9d95f254ebfe6aa5e4cec6cd7aeeb42805fee649cdf8",
         "Fed.HS": "6bc3e2bd564ee68a39b749b7e82e7d31eb0fe6639bb6a32b6a0bf8f12f058658",
         "Fed.Hello": "d9cab402c4c206b8a29d27f10aae2a95ecb9589846a6393023510167945f80e7",
-        "Fed.Live": "0b9f0ebc246910155d4f9ab6a5f32af1c673b6b80c650786f2b66d809ba3edb7",
+        "Fed.Live": "015bf2bbea8d1d39f846874617b8291d2a18478f530841a62f44bb1119a27ebc",
         "Fed.Pledge": "6f8c6e75f2dd512611cf63de495a55ec0868f46f959997dece4a38df1a7623c8",
         "Fed.Refusal": "29809ce0bbd88ebfd95d5491430ad1668561e663f1be1515499682f5e26415c3",
         "Fed.Scope": "1eeac7e067bee383c200d552a61dd8d8d5d0cd3832d1eceae351e758fb3a2eab",
@@ -908,8 +908,8 @@
         "Fed.binds_only_members": "a4253bfde8b6616f5bbf4df48b1357547f2aad1f541d58cc6566ab610ee9406f",
         "Fed.child_floor_contains_ancestor": "2452d196fb34eae6fe6d7e095f0e5a34085b7fda676f636e5a3c3151ed73a0d4",
         "Fed.dedup": "84de2f98d52e8f5456d673899d24d394807aa4d5026d53b38011c9d1e8812e8c",
-        "Fed.exit_never_adds_members": "00e3117dd88949871cec712b5e31d8756b69c190117c9552d0fba3ebc8333f4c",
-        "Fed.exit_unblockable": "2a87ae8737e6f78886205578ac5913c4c3d001b26afd0667378499a55fb37116",
+        "Fed.exit_never_adds_members": "6e726d16f1b6e4739088454c9b7537b6f4a11befc5172a4f887f98267691e2fe",
+        "Fed.exit_unblockable": "8c8425832f28174074f93a5889095ec8e0426ef0f9396a448968c3e4b1cf236e",
         "Fed.exportOf": "481aff794165431ff58961d31b8aecf2e3b970093ac2764d9db936869685407b",
         "Fed.export_complete_audit": "c77c4770a669983d69a556ce81f25e14379d43550762f7e6ad5026fb5ef56850",
         "Fed.export_complete_consents": "0a4f1c776e7a31e5d9bb2f33239443e8f4090bb76d327f6676ad904f0fd37f56",
@@ -958,6 +958,8 @@
           "propext"
         ],
         "Fed.exit_unblockable": [
+          "Classical.choice",
+          "Quot.sound",
           "propext"
         ],
         "Fed.export_complete_audit": [

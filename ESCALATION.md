@@ -314,3 +314,50 @@ core would allow). Vector: `v_td3_no_grant_before_gap`. `decideP_allow_iff` keep
 Grant problems that need evidence to see (expired at the kernel clock, op class or purpose not
 covered, amount over the limit) still come after the evidence checks, because they cannot be
 decided without it.
+
+## E39, E42 (workstream G relies on them): PROVISIONAL, lead decision 2026-12-15, owner may override
+
+- **E42 amendment.** Axiom core closed; pinned `#print axioms` inventory; amendments are
+  conservative extensions only, with a machine-checked consistency witness; loosening
+  time-locked, tightening immediate; vested grants never reduced. Implemented by
+  `scripts/entrenched_gate.py` (CI) and `dos_govern::amend::verify` (runtime). Design:
+  `design/amendment.md`.
+- **E39 D1 scope.** Rights-clarity non-regression is a gate for amendments and registry
+  transitions (`policy::clarity_ok`, `clarity::check_transition`, Lean `ClarityOK`,
+  `TransitionOK`); agent actions are only ranked, as before.
+
+## E-G1 (workstream G): who may re-pin the entrenched core, and the merge order with A to F
+
+The lock `formal/core-v2/entrenched.lock.json` and `formal/core-v2/CONSTITUTION` pin the hashes
+of 62 entrenched declarations of `CoreV2.lean` (decision function, veto clauses, veto-reason
+list, consent and delegation rules) as they are on `task/td3-td8-td9`. Workstreams A (revocation),
+B (consent) and C (veto, E36) change some of these in parallel. When they merge, the
+`entrenched` CI job fails with `entrenched_changed` until the core is re-pinned
+(`python scripts/entrenched_gate.py pin --rfc RFC-NNNN`), which changes the constitution hash.
+
+Options: (1) merge A to F first, then this branch, re-pinned once as the genesis constitution
+(recommended: one constitution identity before any federation exists); (2) merge this first and
+re-pin per workstream (several identities before launch). Also: add the lock, `CONSTITUTION`
+and `scripts/entrenched_gate*.py` to CODEOWNERS / `check-protected.sh` (kit files, owner only)
+so a re-pin always needs the owner.
+
+## E-G2 (workstream G): export chain vs dos-audit
+
+`federation::export` uses its own entry-hash rule so an owner's export recomputes the chain while
+disclosing only commitments of other people's entries. `dos-audit` hashes every field of an entry
+(no per-entry content commitment), so an export of real `dos-audit` logs cannot hide other
+people's entries and still verify. Options: add a content commitment to `dos-audit` entries
+(workstream E, payload hash-commit separation, J5-22), or export `dos-audit` entries in full
+(discloses others). Recommended: the first, with workstream E.
+
+## E-G3 (workstream G): handshake and amendment vectors as a conformance area
+
+Vectors live in `crates/dos-govern/tests/vectors/` and run in `cargo test`. A conformance area
+needs both adapters (`rust-dos-core`, `oracle-decision-os-min`); the oracle has no such concept.
+Decide: new area with `unsupported_ok` for the oracle, or keep them crate-local.
+
+## E-G4 (workstream G): mutual-defence covenant (J2-14) not built
+
+Federation has handshake, scopes, pledges, exit, export, plural issuers. Propagating a verified
+violation finding across members and any duty to act are not built: by E37 the kernel never acts
+defensively or punitively, so this needs an owner decision on what (if anything) propagates.
