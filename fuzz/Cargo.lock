@@ -116,7 +116,16 @@ dependencies = [
  "curve25519-dalek",
  "dos-audit",
  "dos-core",
+ "dos-pep",
  "libfuzzer-sys",
+]
+
+[[package]]
+name = "dos-pep"
+version = "0.1.0"
+dependencies = [
+ "dos-core",
+ "sha2",
 ]
 
 [[package]]

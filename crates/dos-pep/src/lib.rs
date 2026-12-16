@@ -91,6 +91,17 @@ pub struct Executed<T, E> {
     pub outcome: Result<AuditReceipt, StoreError>,
 }
 
+/// The one-time spend (Lean `trySpend`): `Ok` only when the store says this call spent
+/// the token first; a replay, an invalid id and an unavailable store all refuse.
+fn spend_once<S: SpentStore>(spent: &S, token_id: &str, expires_at: i64) -> Result<(), Code> {
+    match spent.try_spend(token_id, expires_at) {
+        Ok(Spend::First) => Ok(()),
+        Ok(Spend::AlreadySpent) => Err(Code::AlreadySpent),
+        Err(StoreError::InvalidInput) => Err(Code::BadTokenId),
+        Err(StoreError::Unavailable) => Err(Code::SpentStoreUnavailable),
+    }
+}
+
 pub struct Pep<'a, K, R, S, A> {
     keys: &'a K,
     revocations: &'a R,
@@ -137,18 +148,10 @@ impl<'a, K: KeyStore, R: RevocationSource, S: SpentStore, A: AuditSink> Pep<'a, 
             .map_err(|code| self.refuse(code, now, &digests))?;
         let intent = audit::intent(self.audit, &checked, now, &digests)
             .map_err(|_| self.refuse(Code::AuditUnavailable, now, &digests))?;
-        match self.spent.try_spend(req.token_id, checked.expires_at) {
-            Ok(Spend::First) => {}
-            other => {
-                let code = match other {
-                    Ok(_) => Code::AlreadySpent,
-                    Err(StoreError::InvalidInput) => Code::BadTokenId,
-                    Err(StoreError::Unavailable) => Code::SpentStoreUnavailable,
-                };
-                let audit =
-                    audit::outcome(self.audit, &intent.entry_hash, false, "not_run", Some(code));
-                return Err(Refusal { code, audit });
-            }
+        if let Err(code) = spend_once(self.spent, req.token_id, checked.expires_at) {
+            let audit =
+                audit::outcome(self.audit, &intent.entry_hash, false, "not_run", Some(code));
+            return Err(Refusal { code, audit });
         }
         let permit = Permit {
             tool: &checked.tool,
@@ -172,5 +175,162 @@ impl<'a, K: KeyStore, R: RevocationSource, S: SpentStore, A: AuditSink> Pep<'a, 
                 Err(Refusal { code, audit })
             }
         }
+    }
+}
+
+/// Kani proofs of the one-time spend and the monotone clock. Run: `cargo kani -p dos-pep`.
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+    use core::cell::{Cell, RefCell};
+
+    /// Token ids the harness may present; `""` is outside the store contract.
+    const IDS: [&str; 3] = ["a", "b", ""];
+
+    /// An in-memory spent store with an atomic test-and-set (single-threaded here) and a
+    /// switch that makes it unavailable.
+    struct MemSpent {
+        spent: RefCell<[bool; 2]>,
+        down: Cell<bool>,
+    }
+
+    impl SpentStore for MemSpent {
+        fn try_spend(&self, id: &str, _exp: i64) -> Result<Spend, StoreError> {
+            if self.down.get() {
+                return Err(StoreError::Unavailable);
+            }
+            let i = if id == "a" {
+                0
+            } else if id == "b" {
+                1
+            } else {
+                return Err(StoreError::InvalidInput);
+            };
+            let mut s = self.spent.borrow_mut();
+            let Some(slot) = s.get_mut(i) else {
+                return Err(StoreError::InvalidInput);
+            };
+            if *slot {
+                Ok(Spend::AlreadySpent)
+            } else {
+                *slot = true;
+                Ok(Spend::First)
+            }
+        }
+    }
+
+    /// Over 4 calls with any ids and any store outages: each token lets the effect run at
+    /// most once, never while the store is down, never for an invalid id; every other call
+    /// is refused with the matching code.
+    #[kani::proof]
+    #[kani::unwind(5)]
+    fn token_runs_at_most_once() {
+        let store = MemSpent {
+            spent: RefCell::new([false; 2]),
+            down: Cell::new(false),
+        };
+        let mut runs = [0u8; 3];
+        let mut replay_refused = false;
+        let mut down_refused = false;
+        for _ in 0..4 {
+            let k: usize = kani::any();
+            kani::assume(k < 3);
+            let down: bool = kani::any();
+            store.down.set(down);
+            let Some(id) = IDS.get(k) else { return };
+            let exp: i64 = kani::any();
+            match spend_once(&store, id, exp) {
+                Ok(()) => {
+                    assert!(!down);
+                    assert!(k < 2);
+                    if let Some(r) = runs.get_mut(k) {
+                        *r += 1;
+                    }
+                }
+                Err(c) => {
+                    if down {
+                        assert!(c == Code::SpentStoreUnavailable);
+                        down_refused = true;
+                    } else if k == 2 {
+                        assert!(c == Code::BadTokenId);
+                    } else {
+                        assert!(c == Code::AlreadySpent);
+                        replay_refused = true;
+                    }
+                }
+            }
+        }
+        assert!(runs.iter().all(|r| *r <= 1));
+        assert!(runs.get(2) == Some(&0));
+        kani::cover!(
+            runs.get(0) == Some(&1) && runs.get(1) == Some(&1),
+            "two different tokens both run"
+        );
+        kani::cover!(replay_refused, "a replay is refused");
+        kani::cover!(
+            down_refused && runs.get(0) == Some(&1),
+            "a token runs after an outage"
+        );
+    }
+
+    /// Stores that refuse everything; only the clock is exercised.
+    struct Nop;
+    impl KeyStore for Nop {
+        fn verifying_key(&self, _: &str, _: i64) -> Result<Option<[u8; 32]>, StoreError> {
+            Ok(None)
+        }
+    }
+    impl RevocationSource for Nop {
+        fn any_revoked(&self, _: &[String], _: i64) -> Result<bool, StoreError> {
+            Err(StoreError::Unavailable)
+        }
+        fn min_epoch(&self, _: &str) -> Result<u64, StoreError> {
+            Err(StoreError::Unavailable)
+        }
+    }
+    impl SpentStore for Nop {
+        fn try_spend(&self, _: &str, _: i64) -> Result<Spend, StoreError> {
+            Err(StoreError::Unavailable)
+        }
+    }
+    impl AuditSink for Nop {
+        fn append(&self, _: &[u8]) -> Result<AuditReceipt, StoreError> {
+            Err(StoreError::Unavailable)
+        }
+    }
+
+    /// U-EXPIRY: the PEP clock is the high-water mark of the in-range times seen; it never
+    /// goes back, and an out-of-range time is returned as is (refused later as `bad_time`)
+    /// without moving the mark.
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn clock_never_goes_back() {
+        let n = Nop;
+        let pep = Pep::new(&n, &n, &n, &n);
+        let times: [i64; 3] = kani::any();
+        let mut high: Option<i64> = None;
+        let mut last: Option<i64> = None;
+        let mut held_back = false;
+        for t in times {
+            let c = pep.clock(t);
+            if check::in_range(t) {
+                let want = high.map_or(t, |h| h.max(t));
+                assert!(c == want);
+                assert!(c >= t);
+                if let Some(l) = last {
+                    assert!(c >= l);
+                }
+                held_back |= c > t;
+                high = Some(want);
+                last = Some(c);
+            } else {
+                assert!(c == t);
+            }
+        }
+        kani::cover!(held_back, "a time behind the mark is lifted to it");
+        kani::cover!(
+            times.iter().any(|t| !check::in_range(*t)) && high.is_some(),
+            "an out-of-range time does not poison the mark"
+        );
     }
 }
