@@ -19,14 +19,26 @@ Proved:
   * `revoked_no_allow_after_bound`: a link revoked in the log at `tr` gets no ALLOW for any
     chain containing it at any `t >= tr + B`, whatever replica answered;
   * `disqualified_no_allow_after_bound`: the same for a disqualified principal, as long as no
-    later reinstatement is in the log; `lift_needs_newer`,
-    `disqualified_no_allow_after_bound_seq`, `replayed_history_never_lifts`, `replay_is_noop`:
-    with sequenced determinations (RV-1, RV-2) only a reinstatement NEWER than every earlier
-    determination of the key lifts it, whatever stream (replays included) is fed to the gate;
+    later reinstatement is in the log;
+  * state form, sequenced determinations (RV-1, RV-2): `lift_needs_newer`,
+    `disqualified_no_allow_after_bound_seq` (despite its name, a statement about the
+    disqualification state, with no time and no `Allow`), `replayed_history_never_lifts`,
+    `replay_is_noop`: only a reinstatement NEWER than every earlier determination of the key
+    lifts it, whatever stream (replays included) is fed to the gate;
+  * `Allow` form, sequenced determinations: `disqualified_no_allow_after_bound_gated` and
+    `replayed_history_no_allow_after_bound` connect the gated determination log to
+    `ChainOk`/`Allow` (a log whose disqualification state is that of the gated log, e.g.
+    `toLog`, `disq_toLog`); witnessed by `witness_replay_gated`;
+  * clock bound (RV2-1): `stepB_far_future_noop`, `stepB_bounded`, `never_immune`: with the
+    sequence bounded by the trusted clock plus a skew, a record beyond it changes nothing,
+    every sequence stays within the bound, and once the clock moves on a new
+    disqualification is always accepted (no key is immune);
   * `cascade_covers_descendants`, `disqualify_cascades`: revoking a link (disqualifying a
     key) refuses every descendant chain;
-  * `revocation_irrevocable`, `reinstate_never_revives`: no record appended later lifts a
-    revocation (only a k-of-n reinstatement lifts a disqualification, E37);
+  * `revocation_irrevocable` (trivial: list membership survives an append; the content is in
+    the model choice that no record type removes a revocation), `reinstate_never_revives`:
+    no record appended later lifts a revocation (only a k-of-n reinstatement lifts a
+    disqualification, E37);
   * `holder_accept_iff`, `delegate_cannot_revoke_upward`, `bystander_cannot_revoke`: a
     revocation of link `i` is accepted exactly when its signer issued link `i` or a link
     above it; the acceptance takes no input from the delegate, so it cannot block it;
@@ -276,9 +288,10 @@ theorem replayed_history_never_lifts (k : Kid) (a ds : List Det) (hd : ∀ d ∈
     rw [hk] at this; omega
   · rfl
 
-/-- The time-bound form: a key disqualified in the log at `tq` is refused at every reader
-from `tq + B` on, unless a reinstatement newer than every determination at `tq` passed the
-gate. -/
+/-- State form (no time, no `Allow`): a key disqualified in the determination log `a` stays
+disqualified after any stream `ds` is fed through the gate, unless `ds` holds a
+reinstatement newer than every determination about it in `a`. The time-bound `Allow`
+statement built on it is `disqualified_no_allow_after_bound_gated`. -/
 theorem disqualified_no_allow_after_bound_seq (k : Kid) (a ds : List Det)
     (h1 : dstate k a = true)
     (hnone : ¬ ∃ d ∈ ds, d.k = k ∧ d.on = false ∧ lastSeq k a < d.q) :
@@ -293,6 +306,113 @@ def dd : List Det := [⟨5, 1, true⟩, ⟨5, 2, false⟩, ⟨5, 3, true⟩]
 
 theorem witness_seq_replay : dstate 5 (run dd [⟨5, 2, false⟩]) = true := by decide
 theorem witness_seq_newer : dstate 5 (run dd [⟨5, 4, false⟩]) = false := by decide
+
+/-! The sequenced gate connected to `ChainOk` and `Allow` (review round 2). The authoritative
+log `L t` carries revocations and determinations; its disqualification state is that of a
+determination log `D t` (`hD`), and `D` grows only through the gate `run` (`hrun`).
+`toLog` shows `hD` is satisfiable: the plain log of a determination log has its state. -/
+
+def recOf (d : Det) : Rec := if d.on then .disqualify d.k else .reinstate d.k
+
+def toLog (ds : List Det) : Log := ds.map recOf
+
+theorem foldl_toLog (k : Kid) (ds : List Det) (s : Bool) :
+    (toLog ds).foldl (disqStep k) s = ds.foldl (fun s d => if d.k = k then d.on else s) s := by
+  induction ds generalizing s with
+  | nil => rfl
+  | cons d ds ih =>
+    simp only [toLog, List.map_cons, List.foldl_cons] at ih ⊢
+    rw [← ih]
+    congr 1
+    cases hon : d.on <;> simp [recOf, disqStep, hon]
+
+theorem disq_toLog (k : Kid) (ds : List Det) : disq (toLog ds) k = dstate k ds :=
+  foldl_toLog k ds false
+
+/-- The time-bound `Allow` result for sequenced determinations: a key disqualified at `tq`
+gets no ALLOW for any chain in which it is a principal, at any reader from `tq + B` on,
+unless a reinstatement newer than every determination at `tq` passed the gate. -/
+theorem disqualified_no_allow_after_bound_gated (L : Nat → Log) (D : Nat → List Det)
+    (hD : ∀ t k, disq (L t) k = dstate k (D t))
+    (hrun : ∀ t t', t ≤ t' → ∃ ds, D t' = run (D t) ds)
+    (B tq s t : Nat) (c : Chain) (g : Bool) (x : Link) (hx : x ∈ c) (k : Kid)
+    (hk : k ∈ principals x) (hq : dstate k (D tq) = true)
+    (hnr : ∀ t' ds, tq ≤ t' → D t' = run (D tq) ds →
+      ¬ ∃ d ∈ ds, d.k = k ∧ d.on = false ∧ lastSeq k (D tq) < d.q)
+    (ht : tq + B ≤ t) : ¬ Allow L B s t c g := by
+  intro ⟨hf, ⟨_, hdis⟩, _⟩
+  have hs : tq ≤ s := by omega
+  obtain ⟨ds, hds⟩ := hrun tq s hs
+  have h2 := disqualified_no_allow_after_bound_seq k (D tq) ds hq (hnr s ds hs hds)
+  have := hdis x hx k hk
+  rw [hD, hds, h2] at this
+  exact Bool.noConfusion this
+
+/-- RV-1 as an `Allow` statement: if everything fed to the gate after `tq` is a replay of
+records already in the log, a key disqualified at `tq` gets no ALLOW from `tq + B` on. -/
+theorem replayed_history_no_allow_after_bound (L : Nat → Log) (D : Nat → List Det)
+    (hD : ∀ t k, disq (L t) k = dstate k (D t))
+    (hrun : ∀ t t', t ≤ t' → ∃ ds, D t' = run (D t) ds ∧ ∀ d ∈ ds, d ∈ D t)
+    (B tq s t : Nat) (c : Chain) (g : Bool) (x : Link) (hx : x ∈ c) (k : Kid)
+    (hk : k ∈ principals x) (hq : dstate k (D tq) = true)
+    (ht : tq + B ≤ t) : ¬ Allow L B s t c g := by
+  intro ⟨hf, ⟨_, hdis⟩, _⟩
+  have hs : tq ≤ s := by omega
+  obtain ⟨ds, hds, hold⟩ := hrun tq s hs
+  have h2 := replayed_history_never_lifts k (D tq) ds hold hq
+  have := hdis x hx k hk
+  rw [hD, hds, h2] at this
+  exact Bool.noConfusion this
+
+/-- Not vacuous: a constant determination log with key 11 disqualified, its plain log, and
+the one-link chain `[⟨1, 10, 11⟩]` (key 11 is its subject) satisfy every hypothesis. The
+reader is fresh (`s = t`), so the refusal comes from the disqualification, not from
+staleness. -/
+theorem witness_replay_gated :
+    ¬ Allow (fun _ => toLog [⟨11, 1, true⟩]) 5 7 7 [⟨1, 10, 11⟩] true :=
+  replayed_history_no_allow_after_bound (fun _ => toLog [⟨11, 1, true⟩])
+    (fun _ => [⟨11, 1, true⟩]) (fun _ k => disq_toLog k _)
+    (fun _ _ _ => ⟨[], rfl, fun _ h => by cases h⟩) 5 0 7 7 [⟨1, 10, 11⟩] true ⟨1, 10, 11⟩
+    (List.mem_singleton_self _) 11 (by simp [principals]) (by decide) (by omega)
+
+/-! The clock bound on the sequence (RV2-1). `stepB c skew` is the gate of
+`RevocationLog::attest_at` at trusted time `c`: a determination is taken only if it is newer
+than the last one about its key AND its sequence is at most `c + skew`. -/
+
+def stepB (c skew : Nat) (log : List Det) (d : Det) : List Det :=
+  if lastSeq d.k log < d.q ∧ d.q ≤ c + skew then log ++ [d] else log
+
+/-- A record beyond the bound changes nothing (in particular not the sequence). -/
+theorem stepB_far_future_noop (c skew : Nat) (log : List Det) (d : Det)
+    (h : c + skew < d.q) : stepB c skew log d = log := by
+  unfold stepB
+  simp only [show ¬ (lastSeq d.k log < d.q ∧ d.q ≤ c + skew) by omega, ite_false]
+
+/-- Under a clock that never goes back, every key's sequence stays within the bound. -/
+theorem stepB_bounded (c c' skew : Nat) (log : List Det) (d : Det)
+    (hb : ∀ k, lastSeq k log ≤ c + skew) (hc : c ≤ c') :
+    ∀ k, lastSeq k (stepB c' skew log d) ≤ c' + skew := by
+  intro k
+  unfold stepB
+  by_cases h : lastSeq d.k log < d.q ∧ d.q ≤ c' + skew
+  · simp only [h, and_self, ite_true, lastSeq_append, lastSeq]
+    have := hb k
+    have : seqOf k d ≤ c' + skew := by
+      unfold seqOf; split <;> omega
+    omega
+  · simp only [h, ite_false]
+    have := hb k
+    omega
+
+/-- No key is immune: once the clock has moved past `c`, a disqualification at the edge of
+the bound is accepted, whatever was accepted before under the bound. -/
+theorem never_immune (c c' skew : Nat) (log : List Det) (k : Kid)
+    (hb : ∀ k, lastSeq k log ≤ c + skew) (hc : c < c') :
+    dstate k (stepB c' skew log ⟨k, c' + skew, true⟩) = true := by
+  have := hb k
+  unfold stepB
+  simp only [show lastSeq k log < c' + skew ∧ c' + skew ≤ c' + skew by omega, and_self,
+    ite_true, dstate_snoc, ite_true]
 
 /-! Holder-only acceptance. -/
 
@@ -411,3 +531,10 @@ end Revocation
 #print axioms Revocation.disqualified_no_allow_after_bound_seq
 #print axioms Revocation.witness_seq_replay
 #print axioms Revocation.witness_seq_newer
+#print axioms Revocation.disq_toLog
+#print axioms Revocation.disqualified_no_allow_after_bound_gated
+#print axioms Revocation.replayed_history_no_allow_after_bound
+#print axioms Revocation.witness_replay_gated
+#print axioms Revocation.stepB_far_future_noop
+#print axioms Revocation.stepB_bounded
+#print axioms Revocation.never_immune
