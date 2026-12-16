@@ -497,6 +497,29 @@
    "reason": "consent_sources_stale",
    "detail": null,
    "asks": []
+  },
+  {
+   "name": "issued_and_since_at_now",
+   "verdict": "ALLOW",
+   "reason": null,
+   "detail": null,
+   "asks": []
+  },
+  {
+   "name": "issued_in_future",
+   "verdict": "DEFER",
+   "reason": "consent_missing",
+   "detail": "term_invalid",
+   "asks": [
+    "p2"
+   ]
+  },
+  {
+   "name": "revocation_wrong_person",
+   "verdict": "DEFER",
+   "reason": "consent_sources_stale",
+   "detail": null,
+   "asks": []
   }
  ]
 }

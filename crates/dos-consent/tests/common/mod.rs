@@ -774,6 +774,31 @@ pub fn mutate(name: &str) -> World {
             w.needs.as_mut().unwrap().affected.rotate_right(1);
             w
         }
+        // boundaries of `issued <= t` and `since <= t` (cargo-mutants round 1 survivors)
+        "issued_and_since_at_now" => w.with_consent(|c| {
+            c.since_ms = NOW;
+            c.issued_ms = NOW;
+        }),
+        "issued_in_future" => w.with_consent(|c| {
+            c.since_ms = NOW + 1;
+            c.issued_ms = NOW + 1;
+        }),
+        // a revocation of p2's consent, signed with p2's key, that names another person: a
+        // corrupt source, not a revocation
+        "revocation_wrong_person" => {
+            let mut w = w;
+            let id = w.consent_id(0);
+            w.revocations.push(
+                Revocation {
+                    consent_id: id,
+                    person: "p1".into(),
+                    stated_ms: NOW - 10,
+                }
+                .sign(&key(2), NOW - 10)
+                .unwrap(),
+            );
+            w
+        }
         other => panic!("unknown mutation {other}"),
     }
 }

@@ -439,3 +439,21 @@ fn consume_is_all_or_nothing() {
         "nothing spent on refusal"
     );
 }
+
+#[test]
+fn reason_text_names_verdict_reason_and_detail() {
+    // the gateway's refusal text is this string (cargo-mutants round 1 survivor)
+    assert_eq!(World::valid().decide().reason_text(), "consent valid");
+    assert_eq!(
+        mutate("not_yet_valid").decide().reason_text(),
+        "DEFER(consent_missing): not_yet_valid"
+    );
+    assert_eq!(
+        mutate("revocation_forged").decide().reason_text(),
+        "DEFER(consent_sources_stale)"
+    );
+    assert_eq!(
+        mutate("record_inalienable").decide().reason_text(),
+        "DENY(inalienable_right)"
+    );
+}
