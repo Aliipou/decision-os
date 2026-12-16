@@ -7,7 +7,8 @@ every MCP server and model API an agent uses.
 
 Start with [`docs/PROJECT.md`](docs/PROJECT.md): the rules, every part with its numbers, and
 the open work. This repository is the Rust rewrite. The plan is `RUST_REWRITE.md`; the way work is
-done is `CLAUDE.md`.
+done is `CLAUDE.md`. What has been proved, and what has not, is [`formal/README.md`](formal/README.md):
+Lean and Kani here are models and bounded checks. They are not a refinement proof of these crates.
 
 ## Layout
 

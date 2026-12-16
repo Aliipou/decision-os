@@ -55,8 +55,10 @@ export PATH="/c/TDM-GCC-64/bin:/c/TDM-GCC-64/x86_64-w64-mingw32/bin:/usr/bin:$PA
 export CFLAGS="-D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00"
 cargo +1.96.0-x86_64-pc-windows-gnu test --workspace --no-fail-fast
 ```
-Linux is only checked in CI. There is no Python, Docker or WSL here, so the oracle
-cross-checks run in CI only.
+Linux is only checked in CI. There is no Docker or WSL here. Python 3.13 is available since
+2026-12-14, so the oracle adapter can run locally (`python -I -B` on its `adapter.py`); the
+shell-script adapters cannot be started by the runner on Windows, so pass the program with
+`--adapter`.
 
 ## 3. The parts
 
@@ -129,7 +131,7 @@ The benchmark program is a throwaway outside the repo. It is not committed.
 |---|---|---|---|
 | Trusted core code lines | 1,500 | 1,514 | over by 14 |
 | Tests passing, Windows run | all | 629 of 634 | 5 environment failures (pass in Linux CI) |
-| Conformance vector files | n/a | 795 files, 941 named cases | see section 5 |
+| Conformance vector files | n/a | 833 files (2026-12-14) | see section 5 |
 | Kani harnesses | all prove | 20 (11 `dos-core`, 9 `dos-authority`) | all verify in CI |
 | Lean theorems | 0 `sorry`, standard axioms | 68 in 4 files | checked locally with Lean 4.36.0, CI pending |
 | Fuzz targets | build in CI | 5 written in `fuzz/` | build and CI run not verified (the audit target was never built, status/audit.md) |
@@ -151,14 +153,17 @@ from the oracle, the vector records both: `oracle_expected` and `expected`.
 | `meet` | 108 | the verdict lattice, parse, compose |
 | `jcs` | 106 | RFC 8785 canonical form |
 | `sign` | 84 | domain tags, `kid`, strict verification, small-order keys |
-| `llm` | 26 | model gateway rewrites |
+| `llm` | 27 | model gateway rewrites; a stream that is not UTF-8 is refused (the oracle relays it, ESCALATION E-SSE) |
 | `audit` | 16 | chain, truncation, fork, anchors |
+| `executor` | 37 | every refusal code of the PEP; each input also run through the oracle's `Executor` (16 agree, 21 recorded as `oracle_expected` with a reason, ESCALATION E-EXEC) |
 | `selftest` | 15 | the runner itself |
-| **Total** | **795** | |
+| **Total** | **833** | |
 
-Not yet covered: the `executor` area (every refusal of the PEP, KNOWN_GAPS CS-1), `mcp`,
-`fingerprint`, `authority`, `attenuation`, `guardrails`. The Rust adapter answers
-selftest, audit, jcs, meet, sign, policy, llm and install (merged from `task/adapters`).
+Not yet covered: `mcp`, `fingerprint` (PR #11), `authority`, `attenuation`, `guardrails`.
+The Rust adapter answers selftest, audit, jcs, meet, sign, policy, llm, install and executor.
+The oracle adapter answers selftest, meet and executor. KNOWN_GAPS CS-1 is only partly met:
+of the five DM-1 paths only the non-object decision has an executor vector (`malformed-decision`);
+the vectors check the refusal code, not that the Rust PEP wrote an audit entry for it.
 
 ## 6. Proofs
 
@@ -192,7 +197,7 @@ but the Lean model of composition still does not state it.
   wired in, because it weakens a security gate and the owner decides that.
 - **Merged into `rust/integrate` (local, not pushed):** `fix/pep-gateway`, `task/owner-domain`
   (with its Lean theorem), `task/strict`. `review/rt-pep` is inside `fix/pep-gateway`.
-- **Not done:** the `executor` and `mcp` vectors; `dos-py` (Phase 4); the signed release
+- **Not done:** the `mcp` vectors; `dos-py` (Phase 4); the signed release
   binaries (Phase 5); an end-to-end latency benchmark; fuzz targets in CI; any verifier
   round; the `dos-pep` Kani and fuzz targets.
 

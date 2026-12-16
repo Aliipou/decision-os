@@ -10,6 +10,8 @@ Areas:
   meet      {"op": "meet", "a": x, "b": y}       -> {"ok": compose.meet(x, y)}
             {"op": "parse", "s": x}              -> {"ok": compose.normalize(x)}
             {"op": "compose", "verdicts": [...]} -> {"ok": compose.compose([...])}
+  executor  {"op": "execute", ...} -> execute.Executor on a translated request
+            (executor_area.py; the translation is documented there)
 Anything else answers {"unsupported": true}. Wrong input fields answer
 {"error": "invalid_input"}, an unknown op {"error": "unknown_op"}, and an exception
 raised by the oracle {"error": "oracle_exception"} (details on stderr).
@@ -98,9 +100,31 @@ def area_meet(inp):
     return {"error": "unknown_op"}
 
 
+def _load_executor_area():
+    path = Path(__file__).resolve().parent / "executor_area.py"
+    spec = importlib.util.spec_from_file_location("conformance_oracle_executor_area", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+executor_area = _load_executor_area()
+
+
+def area_executor(inp):
+    # executor_area.py documents how a request is translated for the oracle's Executor.
+    try:
+        return executor_area.area_executor(inp)
+    except executor_area.InvalidInput:
+        raise InvalidInput from None
+
+
 AREAS = {
     "selftest": area_selftest,
     "meet": area_meet,
+    "executor": area_executor,
 }
 
 

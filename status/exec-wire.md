@@ -37,3 +37,4 @@ finished with no warnings; `cargo fmt --all` applied. (dos-ui 4+21 passed in an 
   instead (test `an_unusable_audit_log_runs_nothing`).
 - `decision-os mcp-proxy` still exits 2 on a broken policy (pinned by existing behaviour); library
   users get the deny-all engine via `GatewaySettings::from_home`.
+- The MCP gateway still uses `PolicyEngine` and is not the enforcement point. `PolicyEngine::decide` does not call `Pep::execute`. An open-profile allow is not a signed action binding and is not a one-time spend: the same call is allowed again. That current behavior is pinned by `gap_mcp_policy_engine_allows_the_same_call_twice` in `crates/dos-conformance/tests/effect_mediation_profile.rs`. Routing the gateway through the PEP is a product change and is not done in this pass.

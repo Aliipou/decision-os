@@ -220,6 +220,11 @@ dependencies = [
 name = "dos-conformance"
 version = "0.1.0"
 dependencies = [
+ "dos-authority",
+ "dos-core",
+ "dos-exec",
+ "dos-gateway",
+ "dos-pep",
  "serde_json",
 ]
 
@@ -247,6 +252,7 @@ dependencies = [
  "dos-decision",
  "dos-install",
  "dos-llm",
+ "dos-pep",
  "serde_json",
  "tempfile",
 ]
