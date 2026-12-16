@@ -16,3 +16,5 @@ sha2 = { version = "=0.10.9", default-features = false }
 
 [dev-dependencies]
 proptest = "1"
+# Write-ahead tests with the real audit log (design/audit-wal.md).
+dos-audit = { path = "../dos-audit", features = ["fault-injection"] }

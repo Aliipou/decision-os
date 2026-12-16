@@ -15,6 +15,8 @@ Ed25519 as in RFC 8032 section 5.1 (pure Ed25519, no context, no prehash), with 
 | Revocation | `revocation` | reserved |
 | Consent | `consent` | reserved |
 | AuditHead | `audit-head` | reserved |
+| Connector | `connector` | connector manifests (dos-broker) |
+| AuditClaim | `audit-claim` | statements about the audit log: signed tree heads, victim incident open/close, owner redaction (dos-audit, `design/audit-wal.md`) |
 
 In conformance input the domain is written as its tag. Any other string is `unknown_domain` (exact, case-sensitive match).
 

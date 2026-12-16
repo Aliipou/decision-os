@@ -36,6 +36,8 @@ pub struct FileSink {
     adopt_unanchored: bool,
     /// Serializes appends within the process; the file lock does it across processes.
     state: Mutex<()>,
+    #[cfg(feature = "fault-injection")]
+    fault: fault::Fault,
 }
 
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
@@ -113,6 +115,9 @@ impl FileSink {
         if !same {
             return Err(StoreError::Unavailable);
         }
+        // The directory entry of a newly created log must be durable too, or a power loss can
+        // drop the whole file after an append reported success (Unix; NTFS journals it).
+        sync_parent(&canonical)?;
         Ok(FileSink {
             lock_path: canonical.with_extension("lock"),
             path,
@@ -120,6 +125,8 @@ impl FileSink {
             anchor,
             adopt_unanchored: false,
             state: Mutex::new(()),
+            #[cfg(feature = "fault-injection")]
+            fault: fault::Fault::default(),
         })
     }
 
@@ -435,7 +442,11 @@ impl FileSink {
             let written = (|| -> Result<(), StoreError> {
                 f.seek(SeekFrom::Start(len))
                     .map_err(|_| StoreError::Unavailable)?;
+                #[cfg(feature = "fault-injection")]
+                self.fault.before_write(&mut f, &line)?;
                 f.write_all(&line).map_err(|_| StoreError::Unavailable)?;
+                #[cfg(feature = "fault-injection")]
+                self.fault.before_sync()?;
                 f.sync_all().map_err(|_| StoreError::Unavailable)
             })();
             if let Err(e) = written {
@@ -467,6 +478,70 @@ impl FileSink {
             let _ = remove_plain_pending(&self.pending_path());
             Ok(receipt)
         })
+    }
+}
+
+#[cfg(feature = "fault-injection")]
+impl FileSink {
+    /// The fault switches of this sink (test builds only).
+    pub fn fault(&self) -> &fault::Fault {
+        &self.fault
+    }
+}
+
+#[cfg(feature = "fault-injection")]
+pub mod fault {
+    //! Test-only faults in the append path: a disk that fills up part way through a line,
+    //! and an fsync that fails. Both end in the append's normal error path (roll back, Err).
+    use dos_core::store::StoreError;
+    use std::fs::File;
+    use std::io::Write as _;
+    use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+
+    #[derive(Debug)]
+    pub struct Fault {
+        /// Bytes the next writes may still put on disk before the device is full; negative
+        /// means no limit.
+        pub space_left: AtomicI64,
+        /// Make every fsync fail.
+        pub fail_sync: AtomicBool,
+    }
+
+    impl Default for Fault {
+        fn default() -> Fault {
+            Fault {
+                space_left: AtomicI64::new(-1),
+                fail_sync: AtomicBool::new(false),
+            }
+        }
+    }
+
+    impl Fault {
+        /// Like a full device: writes what fits, then fails (ENOSPC).
+        pub(crate) fn before_write(&self, f: &mut File, line: &[u8]) -> Result<(), StoreError> {
+            let left = self.space_left.load(Ordering::SeqCst);
+            if left < 0 {
+                return Ok(());
+            }
+            let room = usize::try_from(left).unwrap_or(0);
+            if line.len() <= room {
+                self.space_left
+                    .fetch_sub(line.len() as i64, Ordering::SeqCst);
+                return Ok(());
+            }
+            let part = line.get(..room).unwrap_or_default();
+            let _ = f.write_all(part);
+            self.space_left.store(0, Ordering::SeqCst);
+            Err(StoreError::Unavailable)
+        }
+
+        pub(crate) fn before_sync(&self) -> Result<(), StoreError> {
+            if self.fail_sync.load(Ordering::SeqCst) {
+                Err(StoreError::Unavailable)
+            } else {
+                Ok(())
+            }
+        }
     }
 }
 
@@ -615,6 +690,22 @@ fn remove_plain_pending(path: &Path) -> Result<(), StoreError> {
     }
     drop(open_plain_pending(path)?);
     fs::remove_file(path).map_err(|_| StoreError::Unavailable)
+}
+
+/// Flushes the directory that holds path, so a newly created entry in it survives a crash.
+#[cfg(unix)]
+fn sync_parent(path: &Path) -> Result<(), StoreError> {
+    match path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        Some(dir) => File::open(dir)
+            .and_then(|d| d.sync_all())
+            .map_err(|_| StoreError::Unavailable),
+        None => Ok(()),
+    }
+}
+
+#[cfg(not(unix))]
+fn sync_parent(_path: &Path) -> Result<(), StoreError> {
+    Ok(())
 }
 
 /// Refuses a file with more than one hard link (E-A2). Checked on the open handle.

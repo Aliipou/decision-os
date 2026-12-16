@@ -69,7 +69,7 @@ lines are everything under `tests/`. Tests are the results of one full workspace
 | `dos-core` | canonical form (JCS), fingerprint, verdict lattice, Ed25519 | 994 | 2,517 | 125 | 0 | 4 |
 | `dos-pep` | policy enforcement point: verify, bind, expire, spend once, audit, run | 520 | 1,428 | 49 | 0 | 0 |
 | `dos-authority` | signed capabilities, attenuation, delegation, builtin PDP | 1,030 | 2,645 | 137 | 0 | 0 |
-| `dos-audit` | hash-chained, signed audit log, verifier, pluggable anchors (file, remote, transparency log), oracle-log migration | 1,741 | 3,266 | 102 | 0 | 0 |
+| `dos-audit` | hash-chained, signed audit log, verifier, pluggable anchors (file, remote, transparency log), oracle-log migration; on `ws/audit-wal` also write-ahead check, payload store with owner erasure, Merkle disclosure and owner replicas, reversal/remedy/incident ledger, UNKNOWN => DEFER gate (`design/audit-wal.md`) | 1,741 | 3,266 | 102 | 0 | 0 |
 | `dos-store` | one-time spend of token ids (memory, file, sqlite) | 624 | 1,232 | 32 | 0 | 0 |
 | `dos-decision` | gateway policy: TOML rules, profiles, learned choices | 2,116 | 494 | 32 | 0 | 0 |
 | `dos-exec` | stdio MCP proxy that gates every `tools/call` | 1,437 | 1,014 | 35 | 0 | 0 |
@@ -165,6 +165,7 @@ selftest, audit, jcs, meet, sign, policy, llm and install (merged from `task/ada
 | File | Models | Theorems |
 |---|---|---:|
 | `formal/audit/Audit.lean` | hash chain of `dos-audit` | 8 |
+| `formal/audit/AuditWal.lean` | workstream E: write-ahead under crashes, append-only links, victim-only closure, UNKNOWN => DEFER, Merkle inclusion (`ws/audit-wal`, not merged) | 24 |
 | `formal/audit/Verdict.lean` | verdict lattice of `dos-core` | 12 |
 | `formal/authority/Authority.lean` | attenuation, delegation, expiry, epoch, revocation | 23 |
 | `formal/pep/Pep.lean` | verdict composition and one-time spend | 21 |

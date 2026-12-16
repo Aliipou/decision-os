@@ -33,7 +33,9 @@ const CONFORMANCE_TEST_PUBLIC_KEY: [u8; 32] = [
 
 /// What a signature is for. Part of every signed message, so a signature made
 /// for one domain never verifies under another. `Connector` signs connector manifests
-/// (dos-broker, `design/broker.md`); the others are reserved so their tags can never be
+/// (dos-broker, `design/broker.md`); `AuditClaim` signs statements about the audit log made by a
+/// party other than the log writer, or by the log writer outside an entry (signed tree heads,
+/// victim-only incident closure, owner redaction; dos-audit, `design/audit-wal.md`); the others are reserved so their tags can never be
 /// reused for something else.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Domain {
@@ -43,16 +45,18 @@ pub enum Domain {
     Consent,
     AuditHead,
     Connector,
+    AuditClaim,
 }
 
 impl Domain {
-    pub const ALL: [Domain; 6] = [
+    pub const ALL: [Domain; 7] = [
         Domain::Decision,
         Domain::Capability,
         Domain::Revocation,
         Domain::Consent,
         Domain::AuditHead,
         Domain::Connector,
+        Domain::AuditClaim,
     ];
 
     /// The ASCII tag written into the signed message.
@@ -64,6 +68,7 @@ impl Domain {
             Domain::Consent => "consent",
             Domain::AuditHead => "audit-head",
             Domain::Connector => "connector",
+            Domain::AuditClaim => "audit-claim",
         }
     }
 

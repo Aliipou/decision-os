@@ -336,3 +336,41 @@ core would allow). Vector: `v_td3_no_grant_before_gap`. `decideP_allow_iff` keep
 Grant problems that need evidence to see (expired at the kernel clock, op class or purpose not
 covered, amount over the limit) still come after the evidence checks, because they cannot be
 decided without it.
+
+## E36 (lead decision 2026-12-15, PROVISIONAL, owner may override): veto reasons; unknown affected party gives DEFER
+
+Recorded by ws/audit-wal because workstream E relies on it. A veto reason is a right of an
+identified person (registered or evidenced-unregistered), a valid contractual duty, or a law only
+where it protects such a right. An affected party that is unknown, unregistered or has a pending
+or challenged claim gives DEFER, never ALLOW. Use in E: an incident whose victim key cannot be
+resolved is `IncidentStatus::Unknown`, so DEFER (`dos_audit::judge`). Other workstreams may record
+the same decision; keep one entry at merge.
+
+## E38 (lead decision 2026-12-15, PROVISIONAL, owner may override): DEFER routes to owners or pre-appointed arbiters, never times out into ALLOW
+
+Recorded by ws/audit-wal because workstream E relies on it. Use in E: `judge::gate(Clear,
+DoesNotHold)` (an open incident) and every `Unknown` give DEFER, never ALLOW and never DENY; the
+audit trail never punishes and never clears by default. Other workstreams may record the same
+decision; keep one entry at merge.
+
+## E43 (ws/audit-wal, workstream E): three owner items
+
+Numbered E43 to stay clear of E36 to E42; renumber at merge if another branch used it.
+
+1. **New signing domain `audit-claim`** (`Domain::AuditClaim`, dos-core `sign.rs`). Signs tree
+   heads (log key), incident openings and closures (victim key) and redaction requests (payload
+   owner key). Appended to the closed domain set; existing tags and messages are unchanged and
+   the existing cross-domain tests iterate `Domain::ALL`, so they now cover it. Part of U-SIG:
+   needs the owner's approval before merge. `spec/sign.md` updated.
+2. **PEP `payload_digest` is unsalted.** The intent entry written by `dos-pep` (PR #7, oracle
+   compatible) holds `SHA-256(payload JCS)`. For a low-entropy payload (an amount, a yes/no)
+   it can be recovered by hashing guesses, which defeats erasure. Options: (a) keep it (it is
+   the action binding, needed to match the oracle); (b) replace it with a salted
+   `dos_audit::payload_commitment` and keep the payload in `PayloadStore` (changes the entry
+   format; oracle conformance vectors for audit entries would need an oracle change).
+   Recommended: (b), as an oracle change. Not done here (would edit oracle-compatible output).
+3. **`dos-exec` proxy defaults to `NoAudit`.** `Proxy::new` records nothing until
+   `with_audit` is called, so an executor built without it forwards gated calls with no prior
+   durable entry, against the write-ahead rule. Recommended: make the audit sink a required
+   constructor argument (refuse to start without one). Not done here: dos-exec is outside this
+   workstream's scope and its tests construct `Proxy::new` directly.

@@ -24,6 +24,8 @@ cap-std = "=4.0.3"
 
 [dev-dependencies]
 serde_json = "1"
+# Write-ahead tests at effect release with the real audit log and its fault switches.
+dos-audit = { path = "../dos-audit", features = ["fault-injection"] }
 proptest = "1.12.0"
 sha2 = { version = "=0.10.9", default-features = false }
 

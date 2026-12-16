@@ -61,6 +61,7 @@ pub struct Permit<'a> {
     payload: &'a Value,
     token_id: &'a str,
     verdict: Verdict,
+    intent: &'a AuditReceipt,
 }
 
 impl Permit<'_> {
@@ -79,6 +80,12 @@ impl Permit<'_> {
     /// The effective verdict (ALLOW, LIMIT or CONTAIN).
     pub fn verdict(&self) -> Verdict {
         self.verdict
+    }
+    /// The receipt of the intent entry, durable in the audit log before this permit was
+    /// built (write-ahead, `design/audit-wal.md`). An effect can name it in its own records,
+    /// and a permit cannot exist without it.
+    pub fn intent(&self) -> &AuditReceipt {
+        self.intent
     }
 }
 
@@ -155,6 +162,7 @@ impl<'a, K: KeyStore, R: RevocationSource, S: SpentStore, A: AuditSink> Pep<'a, 
             payload: &checked.payload,
             token_id: req.token_id,
             verdict: checked.verdict,
+            intent: &intent,
         };
         match catch_unwind(AssertUnwindSafe(|| effect(permit))) {
             Ok(result) => {

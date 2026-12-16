@@ -15,6 +15,8 @@ dos-core = { path = "../dos-core" }
 sha2 = { version = "=0.10.9", default-features = false }
 # E-A2: file identity without unsafe (BurntSushi, Unlicense OR MIT).
 same-file = "=1.0.6"
+# Salt of payload commitments (data minimisation, design/audit-wal.md). Same version as dos-cli/dos-ui.
+getrandom = "0.4"
 
 [target.'cfg(windows)'.dependencies]
 # E-A2: hard-link count of an open handle (already a dependency of same-file).
@@ -24,6 +26,10 @@ winapi-util = "0.1.9"
 default = ["remote-anchor"]
 # E-A1: the HTTP object-store anchor (plain HTTP/1.1 over std::net, no new dependency).
 remote-anchor = []
+# Test-only fault injection in FileSink writes (disk full, failing fsync). Never enable in a build
+# that ships: it can only make appends fail (fail closed), but it is not part of the product.
+fault-injection = []
 
 [dev-dependencies]
 serde_json = "1"
+proptest = "1.12.0"
