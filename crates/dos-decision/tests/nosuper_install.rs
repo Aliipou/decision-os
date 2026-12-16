@@ -106,3 +106,15 @@ fn signature_in_another_domain_is_refused() {
     let s = owner().sign(Domain::Decision, &b).to_hex();
     assert_eq!(r.install(&b, &s, POLICY), Err(InstallError::BadSignature));
 }
+
+#[test]
+fn a_record_with_an_already_used_seq_is_refused() {
+    let mut r = reg();
+    let (b, s) = rec(&owner(), &owner(), INSTALL_TYPE, POLICY, 5);
+    r.install(&b, &s, POLICY).unwrap();
+    // The same install again, and a revoke reusing seq 5: both refused.
+    assert_eq!(r.install(&b, &s, POLICY), Err(InstallError::StaleSeq));
+    let (rb, rs) = rec(&owner(), &owner(), REVOKE_TYPE, POLICY, 5);
+    assert_eq!(r.revoke(&rb, &rs), Err(InstallError::StaleSeq));
+    assert!(r.active().is_some());
+}
