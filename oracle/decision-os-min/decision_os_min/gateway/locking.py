@@ -43,9 +43,10 @@ def file_lock(path: Path) -> Iterator[None]:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
     try:
-        if os.name == "nt":  # msvcrt needs at least one byte to lock
-            if os.fstat(fd).st_size == 0:
-                os.write(fd, b"\0")
+        if os.name == "nt":
+            # msvcrt locks a byte range and may lock past end of file, so an
+            # empty file needs no padding. Padding it was a race (E17): a write
+            # to byte 0 fails with EACCES once another process holds that lock.
             os.lseek(fd, 0, os.SEEK_SET)
         _lock(fd)
         try:
