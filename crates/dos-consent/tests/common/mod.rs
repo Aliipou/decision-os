@@ -44,6 +44,18 @@ pub fn action(nonce: &str) -> Value {
     ])
 }
 
+pub fn action_with(nonce: &str, to: &str) -> Value {
+    let mut a = action(nonce);
+    if let Value::Object(o) = &mut a {
+        for (k, v) in o.iter_mut() {
+            if k == "payload" {
+                *v = obj(vec![("to", s(to)), ("amount", num(100.0))]);
+            }
+        }
+    }
+    a
+}
+
 pub struct World {
     pub action: Value,
     pub needs: Option<Needs>,
@@ -60,6 +72,8 @@ pub struct World {
     pub findings: Vec<FraudFinding>,
     pub uses: RefCell<HashMap<String, u64>>,
     pub fail_consents: bool,
+    /// The store returns every record of the person, bound or not.
+    pub all_records: bool,
     pub now: i64,
 }
 
@@ -93,7 +107,9 @@ impl ConsentSources for World {
             .iter()
             .filter(|c| {
                 c.body.person == person
-                    && (c.body.binding.subject() == fp || c.body.binding.subject() == scope)
+                    && (self.all_records
+                        || c.body.binding.subject() == fp
+                        || c.body.binding.subject() == scope)
             })
             .cloned()
             .collect())
@@ -229,6 +245,7 @@ impl World {
             findings: vec![],
             uses: RefCell::new(HashMap::new()),
             fail_consents: false,
+            all_records: false,
             now: NOW,
         }
     }
@@ -649,6 +666,66 @@ pub fn mutate(name: &str) -> World {
                 }
             }
             // a consent cannot even be rendered for it
+            w
+        }
+        "manifest_other_subject" => w.with_manifest(1, |m| m.subject = "other-subject".into()),
+        "capacity_forged" => World {
+            capacities: vec![
+                Capacity {
+                    person: "p2".into(),
+                    issuer: "idp".into(),
+                    kind: PrincipalKind::Human,
+                    adult: true,
+                    guardianship: false,
+                    not_before_ms: NOW - DAY,
+                    expires_ms: NOW + DAY,
+                }
+                .sign(&key(51))
+                .unwrap(),
+            ],
+            ..w
+        },
+        "standing_other_payload" => {
+            let w = standing(w, |_| {});
+            World {
+                action: action_with("n7", "acct-666"),
+                ..w
+            }
+        }
+        "standing_binding_all_records" => {
+            let w = standing(w, |_| {});
+            World {
+                action: action_with("n7", "acct-666"),
+                all_records: true,
+                ..w
+            }
+        }
+        "binding_all_records" => World {
+            action: action("n2"),
+            all_records: true,
+            ..w
+        },
+        "valid_then_waiver_same_person" => {
+            let mut w = w;
+            let m = w.manifest();
+            let mut c = w.consents[0].body.clone();
+            c.termination.at_will = false;
+            c.nonce = "c2".into();
+            let s = w.seal(c, &m);
+            w.consents.push(s);
+            w
+        }
+        "waiver_for_other_request_all_records" => {
+            let mut w = w;
+            let mut c = w.consents[0].body.clone();
+            c.right_class = RightClass::Inalienable;
+            c.binding = Binding::Act {
+                fingerprint: Canonical::from_action(&action("n2")).unwrap().fingerprint,
+            };
+            c.nonce = "c3".into();
+            let s = c.sign(&key(2)).unwrap();
+            w.consents.insert(0, s);
+            w.all_records = true;
             w
         }
         other => panic!("unknown mutation {other}"),

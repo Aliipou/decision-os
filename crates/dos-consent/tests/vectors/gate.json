@@ -417,6 +417,65 @@
    "asks": [
     "p2"
    ]
+  },
+  {
+   "name": "manifest_other_subject",
+   "verdict": "DEFER",
+   "reason": "consent_missing",
+   "detail": "manifest_mismatch",
+   "asks": [
+    "p2"
+   ]
+  },
+  {
+   "name": "capacity_forged",
+   "verdict": "DEFER",
+   "reason": "consent_missing",
+   "detail": "no_capacity",
+   "asks": [
+    "p2"
+   ]
+  },
+  {
+   "name": "standing_other_payload",
+   "verdict": "DEFER",
+   "reason": "consent_missing",
+   "detail": null,
+   "asks": [
+    "p2"
+   ]
+  },
+  {
+   "name": "standing_binding_all_records",
+   "verdict": "DEFER",
+   "reason": "consent_missing",
+   "detail": "binding_mismatch",
+   "asks": [
+    "p2"
+   ]
+  },
+  {
+   "name": "binding_all_records",
+   "verdict": "DEFER",
+   "reason": "consent_missing",
+   "detail": "binding_mismatch",
+   "asks": [
+    "p2"
+   ]
+  },
+  {
+   "name": "valid_then_waiver_same_person",
+   "verdict": "DENY",
+   "reason": "inalienable_right",
+   "detail": null,
+   "asks": []
+  },
+  {
+   "name": "waiver_for_other_request_all_records",
+   "verdict": "ALLOW",
+   "reason": null,
+   "detail": null,
+   "asks": []
   }
  ]
 }

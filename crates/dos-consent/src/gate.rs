@@ -179,14 +179,8 @@ fn check_record<R: Registry + ?Sized, S: ConsentSources + ?Sized>(
     if entry.kind != PrincipalKind::Human {
         return Err(Refusal::PrincipalNotHuman);
     }
-    if person == c.req.actor {
-        return Err(Refusal::PersonIsActor);
-    }
     if !rec.verify(&entry.consent_key) {
         return Err(Refusal::BadSignature);
-    }
-    if b.touches_inalienable() {
-        return Err(Refusal::InalienableRight);
     }
     let bound = match &b.binding {
         Binding::Act { fingerprint } => *fingerprint == c.req.fingerprint,
@@ -194,6 +188,19 @@ fn check_record<R: Registry + ?Sized, S: ConsentSources + ?Sized>(
     };
     if !bound {
         return Err(Refusal::BindingMismatch);
+    }
+    // A signed record bound to this request that touches an inalienable right (Lean
+    // `InalSigned`): tagged so, not terminable at will, or its manifest waives such a right.
+    let manifest = st(c.src.manifest(&b.manifest))?;
+    let matching = manifest.as_ref().filter(|m| {
+        m.body.digest().ok().as_deref() == Some(b.manifest.as_str())
+            && m.body.subject == b.binding.subject()
+    });
+    if b.touches_inalienable() || matching.is_some_and(|m| m.body.waives_inalienable()) {
+        return Err(Refusal::InalienableRight);
+    }
+    if person == c.req.actor {
+        return Err(Refusal::PersonIsActor);
     }
     if per_act_only && matches!(b.binding, Binding::Standing { .. }) {
         return Err(Refusal::StandingNotAllowed);
@@ -208,13 +215,12 @@ fn check_record<R: Registry + ?Sized, S: ConsentSources + ?Sized>(
         return Err(Refusal::Expired);
     }
     // Disclosure manifest.
-    let m = st(c.src.manifest(&b.manifest))?.ok_or(Refusal::ManifestMissing)?;
-    if m.body.digest()? != b.manifest || m.body.subject != b.binding.subject() {
+    if manifest.is_none() {
+        return Err(Refusal::ManifestMissing);
+    }
+    let Some(m) = matching else {
         return Err(Refusal::ManifestMismatch);
-    }
-    if m.body.waives_inalienable() {
-        return Err(Refusal::InalienableRight);
-    }
+    };
     let requester = st(c.reg.principal(&m.body.requester, t))?.ok_or(Refusal::ManifestUnsigned)?;
     if requester.kind != PrincipalKind::Human {
         return Err(Refusal::ManifestUnsigned);
@@ -345,9 +351,9 @@ pub fn decide<R: Registry + ?Sized, S: ConsentSources + ?Sized>(
         let mut disavowed = false;
         for rec in &recs {
             match check_record(&c, &person, rec, per_act) {
+                // Keep scanning: a later signed waiver of an inalienable right still denies.
                 Ok(id) => {
-                    ok = Some((id, rec.body.max_uses));
-                    break;
+                    ok.get_or_insert((id, rec.body.max_uses));
                 }
                 Err(Refusal::InalienableRight) => {
                     return ConsentDecision::refuse(Refusal::InalienableRight, None, Vec::new());

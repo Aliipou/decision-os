@@ -314,3 +314,51 @@ core would allow). Vector: `v_td3_no_grant_before_gap`. `decideP_allow_iff` keep
 Grant problems that need evidence to see (expired at the kernel clock, op class or purpose not
 covered, amount over the limit) still come after the evidence checks, because they cannot be
 decided without it.
+
+## Consent v2 (workstream B, `ws/consent`, 2026-12-15): decisions relied on and owner items
+
+Numbered E-B1 to E-B6 so they cannot collide with the E numbers other open branches use.
+Design `design/consent.md`, spec `spec/consent-v2.md`, evidence `status/consent.md`.
+
+Provisional decisions of the lead (2026-12-15) this work relies on. Status: PROVISIONAL, lead
+decision 2026-12-15, the owner may override.
+
+- **E37** (no punitive action; forfeiture only outside the kernel, k-of-n): a fraud finding is
+  made outside the kernel by k distinct registered attestors; it voids the consent for every
+  later decision; past uses are not undone (incidents for the remedy ledger).
+- **E38** (DEFER never times out into ALLOW; routes to affected owners): every consent refusal
+  is DEFER or DENY, never ALLOW on expiry; its asks name only the needed persons.
+- **E40** (default-deny over agent-delegated effects only): `Requirement::NotNeeded` is for a
+  human acting on their own domain; the gate is not a permission layer over humans.
+- **E41** (no irrevocable delegation; no mode relaxes enforcement): termination at will is
+  mandatory (a consent that waives revocation is an inalienable waiver, DENY); observe mode of
+  the policy does not relax the consent gate.
+
+Owner items:
+
+- **E-B1. The executor lattice has no DEFER.** `dos_exec::Verdict` is Allow/Ask/Deny. A gate
+  DEFER is returned as `Deny` with a reason starting `DEFER(<code>)` and naming who must
+  consent; it is never `Ask`, because a `dos-ui` approval is not a consent record. Options:
+  (1) keep, (2) add a `Defer` verdict to `dos-exec` that routes asks per E38. Recommended: 2,
+  as its own task (it changes the executor's seam).
+- **E-B2. Capacity is enforced now (owner decision O2 in `spec/core-v2-decisive.md` said
+  "authenticated human now, a capacity claim later").** This work requires an identity
+  provider's capacity attestation (human, adult, no guardianship) at consent time and at
+  decision time. Recommended: accept; it only refuses more.
+- **E-B3. Inalienable class at mint time.** The gate refuses every use of an action in the
+  inalienable class and every consent touching it, even signed. `dos-authority` still mints a
+  capability over such a resource (it is just never usable through the gate). Recommended: a
+  mint-time refusal in workstream A or D, using `dos_consent::RightClass` from the attested
+  effect typing.
+- **E-B4. Enabling the gate in the shipped gateway.** `build_proxy_with_consent` and
+  `MemoryConsent` exist; the CLI does not call them, because there is no durable consent
+  service and no attested requirement source (workstreams C and F). Recommended: enable when C
+  (effect typing) lands; until then the owner may configure a `RequirementTable`.
+- **E-B5. Conflict with `design/theory-gap.md` (line 376):** it allows the plain-language
+  rendering of what a human approves to use a model. Consent v2 forbids it: the rendering is a
+  deterministic kernel function of the canonical request, the typed manifest and the terms
+  (WYSIWYS). A model may still write an explanation shown elsewhere, never inside what is
+  signed. Recommended: amend theory-gap.
+- **E-B6. Semantic part is an assumption (D3).** Real free will, real understanding and the
+  real absence of coercion are not decided; the proxies and the duress and fraud remedies are
+  the design. Recorded for the assumptions register (workstream H).

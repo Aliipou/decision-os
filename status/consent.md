@@ -1,0 +1,108 @@
+# Status: consent v2 (workstream B)
+
+Branch `ws/consent` in `D:\dos-wt\consent`, based on `origin/task/td3-td8-td9` (PR #25, the
+Formal Core v2 Lean the consent lemmas stack on), which is based on `rust/integrate` (7c82417).
+Not pushed. Design `design/consent.md`, spec `spec/consent-v2.md`.
+
+## What changed
+
+- `crates/dos-consent` (new, `no_std`, no I/O, no clock): canonical request and scope
+  (`request.rs`), typed disclosure manifest (`disclosure.rs`), signed records: consent, capacity,
+  revocation, disavowal, k-of-n fraud finding (`record.rs`), deterministic legible rendering
+  (`render.rs`), the gate and the use log (`gate.rs`), stable refusal codes (`error.rs`), one
+  Kani harness (`revocation_is_future_only`).
+- `crates/dos-gateway/src/consent.rs`: `ConsentEngine` (the consent gate in the gateway's
+  decision path), `RequirementTable`, `MemoryConsent` backend, `canonical_action`;
+  `build_proxy_with_consent` in `lib.rs` (`build_proxy` unchanged).
+- `formal/core-v2/CoreV2.lean`: a third block `ConsentV2`, additions only: 38 theorems
+  (122 to 160 in the file).
+- Docs: `design/consent.md`, `spec/consent-v2.md`, this file, `ESCALATION.md` (E-B1 to E-B6),
+  `docs/PROJECT.md`, `formal/README.md`.
+
+## Evidence (commands run on 2026-12-15/16, Windows, toolchain 1.96.0-gnu and 1.97.0-gnu)
+
+```
+cargo +1.96.0-x86_64-pc-windows-gnu test -p dos-consent -p dos-gateway --offline
+  dos-consent: consent_props 22 passed; gate_vectors 1 passed (57 vectors)
+  dos-gateway: unit 2, consent_gate 12, fixes 4, redteam_gateway 7, wire 8: all passed, 0 failed
+cargo +1.97.0-x86_64-pc-windows-gnu test -p dos-consent --offline      22 + 1 passed
+cargo +1.96.0-x86_64-pc-windows-gnu clippy -p dos-consent -p dos-gateway --offline --all-targets -- -D warnings   exit 0
+cargo +1.96.0-x86_64-pc-windows-gnu fmt -p dos-consent -p dos-gateway -- --check   exit 0
+bash scripts/check-rust-policy.sh       check-rust-policy: ok
+bash scripts/check-protected.sh         protected paths: unchanged
+C:\Users\admin\.elan\bin\lean.exe formal/core-v2/CoreV2.lean    exit 0, no output
+#print axioms on all 38 new theorems (scratch copy): [propext, Classical.choice, Quot.sound] for all 38
+grep sorry/admit/native_decide in the new block: 0
+```
+
+Tests: 22 unit/property tests (6 proptest properties, 256 cases each: rendering ignores
+non-canonical fields and member order and is printable ASCII; different payloads render
+differently; the canonical fingerprint is the dos-core fingerprint; revocation effective time is
+future-only; tampered terms never allow and ALLOW only inside the term; no ALLOW without a
+record), 57 gate vectors (`crates/dos-consent/tests/vectors/gate.json`, each a named mutation of
+a world with one valid consent and its expected verdict, reason, detail and asks), 12 gateway
+tests. Vectors live in the crate, not `conformance/vectors/`: a new conformance area without an
+adapter fails the runner (same reason as `spec/core-v2-decisive.md` section 6).
+
+## Mutants
+
+Rust (script applies each, runs the crate's tests, restores): 54 mutants, 54 killed.
+M01 needs inalienable ignored; M02 stale sources ignored; M03 model may be principal; M04 actor
+may consent; M05 signature not checked; M06 fingerprint binding dropped; M07 standing scope
+binding dropped; M08 standing allowed for irreversible; M09 expiry inclusive; M10 start ignored;
+M11 manifest subject unchecked; M12 waiver in manifest allowed; M13 requester may be agent; M14
+manifest signature unchecked; M15 completeness unchecked; M16 omission unchecked; M17
+irreversible risk not required; M18 rendering unchecked; M19 capacity only now; M20 capacity
+only at issue; M21 capacity issuer unchecked; M22 fraud ignored; M23 revocation backdatable; M24
+revocation signature unchecked; M25 uses off by one; M26 disavowal ignored; M27 forged
+disavowal ignored silently; M28 principal of irreversible not asked; M29 consent store error is
+empty; M30 signed waiver just invalid; M31 at_will not required; M32 per-act several uses; M33
+standing term uncapped; M34 backdated consent; M35 guardianship ignored; M36 minors may consent;
+M37 revocation effective = stated; M38 disavow-all covers later consents; M39 disavowal
+effective before receipt; M40 fraud attestor dedupe dropped; M41 unknown fraud attestor
+counted; M42 bidi not escaped; M43 payload not shown; M44 literal bound off by one; M45 costs
+not shown; M46 scope ignores payload; M47 depth unbounded; M48 gateway does not consume; M49
+gateway DEFER passes the policy verdict; M50 gateway unknown requirement passes; M51 gateway
+inexact integers accepted; M52 gateway consumes on Ask; M53 scan stops at first valid record;
+M54 binding checked after inalienable.
+
+First round: M06, M07, M11, M21, M46 survived (the test store filtered by binding; no forged
+capacity; no standing test with another payload). Added the `all_records` store mode and the
+vectors `binding_all_records`, `standing_binding_all_records`, `standing_other_payload`,
+`manifest_other_subject`, `capacity_forged`, `valid_then_waiver_same_person`,
+`waiver_for_other_request_all_records`; all killed in the second round. M17 and M26 were first
+not applied / did not compile and were rewritten; both killed.
+
+Lean (each on a scratch copy of the block): 16 mutants, 16 killed. L01 at_will not
+inalienable; L02 inalienable action not denied; L03 rendering unchecked; L04 effective = stated;
+L05 capacity at issue dropped; L06 disavow-all covers later (killed by `v_cv2_disavowal` after a
+vector was added for it); L07 disavowal ignored; L08 model may be principal; L09 standing for
+per-act; L10 omission unchecked; L11 fraud attestor dedupe dropped; L12 signed waiver not
+denied; L13 standing binds anything; L14 principal of irreversible not needed; L15 term
+uncapped; L16 uses unchecked.
+
+## Rust and Lean agree on
+
+The order of `check_record` was changed so that the Rust rule is the Lean rule: a record denies
+(inalienable) only after it verifies and is bound to the request (`InalSigned`), and every
+record of a person is scanned, so a signed waiver after a valid record still denies.
+
+## Not done (and why)
+
+- Kani harness `revocation_is_future_only` is written but not run: Kani does not run on this
+  Windows host; CI only.
+- Mint-time refusal of capabilities touching the inalienable class (E-B3): `dos-authority` is
+  shared with workstreams A and D.
+- A durable consent service, its file format, and the CLI switch that enables the gate for a
+  gateway home (E-B4). `build_proxy_with_consent` and `MemoryConsent` are the seam.
+- Differential test Lean model against the crate (formal README step 2).
+- Red-team and verifier rounds: the lead's bug-hunter round.
+
+## Open risks
+
+- `Needs` is only as good as its attested source; with no effect typing (C) and registry (F),
+  the owner's `RequirementTable` is the source.
+- The executor has no DEFER; a gate DEFER is a `Deny` whose reason starts with `DEFER(`
+  (E-B1). Escalation to the asked persons is not wired.
+- `consume` spends uses one consent at a time; if the second of two fails, the first use is
+  burnt (fails closed, never double-spends).
