@@ -348,3 +348,34 @@ the race can fail any Windows run that starts several gateways at once on a fres
 Status 2026-11-27: Ali accepted E1 and E7 for Phase 0 and authorized the merge of PR #1
 (merge commit 353008e) and the `oracle-v0` tag. Both stay open as risks until a
 non-admin agent account exists.
+
+## E35 (PR #25, TD3 review F3): no grant plus a missing proxy, DENY or DEFER? DECIDED 2026-12-14
+
+Numbered E35 because other open branches already use E17 to E34.
+
+The spec of PR #25 (`spec/core-v2-decisive.md`) contradicted itself. TD3.2 said a known absence
+("no grant, no machine owner") "stays `DENY(no_grant)`". The TD3.3 order table checked missing
+binding proxies (row 3) before the core's no-grant check (row 4), so a request with no grant and
+one missing proxy got `DEFER(effects_unattested)` and an `attest` ask. Review evidence:
+`F_nogrant.lean` (`decideP db0 {ev0 with effects := none} {} {a0.request with chain := []}` was
+`DEFER`, not `DENY(no_grant)`).
+
+Options:
+1. TD3.2 wins: check "no grant" (decidable from the request and the fact base alone) right after
+   the hard deny and before every evidence check (stale sources, missing proxies).
+2. TD3.3 wins: keep the order and change the TD3.2 prose. A request with no grant and a missing
+   proxy is then DEFER, which escalates and asks for evidence.
+
+Recommended: 1. With no grant the outcome can never be ALLOW, whatever evidence arrives. Asking
+for evidence is pointless, it tells the asker which evidence is missing, and it turns a refusal
+into an escalation.
+
+**Decided by the owner on 2026-12-14: option 1.** Done in PR #25: `NoGrantR` (the chain is empty,
+its leaf is not issued to the actor, or a link is not a stored grant over the requested
+resource) is row 2 of the TD3.3 order in `decideP`. Theorems `td3_no_grant_denied` (DENY under
+any evidence and any model output, unless a hard deny applies) and `td3_no_grant_sound` (no
+bound action of such a request is ALLOWed by the core, so the early check refuses nothing the
+core would allow). Vector: `v_td3_no_grant_before_gap`. `decideP_allow_iff` keeps its statement.
+Grant problems that need evidence to see (expired at the kernel clock, op class or purpose not
+covered, amount over the limit) still come after the evidence checks, because they cannot be
+decided without it.
