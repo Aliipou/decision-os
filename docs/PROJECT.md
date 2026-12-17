@@ -168,8 +168,8 @@ selftest, audit, jcs, meet, sign, policy, llm and install (merged from `task/ada
 | `formal/audit/Verdict.lean` | verdict lattice of `dos-core` | 12 |
 | `formal/authority/Authority.lean` | attenuation, delegation, expiry, epoch, revocation | 23 |
 | `formal/pep/Pep.lean` | verdict composition and one-time spend | 21 |
-| `formal/core-v2/Revocation.lean` (ws/revocation) | holder-only revocation, cascade, staleness bound, irrevocability, sequenced determinations (replay never lifts), future-only | 22 |
-| **Total (Lean 4.36.0)** | | **90** |
+| `formal/core-v2/Revocation.lean` (ws/revocation) | holder-only revocation, cascade, staleness bound, irrevocability, sequenced determinations (replay never lifts, as a state result and tied to `Allow`), the clock bound on a determination's sequence, future-only | 29 |
+| **Total (Lean 4.36.0)** | | **97** |
 
 Plus the TLA+ model of the mint/revoke/spend race and of replayed determinations,
 `formal/revocation/RevocationRace.tla` (TLC: the safe config passes; the no-re-check and
@@ -207,8 +207,13 @@ but the Lean model of composition still does not state it.
   re-check after the spend, and the `StalenessBound` fail-closed wrapper. Review round 1
   (RV-1 to RV-4) is fixed: per-subject determination sequence, one verified acceptance rule
   on every path, a sync time clamped to the local clock, a hash-chained log, signed attestor
-  rotation, and a minter high-water clock. See `design/revocation.md` and
-  `status/revocation.md`. Owner items E-A1 to E-A7 are in ESCALATION (E-A7: the INVARIANT_MAP and Lean statement edits of the review round need owner OK).
+  rotation, and a minter high-water clock. Review round 2 (RV2-1 to RV2-4 and four
+  suspicions) is fixed locally: a determination's `at_ms` is bounded by the trusted clock
+  plus 5 minutes (audited refusal), the first sequence must be positive, out-of-range clock
+  readings are ignored, holder and anchor revocations use the trusted clock, anchor
+  revocations need a registry anchor key, and sync clamps are coalesced and fail closed;
+  the sequenced Lean model is now tied to `Allow`. See `design/revocation.md` and
+  `status/revocation.md`. Owner items E-A1 to E-A7 are in ESCALATION (E-A6 and E-A7 decided by the owner on 2026-12-17; the owner-signed sequence reset of E-A6 is follow-up work, not built).
 - **Not done:** the `executor` and `mcp` vectors; `dos-py` (Phase 4); the signed release
   binaries (Phase 5); an end-to-end latency benchmark; fuzz targets in CI; any verifier
   round; the `dos-pep` Kani and fuzz targets.

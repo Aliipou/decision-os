@@ -353,7 +353,16 @@ outside the file. `RevocationRegistry::head` should be compared with the audit l
 owner-held replicas (workstream E), or with a signed upstream head. Decide whether one of
 these must be in place before the gateway wiring (E-A2).
 
-## E-A6 (ws/revocation, review round 1): every path verifies every record
+## E-A6 (ws/revocation, review round 1): every path verifies every record. DECIDED 2026-12-17
+
+**Decided by the owner on 2026-12-17:** (1) a retired anchor key makes the file refuse to
+open (fail closed, as implemented); (2) `at_ms` is strictly increasing per subject (as
+implemented); (3) recovery from a pushed-ahead sequence is an owner-signed sequence reset.
+Item 3 is NOT implemented yet: it needs a new record kind (encoding, parse, replay), an
+owner key in the log and the registry (`open_with`, `with_keys`), its own audit entry and
+tests, which is more than a small change in this round. It is follow-up work on
+`ws/revocation`: a signed reset record, verified against the owner key, that lowers one
+subject's sequence and is audited.
 
 After the review (RV-3), restart replay and replica `ingest` apply the live checks to every
 record. Holder and anchor records need the anchor keys (`open_with(.., keys, ..)`,
@@ -366,6 +375,18 @@ record. Holder and anchor records need the anchor keys (`open_with(.., keys, ..)
 2. The per-subject sequence of a determination is its `at_ms`, so attestors must issue
    strictly increasing `at_ms` per subject. A determination with an `at_ms` at or below the
    last one for that subject is refused as `stale_determination`, even when it is genuine.
+3. **Owner question (review round 2, RV2-1): an owner-signed sequence reset?** A
+   determination's `at_ms` is now refused (`determination_in_future`, audited, sequence
+   unchanged) when it is more than 5 minutes ahead of the trusted time (the E13.3 clock
+   bound). That stops a new far-future record from making a key un-disqualifiable for
+   ever. It does not recover a key whose sequence was already pushed far ahead: by a record
+   accepted before this fix, by the first determination of a log that had no trusted time
+   yet (the pure `RevocationLog` with no clock and no entry has no bound), or by an
+   in-range but wrong clock reading (E13.3 is still open). The log is append-only, so the
+   only way out is a new record type, for example an owner-signed reset of one subject's
+   sequence, recorded and audited. Not built (lead decision): decide whether to add it, who
+   signs it (the owner alone, or the owner plus k-of-n), and whether it may lower a
+   sequence or only re-base it to the current trusted time.
 
 ## E-A4 (ws/revocation): policy choices to confirm
 
@@ -383,7 +404,11 @@ record. Holder and anchor records need the anchor keys (`open_with(.., keys, ..)
 `spec/INVARIANT_MAP.md` gains four rows marked "proposed": U-REVOKE-HOLDER,
 U-REVOKE-CASCADE, U-REVOKE-USE and U-REVOKE-FRESH. U-REVOKE itself is unchanged. CLAUDE.md
 asks for owner approval of any invariant change: approve or amend.
-## E-A7 (ws/revocation, review round 1): edits that need your OK (NOT approved yet)
+## E-A7 (ws/revocation, review round 1): edits that need your OK. DECIDED 2026-12-17
+
+**Approved by the owner on 2026-12-17:** keep the INVARIANT_MAP edits to U-REVOKE-CASCADE
+and U-REVOKE-FRESH and the stronger `revocation_future_only`. The text below is the
+proposal as it was written.
 
 Two edits made in the review-fix round touch protected material. They are in the branch
 but are proposals until you approve them; revert them if you do not.

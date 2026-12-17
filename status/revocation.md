@@ -38,8 +38,69 @@ lead runs an independent bug-hunter round first. Design: `design/revocation.md`.
 - `dos-pep`: reads the epoch before row 21. Row 21 checks the signed `principals`
   (`Code::Disqualified`). After the spend it reads the epoch again and checks again before
   the effect.
+- Review round 2 (findings on 9b87254), all fixed locally. Reviewer tests committed
+  unchanged (rustfmt only) in ea75b7b; fixes in 1b43f1c; Lean in 5ac6f2b.
+  - RV2-1 (S2): `RevocationLog::attest_at` refuses a determination whose `at_ms` exceeds
+    the trusted time plus `MAX_DETERMINATION_SKEW_MS` (5 minutes, E13.3), as
+    `determination_in_future`. The sequence is not advanced. The registry audits the
+    refusal (`revocation_refused`) and poisons itself if that audit fails. Entries are
+    stamped with the trusted time, so the log time never creeps ahead of the clock.
+    Recovery is an owner-signed sequence reset (owner decision, E-A6, 2026-12-17); it is
+    follow-up work, not built.
+  - RV2-2 (S3): the first determination needs `at_ms > 0`, as the Lean `step`.
+  - RV2-3, RV2-4 (S2): `observe_now` ignores readings outside `0..=2^53-1` ms, as
+    `Minter::clock`.
+  - Suspicions: the registry's `revoke_holder` and `revoke_anchor` are judged at the
+    trusted clock (the caller's `now` is raised to the high-water mark, and an
+    out-of-range one is ignored). `revoke_anchor` also needs the signer to be trusted by
+    the registry's own anchor keys. `mark_synced` clamps are coalesced (the first is
+    audited, the run is counted and summarized), and a failed audit poisons. The Lean doc
+    of `disqualified_no_allow_after_bound_seq` now says what it proves (a state result),
+    and the real `Allow` statement is proved (`disqualified_no_allow_after_bound_gated`,
+    `replayed_history_no_allow_after_bound`). `revocation_irrevocable` is named as trivial.
+  - API changes: `RevocationLog::accept` takes `Option<i64>`, and with no clock it refuses
+    holder and anchor records; new `attest_at`, `attest_current_at`,
+    `RevocationRegistry::sync_clamps`, `AuthorityError::DeterminationInFuture`. Before any
+    valid `observe_now`, `ingest` refuses holder and anchor records (it used time 0).
 
 ## Evidence
+
+Review round 2 (2026-12-16), same target dir, one crate at a time:
+
+- Before the fixes (reviewer tests plus the new tests, at ea75b7b): `test -p dos-authority
+  --test rv2_seq_poison` exit 101 (RV2-1 and RV2-2 failed, control passed);
+  `test -p dos-kernel --no-fail-fast --test rv2_clock --test revocation_r2` exit 101
+  (rv2_clock 2 of 2 failed; revocation_r2 8 of 9 failed, the restart-replay regression
+  guard passed).
+- `cargo +1.97.0-x86_64-pc-windows-gnu test -p dos-authority --offline --no-fail-fast`:
+  exit 0. attenuation 16, chain 34, owner_domain 18, pdp 24, props 6, redteam 31,
+  revocation 28, revocation_r2 3, rv2_seq_poison 3, rv_rev_findings 2; 0 failed.
+- `cargo +1.97.0-x86_64-pc-windows-gnu test -p dos-kernel --offline --no-fail-fast`:
+  exit 0. kernel 9, minter 4, revocation 19, revocation_r2 9, rv2_clock 2,
+  rv_rev_findings 2; 0 failed. After the mutant-killer tests were added,
+  `cargo +1.96.0-x86_64-pc-windows-gnu test -p dos-kernel --offline --no-fail-fast`: exit 0,
+  revocation_r2 11, the other targets unchanged (on 2026-12-17 the 1.97.0-gnu toolchain had
+  lost `cargo.exe` and `rustc.exe` again, so the last runs used 1.96.0-gnu; dos-authority
+  also passes on 1.96.0, exit 0, with the same counts).
+- `cargo +1.96.0-x86_64-pc-windows-gnu clippy -p dos-authority --all-targets --offline -- -D warnings`:
+  exit 0; the same for `-p dos-kernel`: exit 0.
+- `cargo +1.96.0-x86_64-pc-windows-gnu fmt --all -- --check`: exit 0.
+- `lean formal/core-v2/Revocation.lean` (Lean 4.37.0): exit 0. 37 theorem declarations,
+  29 `#print axioms`, every set a subset of propext, Classical.choice, Quot.sound; no
+  sorryAx in the output, no sorry, admit, native_decide or axiom in the file.
+- TLA+: not re-run; the model did not change.
+- cargo-mutants 27.1.0 (installed in a throwaway HOME to `D:\dos-tools\cargo-mutants`;
+  the installed exe was then quarantined, so a copy was run), `--in-place`, 1.96.0-gnu, on
+  the changed functions of `log.rs` and `kernel/src/revocation.rs` (`attest_at`,
+  `trusted_time`, `raise_time`, `valid_time`, `accept`, `judge_time`, `trusted`,
+  `revoke_holder`, `revoke_anchor`, `attest`, `ingest`, `observe_now`, `mark_synced`,
+  `audit_refusal`, `audit_clamp_run`, `sync_clamps`): 53 mutants, 35 caught, 4 missed,
+  14 unviable (exit 2). Missed: the `ingest` audit context arm, two `run > 1` guards in
+  `mark_synced`, and `sync_clamps -> 0`. Two tests were added for them; the rerun on
+  `ingest|mark_synced|sync_clamps` gave 14 mutants, 12 caught, 0 missed, 2 unviable (exit 0).
+- dos-pep and dos-core: not re-run; no other crate uses the changed API (grep).
+
+Review round 1:
 
 Review round 1 (2026-12-16), `CARGO_TARGET_DIR=D:\dos-target-shared\revocation`,
 one crate at a time:
@@ -118,13 +179,15 @@ with `Recheck = FALSE` fails as intended.
 - There is no mutant for the `hash` comparison in `replay`, because removing it is
   equivalent: `Entry::parse` recomputes the hash from the bytes, and `prev` and the
   acceptance time are checked first. The comparison is kept as defence in depth.
-- cargo-mutants on the round-1 functions (`RevocationLog::{attest, accept, replay, rotate,
+- cargo-mutants on the round-1-only functions (`RevocationLog::{attest, accept, replay, rotate,
   ...}`, `Entry::parse`, `Sigs::verify`, `SignedRotation::verify`, `ingest`, `mark_synced`)
   was NOT completed. 39 mutants were selected; the first run was killed during the
   baseline, and before the retry `cargo-mutants.exe` vanished from `~\.cargo\bin` and
   `cargo.exe`/`rustc.exe` vanished from the 1.97.0-gnu toolchain (likely antivirus
   quarantine or another agent; not touched here). No caught/missed numbers exist for this
   round.
-- `spec/INVARIANT_MAP.md` rows U-REVOKE-CASCADE and U-REVOKE-FRESH were edited and the
-  statement of `revocation_future_only` changed: both wait for the owner (ESCALATION E-A7).
+- The owner-signed sequence reset (E-A6, decided 2026-12-17) is not implemented: it needs a
+  new record kind, an owner key in the log and registry, an audit entry and tests.
+- E-A7 is approved (2026-12-17): the INVARIANT_MAP edits to U-REVOKE-CASCADE and
+  U-REVOKE-FRESH and the stronger `revocation_future_only` stay.
 - No new bug-hunter or verifier round has run on the fixes yet.
