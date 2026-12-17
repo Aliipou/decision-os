@@ -21,7 +21,10 @@ use dos_decision::{FixedEnv, Flavor, normalize_path};
 use serde_json::{Map, Value};
 
 use crate::budget;
-use crate::spell::{best_fit, brace_expand, percent_decode, shell_words};
+use crate::spell::{
+    best_fit, brace_expand, brace_expand_shell, dequote, percent_decode, posix_raw_words,
+    shell_words,
+};
 
 const MAX_DEPTH: usize = 32;
 /// Most (absolute, relative) argument pairs checked in full (links resolved) per call.
@@ -97,6 +100,29 @@ const PATH_KEYS: &[&str] = &[
 /// Argument names that hold a search pattern (content, not a path) when the call also names
 /// the directory to search.
 const CONTENT_KEYS: &[&str] = &["pattern", "regex", "query", "search", "grep", "text"];
+/// Parts of an argument name that mark it as holding paths or patterns (`files`, `include`,
+/// `glob`, `file_path`, ...). A brace group in such a value is always expanded, and a value
+/// whose expansion is too large is always refused.
+const PATTERN_KEY_PARTS: &[&str] = &[
+    "path", "file", "dir", "glob", "pattern", "include", "exclude", "folder", "root", "cwd",
+    "location", "target", "source", "src", "dest",
+];
+
+/// How a value is read: `content` (a search pattern next to existing directory arguments)
+/// and `pkey` (under an argument name that holds paths or patterns, [`pattern_key`]).
+#[derive(Clone, Copy)]
+struct Kind {
+    content: bool,
+    pkey: bool,
+}
+
+/// Whether an argument name holds paths or patterns (see [`PATTERN_KEY_PARTS`]).
+fn pattern_key(k: &str) -> bool {
+    let low = k.to_lowercase();
+    PATH_KEYS.contains(&low.as_str())
+        || CONTENT_KEYS.contains(&low.as_str())
+        || PATTERN_KEY_PARTS.iter().any(|p| low.contains(p))
+}
 /// `decision-os <word>` that approve, change or bypass the gateway.
 const CONTROL_WORDS: &[&str] = &[
     "approve",
@@ -523,6 +549,10 @@ impl SelfProtection {
             } else if self.rel_segment(t) {
                 let readings = match brace_readings(t) {
                     Ok(v) => v,
+                    // Plain text that no expansion could turn into a path to a root: joined
+                    // as written. A value under a path or pattern name was already refused
+                    // by `pattern_hit`.
+                    Err(_) if self.inert_text(t) => vec![t.to_owned()],
                     Err(r) => return Some(r),
                 };
                 for r in readings {
@@ -904,7 +934,7 @@ impl SelfProtection {
         let mut strings: Vec<String> = Vec::new();
         for (k, v) in args {
             // Keys are checked like values: a multi-file tool may be keyed by path.
-            if let Some(r) = self.leaf(k, shell, &bases, false) {
+            if let Some(r) = self.leaf(k, shell, &bases, false, true) {
                 return Some(r);
             }
             strings.push(k.clone());
@@ -914,7 +944,9 @@ impl SelfProtection {
             // but only when every one of them is an existing directory (a file or a missing
             // path cannot be the search root, so cwd is compared too).
             let content = all_dirs && !bases.is_empty() && CONTENT_KEYS.contains(&low.as_str());
-            if let Some(r) = self.walk(v, shell || key_shell, 0, &bases, content, &mut strings) {
+            let pkey = pattern_key(k);
+            let kind = Kind { content, pkey };
+            if let Some(r) = self.walk(v, shell || key_shell, 0, &bases, kind, &mut strings) {
                 return Some(r);
             }
         }
@@ -957,13 +989,31 @@ impl SelfProtection {
                     all_dirs = false;
                     continue;
                 };
-                if all_dirs
-                    && !(budget::spend(1) && std::fs::metadata(&b).is_ok_and(|m| m.is_dir()))
-                {
+                let is_dir = budget::spend(1) && std::fs::metadata(&b).is_ok_and(|m| m.is_dir());
+                if !is_dir {
                     all_dirs = false;
                 }
+                // A directory argument that is a link (symlink, junction) is searched where it
+                // points: compare the pattern against its physical path as well. When an
+                // existing path cannot be resolved, the working directory is kept too.
+                let physical = if budget::spend(1) && std::fs::symlink_metadata(&b).is_ok() {
+                    match budget::canonical(Path::new(&b)) {
+                        Some(c) => Some(self.norm(&self.plain(&c.to_string_lossy()))),
+                        None => {
+                            all_dirs = false;
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
                 if !out.contains(&b) {
                     out.push(b);
+                }
+                if let Some(c) = physical
+                    && !out.contains(&c)
+                {
+                    out.push(c);
                 }
             }
         }
@@ -978,9 +1028,10 @@ impl SelfProtection {
         shell: bool,
         depth: usize,
         bases: &[String],
-        content: bool,
+        kind: Kind,
         strings: &mut Vec<String>,
     ) -> Option<String> {
+        let Kind { content, pkey } = kind;
         if depth > MAX_DEPTH {
             return Some("arguments nested too deeply to check".into());
         }
@@ -990,18 +1041,22 @@ impl SelfProtection {
         match v {
             Value::String(s) => {
                 strings.push(s.clone());
-                self.leaf(s, shell, bases, content)
+                self.leaf(s, shell, bases, content, pkey)
             }
             Value::Array(a) => a
                 .iter()
-                .find_map(|x| self.walk(x, shell, depth + 1, bases, content, strings)),
+                .find_map(|x| self.walk(x, shell, depth + 1, bases, kind, strings)),
             Value::Object(m) => m.iter().find_map(|(k, x)| {
-                if let Some(r) = self.leaf(k, shell, bases, content) {
+                if let Some(r) = self.leaf(k, shell, bases, content, true) {
                     return Some(r);
                 }
                 strings.push(k.clone());
                 let ks = shell || SHELL_KEYS.contains(&k.to_lowercase().as_str());
-                self.walk(x, ks, depth + 1, bases, content, strings)
+                let pk = Kind {
+                    content,
+                    pkey: pkey || pattern_key(k),
+                };
+                self.walk(x, ks, depth + 1, bases, pk, strings)
             }),
             _ => None,
         }
@@ -1011,22 +1066,38 @@ impl SelfProtection {
     /// other lookalikes become `/` `\` `.` for a server that opens files through an ANSI API).
     /// `content`: a search pattern (`pattern`, `regex`, ...) next to a directory argument; a
     /// relative one is resolved against the directory arguments only, not also the working
-    /// directory (a regular expression such as `.*` is not a glob of cwd).
-    fn leaf(&self, s: &str, shell: bool, bases: &[String], content: bool) -> Option<String> {
-        if let Some(r) = self.leaf_once(s, shell, bases, content) {
+    /// directory (a regular expression such as `.*` is not a glob of cwd). `pkey`: the value
+    /// is under an argument name that holds paths or patterns ([`pattern_key`]), or is an
+    /// object key.
+    fn leaf(
+        &self,
+        s: &str,
+        shell: bool,
+        bases: &[String],
+        content: bool,
+        pkey: bool,
+    ) -> Option<String> {
+        if let Some(r) = self.leaf_once(s, shell, bases, content, pkey) {
             return Some(r);
         }
         let v = best_fit(s)?;
-        self.leaf_once(&v, shell, bases, content)
+        self.leaf_once(&v, shell, bases, content, pkey)
             .map(|r| format!("{r} (Windows best-fit reading of {s})"))
     }
 
-    fn leaf_once(&self, s: &str, shell: bool, bases: &[String], content: bool) -> Option<String> {
+    fn leaf_once(
+        &self,
+        s: &str,
+        shell: bool,
+        bases: &[String],
+        content: bool,
+        pkey: bool,
+    ) -> Option<String> {
         if let Some(r) = self.path_hit(s) {
             return Some(r);
         }
         if !shell {
-            return self.pattern_hit(s, bases, !content);
+            return self.pattern_hit(s, bases, !content, pkey);
         }
         let low = s.to_lowercase().replace('\\', "/");
         for r in &self.roots {
@@ -1067,6 +1138,29 @@ impl SelfProtection {
     /// `^` in cmd), then braces expanded (`.{decision-os,x}`), each word checked as a path,
     /// for protected names, as a wildcard, and for `decision-os <control word>`.
     fn shell_words_hit(&self, s: &str) -> Option<String> {
+        // bash expands braces before it removes quotes: a quoted or escaped `{` `}` `,` is
+        // literal (`{state,\}x}` is `state` and `}x`). Expand each raw word that way, then
+        // remove the quotes from every result.
+        for raw in posix_raw_words(s) {
+            if !raw.contains('{') {
+                continue;
+            }
+            let exps = match brace_expand_shell(&raw) {
+                Ok(v) => v,
+                Err(e) => return Some(brace_overflow(&raw, &e)),
+            };
+            for x in &exps {
+                let e = dequote(x);
+                if let Some(r) = self.path_hit(&e).or_else(|| self.names_hit(&e)) {
+                    return Some(format!("{r} (shell word {raw})"));
+                }
+                if e.contains(WILDCARDS)
+                    && let Some(r) = self.glob_hit(&e, true, true, &[], true)
+                {
+                    return Some(format!("{r} (shell word {raw})"));
+                }
+            }
+        }
         let words = shell_words(s);
         for (i, w) in words.iter().enumerate() {
             let next = words.get(i + 1).map(String::as_str);
@@ -1092,6 +1186,50 @@ impl SelfProtection {
         None
     }
 
+    /// Plain text whose brace expansion, however large, cannot form a path that reaches a
+    /// protected root: no separator (`/`, `\`), no `~`, `$` or `%`, no `..` (a character
+    /// sequence such as `{+..1}` can produce `/`), no drive (`C:`, `}:`), and no expansion that
+    /// could spell the last component of a root as a single relative name (a comma expansion
+    /// keeps the order of the characters, so the name would be a subsequence of the text).
+    /// Anything else is doubtful and keeps the refusal.
+    fn inert_text(&self, t: &str) -> bool {
+        if t.contains(['/', '\\', '~', '$', '%']) || t.contains("..") {
+            return false;
+        }
+        let b = t.as_bytes();
+        let drive = b.iter().enumerate().any(|(i, c)| {
+            *c == b':'
+                && i.checked_sub(1)
+                    .and_then(|k| b.get(k))
+                    .is_some_and(|p| p.is_ascii_alphabetic() || *p == b'}')
+        });
+        if drive {
+            return false;
+        }
+        let low = t.to_lowercase();
+        let names = self
+            .roots
+            .iter()
+            .filter_map(|r| r.trim_end_matches('/').rsplit('/').next())
+            .chain(self.dir_names.iter().map(String::as_str));
+        for n in names {
+            let n = n.to_lowercase();
+            if n.is_empty() {
+                continue;
+            }
+            let mut want = n.chars().peekable();
+            for c in low.chars() {
+                if want.peek() == Some(&c) {
+                    want.next();
+                }
+            }
+            if want.peek().is_none() {
+                return false;
+            }
+        }
+        true
+    }
+
     /// Text that names a protected root or dot-directory.
     fn names_hit(&self, w: &str) -> Option<String> {
         let low = w.to_lowercase().replace('\\', "/");
@@ -1106,20 +1244,41 @@ impl SelfProtection {
     /// path-like value or a pattern, a brace group (glob libraries such as minimatch expand
     /// them). Unexpanded variables are refused only in a value written as a path, so a regular
     /// expression such as `^\$[a-z]*` is not.
-    fn pattern_hit(&self, s: &str, bases: &[String], with_cwd: bool) -> Option<String> {
+    ///
+    /// A value with line breaks (a list of globs, one per line) is checked line by line. A
+    /// brace group is expanded in a wildcard pattern, a path-like value and any value under a
+    /// path or pattern argument name (`pkey`); a relative expansion is joined to the directory
+    /// arguments, and to the working directory under the same rule as a relative pattern.
+    /// An expansion that cannot be completed is refused, except in plain text under another
+    /// argument name that no expansion could turn into a path reaching a root
+    /// ([`Self::inert_text`]).
+    fn pattern_hit(&self, s: &str, bases: &[String], with_cwd: bool, pkey: bool) -> Option<String> {
         let t = s.split('\0').next().unwrap_or_default().trim();
         if t.contains(['\n', '\r']) {
+            for line in t.split(['\n', '\r']) {
+                if budget::exhausted() {
+                    return None;
+                }
+                let l = line.trim();
+                if l.is_empty() {
+                    continue;
+                }
+                if let Some(r) = self.pattern_hit(l, bases, with_cwd, pkey) {
+                    return Some(format!("{r} (line of a multi-line value)"));
+                }
+            }
             return None;
         }
         let wild = t.contains(WILDCARDS);
-        let braces = t.contains('{') && t.contains('}') && (wild || self.pathlike(t));
+        let braces = t.contains('{') && t.contains('}') && (wild || pkey || self.pathlike(t));
         if !wild && !braces {
             return None;
         }
         let exps = if braces {
             match brace_expand(t) {
                 Ok(v) => v,
-                Err(e) => return Some(brace_overflow(t, &e)),
+                Err(e) if pkey || !self.inert_text(t) => return Some(brace_overflow(t, &e)),
+                Err(_) => vec![t.to_owned()],
             }
         } else {
             vec![t.to_owned()]
@@ -1129,6 +1288,14 @@ impl SelfProtection {
                 && let Some(r) = self.path_hit(e)
             {
                 return Some(format!("{r} (brace expansion of {t})"));
+            }
+            if e != t && !e.contains(WILDCARDS) && !abs_like(&self.norm(e)) {
+                let cwd = self.cwd.iter().filter(|_| with_cwd || bases.is_empty());
+                for b in bases.iter().chain(cwd) {
+                    if let Some(r) = self.joined_hit(b, e, true) {
+                        return Some(format!("{e} joined to {b} {r} (brace expansion of {t})"));
+                    }
+                }
             }
             if e.contains(WILDCARDS)
                 && let Some(r) = self.glob_hit(e, self.pathlike(e), false, bases, with_cwd)

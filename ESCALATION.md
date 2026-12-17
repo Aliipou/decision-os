@@ -382,6 +382,13 @@ call runs on the static answer; `decide` governs every call.
 
 ## E20 (task/safety, PR #16 round 4, R4): an existing test may depend on `C:\tmp` on Windows CI
 
+**Status: DECIDED (owner, 2026-12-17): option (a).** The round-5 reviewer concluded the code is
+right (R4 keeps cwd when a directory argument does not exist, which is the fail-closed
+reading) and the test is what is fragile: it should use `std::env::temp_dir()`, which exists on
+every host. The owner approved that edit; `n4_relative_globs_read_against_path_and_cwd` now uses
+`std::env::temp_dir()` in place of `/tmp` and nothing else in the test changed (separate commit
+"test: E20 owner-approved, use temp_dir instead of /tmp").
+
 Lead direction for R4: a search pattern skips the working directory only when every directory
 argument is an existing directory. `crates/dos-gateway/tests/safety_fix16c.rs`
 `n4_relative_globs_read_against_path_and_cwd` (round 3, mine) expects

@@ -66,22 +66,42 @@ rule). A call is denied, and the denial is audited, when:
    only, not the working directory, when every directory argument is an existing directory (a
    regular expression `.*` beside `"path": "src"` is not a glob of cwd). When any directory
    argument is a regular file, does not exist, has a wildcard or cannot be made absolute, the
-   pattern is resolved against the working directory as well. A brace group in a pattern or a
-   path-like value (`.{decision-os,x}`, `.decision-{os,zz}`, `{a..e}`, `{01..10}` with bash's
-   zero padding) is expanded, at most 256 names and 4096 steps counted before duplicates are
-   dropped. A word or value whose expansion cannot be completed within those limits, the
-   nesting limit or the work budget, or that has an out-of-range sequence (`{a,a}{a,a}...`,
-   `x{1..300}`, `{1..99999999999999999999}`), is denied ("brace expansion too large to
-   check"). It is not approximated: a group's alternatives may span several path components
+   pattern is resolved against the working directory as well. A directory argument that is a
+   link (symlink, junction) is compared both as written and at its physical path; when an
+   existing path cannot be resolved, the working directory is compared too. A value with line
+   breaks (a list of globs, one per line) is checked line by line. A brace group is expanded
+   in a wildcard pattern, a path-like value, and any value under an argument name that holds
+   paths or patterns (`path`, `files`, `include`, `glob`, `pattern`, ... or a name containing
+   `path`, `file`, `dir`, `glob`, ...); a relative expansion is resolved against the directory
+   arguments and, under the rule above, the working directory (`{.decision-os,zz}/policy.toml`).
+   Expansion follows bash: `.{decision-os,x}`, `.decision-{os,zz}`, `{a..e}`, `{01..10}` with
+   zero padding, a zero step read as 1 (`{o..o..0}` is `o`), and `\{` `\}` `\,` read as
+   literals (a value with a backslash is also expanded with the backslash ignored, since on
+   Windows it is a separator). A body shaped like a sequence that bash leaves literal
+   (`{state..state..0}`) is also read as each of its end points, in case a laxer expander takes
+   them. At most 256 names and 4096 steps are produced, counted before duplicates are dropped.
+   A word or value whose expansion cannot be completed within those limits, the nesting limit
+   or the work budget, or that has an out-of-range sequence (`{a,a}{a,a}...`, `x{1..300}`,
+   `{1..99999999999999999999}`), is denied ("brace expansion too large to check"). It is not
+   approximated: a group's alternatives may span several path components
    (`/home/{ali/.decision-os,zz}/x{1..300}`), which no one-component wildcard reading covers.
-   This can deny a benign command such as `echo {1..1000}`; that is the fail-closed direction;
+   The one exception is plain text under an argument name that does not hold paths or
+   patterns (file content). It is still checked as written, but its overflow is not refused
+   when no expansion could reach a root: it has no `/`, `\`, `~`, `$`, `%`, `..` or drive
+   (`C:`, `}:`), and no root's last component (or protected dot-name) appears in it as a
+   subsequence of its characters, which is what a single relative name formed by an expansion
+   would need. Anything else stays denied. This can deny a benign command such as
+   `echo {1..1000}`; that is the fail-closed direction;
 4. for shell-like tools (tool name with `run`, `exec`, `shell`, `bash`, `cmd`, ... or an
    argument named `command`, `script`, `args`, ...), the command text contains a protected
    path, the home directory name, or runs `decision-os approve|deny|approvals|policy|install|
    uninstall|keygen|ui|proxy|mcp-proxy`. The text is also read as a shell reads it: quotes and
    escapes removed in the POSIX `sh` reading (single and double quotes, backslash, `$'\x2e'`)
    and in the `cmd` reading (`^`, `"`), braces expanded (a word too large to expand is
-   denied, as in 3), and each word checked as above. This
+   denied, as in 3), and each word checked as above. As in bash, braces are also expanded on
+   the raw word before quote removal, where a quoted or escaped `{` `}` `,` is literal
+   (`/srv/{state,\}x}` is `/srv/state` and `/srv/}x`); each result then has its quotes
+   removed. This
    is still best effort: shell text can be obfuscated (`$(printf ...)`, base64, variables set
    earlier).
 
@@ -150,3 +170,22 @@ The check reads argument strings, not effects, so it is time-of-check to time-of
   fullwidth rule covers), could read other characters as separators.
 
 Only OS isolation closes these.
+
+## What this is not
+
+Self-protection matches argument strings. It is defence in depth, not a boundary, and it
+cannot become a complete one: tools and shells interpret strings (quoting, escapes, brace and
+glob expansion, variables, encodings, links, their own path joins) in ways a matcher outside
+them cannot fully predict. Five independent review rounds on PR #16 each found new bypasses
+(path spellings, URI forms, brace and quote readings, argument splits, link roots); each was
+fixed and kept as a test, and the next round still found more. Treat a clean check as "this
+call did not obviously name the gateway's state", never as "this call cannot reach it".
+
+The real control is the OS boundary: run the agent under a separate non-admin account, and
+put ACLs (or Unix modes) on the gateway home, the policy, the keys, the audit log and the
+gateway binary so that account cannot read or write them. This is the same root cause and the
+same fix the repository's own escalations record for GitHub: the agents act as the admin, so
+admin-bound protections do not bind them ([E1](../ESCALATION.md#e1-s0-phase-0-red-team-f1-every-merge-is-an-admin-bypass),
+[E7](../ESCALATION.md#e7-s1-phase-0-red-team-f2--f3-verifier-round-2-the-agents-can-move-or-delete-the-oracle-tag):
+a separate non-admin identity for agents). Until that separation exists on the host, a
+same-user process outside the gateway is not stopped by anything in this document.

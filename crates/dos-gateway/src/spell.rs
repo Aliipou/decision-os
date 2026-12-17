@@ -191,6 +191,76 @@ fn posix_words(s: &str) -> Vec<String> {
     words
 }
 
+/// Words of shell text as written (quotes and escapes kept), split where [`posix_words`]
+/// splits: the input to bash's brace expansion, which runs before quote removal.
+pub(crate) fn posix_raw_words(s: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut cur = String::new();
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        match c {
+            '\'' => {
+                cur.push(c);
+                for d in it.by_ref() {
+                    cur.push(d);
+                    if d == '\'' {
+                        break;
+                    }
+                }
+            }
+            '$' if it.peek() == Some(&'\'') => {
+                cur.push(c);
+                if let Some(q) = it.next() {
+                    cur.push(q);
+                }
+                while let Some(d) = it.next() {
+                    cur.push(d);
+                    match d {
+                        '\'' => break,
+                        '\\' => {
+                            if let Some(e) = it.next() {
+                                cur.push(e);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            '"' => {
+                cur.push(c);
+                while let Some(d) = it.next() {
+                    cur.push(d);
+                    match d {
+                        '"' => break,
+                        '\\' => {
+                            if let Some(e) = it.next() {
+                                cur.push(e);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            '\\' => {
+                cur.push(c);
+                if let Some(d) = it.next() {
+                    cur.push(d);
+                }
+            }
+            c if is_break(c) => {
+                if !cur.is_empty() {
+                    words.push(std::mem::take(&mut cur));
+                }
+            }
+            _ => cur.push(c),
+        }
+    }
+    if !cur.is_empty() {
+        words.push(cur);
+    }
+    words
+}
+
 /// The body of `$'...'` (after the opening quote): `\xHH`, octal `\NNN`, `\uHHHH` and the
 /// single-letter escapes.
 fn ansi_c(it: &mut std::iter::Peekable<std::str::Chars<'_>>, cur: &mut String) {
@@ -271,11 +341,116 @@ fn cmd_words(s: &str) -> Vec<String> {
 /// before duplicates are dropped (`{a,a}{a,a}...` is one string but 2^n nodes), when it
 /// produces more than [`MAX_BRACE`] strings, when a sequence is out of range, or when the
 /// call's work budget is spent.
+///
+/// A value with a backslash is expanded in two readings and both are returned: braces and
+/// commas as written, and with `\{` `\}` `\,` read as literals (bash, minimatch and the
+/// `brace-expansion` library do not let an escaped brace open, close or split a group). On
+/// Windows the backslash is also a separator, so neither reading alone is safe.
 pub(crate) fn brace_expand(s: &str) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     let mut work = Work::default();
-    expand_into(s, &mut out, 0, &mut work)?;
+    expand_into(s, &mut out, 0, &mut work, Mode::Plain, 0)?;
+    if s.contains('\\') {
+        expand_into(s, &mut out, 0, &mut work, Mode::Escapes, 0)?;
+    }
     Ok(out)
+}
+
+/// Brace expansion of a raw shell word (quotes still in it) as bash does it, before quote
+/// removal: a quoted or backslash-escaped `{`, `}` or `,` is literal and does not open, close
+/// or split a group. The results still carry their quotes; the caller removes them
+/// ([`dequote`]). Same limits and `Err` as [`brace_expand`].
+pub(crate) fn brace_expand_shell(raw: &str) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    let mut work = Work::default();
+    expand_into(raw, &mut out, 0, &mut work, Mode::Shell, 0)?;
+    Ok(out)
+}
+
+/// Which characters are quoted (cannot be brace syntax).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// Every `{` `}` `,` is syntax.
+    Plain,
+    /// The character after a backslash is literal.
+    Escapes,
+    /// POSIX shell quoting: `'...'`, `"..."`, `$'...'` and backslash.
+    Shell,
+}
+
+/// `true` at the byte offset of every character that is quoted or escaped in `mode`.
+fn literal_mask(s: &str, mode: Mode) -> Vec<bool> {
+    let mut m = vec![false; s.len() + 1];
+    if mode == Mode::Plain {
+        return m;
+    }
+    let mut set = |i: usize| {
+        if let Some(x) = m.get_mut(i) {
+            *x = true;
+        }
+    };
+    let mut it = s.char_indices().peekable();
+    while let Some((i, c)) = it.next() {
+        match c {
+            '\\' => {
+                set(i);
+                if let Some((j, _)) = it.next() {
+                    set(j);
+                }
+            }
+            _ if mode == Mode::Escapes => {}
+            '\'' => {
+                set(i);
+                for (j, d) in it.by_ref() {
+                    set(j);
+                    if d == '\'' {
+                        break;
+                    }
+                }
+            }
+            '$' if it.peek().is_some_and(|(_, d)| *d == '\'') => {
+                set(i);
+                if let Some((j, _)) = it.next() {
+                    set(j);
+                }
+                while let Some((j, d)) = it.next() {
+                    set(j);
+                    match d {
+                        '\'' => break,
+                        '\\' => {
+                            if let Some((k, _)) = it.next() {
+                                set(k);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            '"' => {
+                set(i);
+                while let Some((j, d)) = it.next() {
+                    set(j);
+                    match d {
+                        '"' => break,
+                        '\\' => {
+                            if let Some((k, _)) = it.next() {
+                                set(k);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    m
+}
+
+/// A raw shell word (as [`posix_raw_words`] gives it) with its quotes removed, in the POSIX
+/// `sh` reading.
+pub(crate) fn dequote(raw: &str) -> String {
+    posix_words(raw).concat()
 }
 
 /// Most strings visited (before dedup) while expanding one word.
@@ -316,12 +491,14 @@ fn expand_into(
     out: &mut Vec<String>,
     depth: usize,
     work: &mut Work,
+    mode: Mode,
+    from: usize,
 ) -> Result<(), String> {
     if depth > MAX_BRACE_DEPTH {
         return Err("brace expansion nested too deeply".into());
     }
     work.node(s.len())?;
-    match first_group(s, work)? {
+    match first_group(s, from, work, mode)? {
         None => {
             if !out.iter().any(|o| o == s) {
                 if out.len() >= MAX_BRACE {
@@ -331,20 +508,53 @@ fn expand_into(
             }
             Ok(())
         }
-        Some((pre, alts, post)) => {
+        Some(Group {
+            pre,
+            alts,
+            post,
+            keep_after,
+        }) => {
+            // An invalid sequence is also kept as written; later groups still expand.
+            if let Some(k) = keep_after {
+                expand_into(s, out, depth + 1, work, mode, k)?;
+            }
             for a in alts {
-                expand_into(&format!("{pre}{a}{post}"), out, depth + 1, work)?;
+                expand_into(&format!("{pre}{a}{post}"), out, depth + 1, work, mode, from)?;
             }
             Ok(())
         }
     }
 }
 
-type Group<'a> = (&'a str, Vec<String>, &'a str);
+struct Group<'a> {
+    pre: &'a str,
+    alts: Vec<String>,
+    post: &'a str,
+    /// `Some(offset after the group)` when the group is also read as written.
+    keep_after: Option<usize>,
+}
 
-/// The first `{...}` that expands: a top-level comma list or a sequence.
-fn first_group<'a>(s: &'a str, work: &mut Work) -> Result<Option<Group<'a>>, String> {
+/// The first `{...}` that expands: a top-level comma list or a sequence. A `{` `}` or `,`
+/// that is quoted or escaped in `mode` is an ordinary character.
+///
+/// Groups starting before `from` are not considered (they were kept as written). A body
+/// shaped like a sequence that is not a valid one (`{state..state..0}`: bash 5.3 leaves it
+/// literal) is kept as written and is also read as each of its end points, when both are
+/// non-empty and have no whitespace (and a step, if any, is an integer): an extra reading for
+/// an expander that is more lenient than bash. It can only add candidates.
+fn first_group<'a>(
+    s: &'a str,
+    from: usize,
+    work: &mut Work,
+    mode: Mode,
+) -> Result<Option<Group<'a>>, String> {
+    let lit = literal_mask(s, mode);
+    work.scan(s.len())?;
+    let quoted = |k: usize| lit.get(k).copied().unwrap_or(false);
     for (i, _) in s.match_indices('{') {
+        if i < from || quoted(i) {
+            continue;
+        }
         let body_start = i + 1;
         let mut depth = 0usize;
         let mut commas = Vec::new();
@@ -352,6 +562,9 @@ fn first_group<'a>(s: &'a str, work: &mut Work) -> Result<Option<Group<'a>>, Str
         let mut scanned = 0usize;
         for (k, c) in s.get(body_start..).unwrap_or_default().char_indices() {
             scanned = k;
+            if quoted(body_start + k) {
+                continue;
+            }
             match c {
                 '{' => depth += 1,
                 '}' if depth == 0 => {
@@ -366,10 +579,17 @@ fn first_group<'a>(s: &'a str, work: &mut Work) -> Result<Option<Group<'a>>, Str
         work.scan(scanned + 1)?;
         let Some(j) = close else { continue };
         let body = s.get(body_start..j).unwrap_or_default();
+        let mut keep_after = None;
         let alts = if commas.is_empty() {
             match sequence(body)? {
                 Some(v) => v,
-                None => continue,
+                None => match loose_endpoints(body) {
+                    Some(v) => {
+                        keep_after = Some(j + 1);
+                        v
+                    }
+                    None => continue,
+                },
             }
         } else {
             let mut v = Vec::new();
@@ -380,13 +600,33 @@ fn first_group<'a>(s: &'a str, work: &mut Work) -> Result<Option<Group<'a>>, Str
             }
             v
         };
-        return Ok(Some((
-            s.get(..i).unwrap_or_default(),
+        return Ok(Some(Group {
+            pre: s.get(..i).unwrap_or_default(),
             alts,
-            s.get(j + 1..).unwrap_or_default(),
-        )));
+            post: s.get(j + 1..).unwrap_or_default(),
+            keep_after,
+        }));
     }
     Ok(None)
+}
+
+/// The end points of a body shaped like a sequence that [`sequence`] rejected (`a..b` or
+/// `a..b..n` with words for end points), see [`first_group`].
+fn loose_endpoints(body: &str) -> Option<Vec<String>> {
+    let parts: Vec<&str> = body.split("..").collect();
+    let (a, b) = match parts.as_slice() {
+        [a, b] => (*a, *b),
+        [a, b, st] if int_like(st) => (*a, *b),
+        _ => return None,
+    };
+    let word = |x: &str| !x.is_empty() && !x.contains(char::is_whitespace);
+    (word(a) && word(b)).then(|| {
+        if a == b {
+            vec![a.to_owned()]
+        } else {
+            vec![a.to_owned(), b.to_owned()]
+        }
+    })
 }
 
 /// An optional sign then digits.
@@ -411,7 +651,8 @@ fn sequence(body: &str) -> Result<Option<Vec<String>>, String> {
     let (a, b, step) = match parts.as_slice() {
         [a, b] => (*a, *b, 1i64),
         [a, b, st] if int_like(st) => match st.parse::<i64>().ok().and_then(i64::checked_abs) {
-            Some(0) => return Ok(None),
+            // bash 5.3 takes a zero step (`0`, `-0`, `+00`) as 1.
+            Some(0) => (*a, *b, 1),
             Some(v) => (*a, *b, v),
             None => return range(),
         },
@@ -495,6 +736,52 @@ mod tests {
         assert_eq!(brace_expand("{08..10}").unwrap(), ["08", "09", "10"]);
         assert_eq!(brace_expand("{0..2}").unwrap(), ["0", "1", "2"]);
         assert_eq!(brace_expand("{3..1}").unwrap(), ["3", "2", "1"]);
+    }
+
+    /// bash 5.3: a zero step is 1 (`{o..o..0}` is `o`, `{1..3..-0}` is `1 2 3`).
+    #[test]
+    fn zero_step_is_one() {
+        assert_eq!(brace_expand("x{o..o..0}y").unwrap(), ["xoy"]);
+        assert_eq!(brace_expand("{1..3..-0}").unwrap(), ["1", "2", "3"]);
+        assert_eq!(brace_expand("{a..c..+00}").unwrap(), ["a", "b", "c"]);
+        // Not a bash sequence: kept as written, and also read as each end point.
+        assert_eq!(
+            brace_expand("/d/{st..st..0}/p").unwrap(),
+            ["/d/{st..st..0}/p", "/d/st/p"]
+        );
+        assert_eq!(
+            brace_expand("{ab..cd}{1,2}").unwrap(),
+            ["{ab..cd}1", "{ab..cd}2", "ab1", "ab2", "cd1", "cd2"]
+        );
+        assert_eq!(brace_expand("x{..y}").unwrap(), ["x{..y}"]);
+    }
+
+    /// Quoted or escaped braces and commas are literal; expansion runs on the raw word.
+    #[test]
+    fn quoted_braces_are_literal() {
+        let x = |w: &str| {
+            brace_expand_shell(w)
+                .unwrap()
+                .iter()
+                .map(|r| dequote(r))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(x(r"/d/{s,\}x}/p"), ["/d/s/p", "/d/}x/p"]);
+        assert_eq!(x(r#"/d/{s,"}"x}/p"#), ["/d/s/p", "/d/}x/p"]);
+        assert_eq!(x(r"/d/{s,'}'x}/p"), ["/d/s/p", "/d/}x/p"]);
+        assert_eq!(x(r"/d/{s,\{x}/p"), ["/d/s/p", "/d/{x/p"]);
+        assert_eq!(x(r"/d/{s\,t}/p"), ["/d/{s,t}/p"]);
+        assert_eq!(x("'{a,b}'"), ["{a,b}"]);
+        assert_eq!(x("$'{a,b}'"), ["{a,b}"]);
+        assert_eq!(
+            posix_raw_words(r#"cat "a b"{x,y} 'c'\ d"#),
+            ["cat", r#""a b"{x,y}"#, r"'c'\ d"]
+        );
+        let v = brace_expand(r"/d/{s,\}x}/p").unwrap();
+        assert!(v.contains(&"/d/s/p".to_owned()), "{v:?}");
+        assert!(v.contains(&r"/d/\}x/p".to_owned()), "{v:?}");
+        let v = brace_expand(r"/d/{s,\{x}/p").unwrap();
+        assert!(v.contains(&"/d/s/p".to_owned()), "{v:?}");
     }
 
     #[test]

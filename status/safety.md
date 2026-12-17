@@ -445,3 +445,44 @@ arguments reads the file system at check time; `safety_fix16c::n4_*` relies on `
 existing directory (on Windows it resolves to `C:\tmp`, which exists on this machine; on a
 Windows host without it the `"dir": "/tmp"` allow cases would fall back to also checking cwd).
 Not done this round: `dos-cli safety_e2e` not re-run; no verifier round yet.
+
+## Round 7: fifth independent review of the PR #16 fixes (232263b), 2026-12-17
+
+The reviewer's `tests/rv16e_probe.rs` was committed unchanged (b8102d3, sha256 identical to the
+reviewer's copy; rustfmt made no change, so there is no layout commit). Against the src of
+232263b: `rv16e_probe` exit 101, 1 passed (`rv16e_2`, already caught by another reading),
+7 failed (`rv16e_1,3,4,5,6,7,8`).
+
+| Item | Fix (`crates/dos-gateway/src/`) | Proving tests | Mutant (fix reverted alone; file restored, sha256 matched) |
+|---|---|---|---|
+| F1 (S1) zero step `{o..o..0}` left literal | `spell::sequence`: a zero step (`0`, `-0`, `+00`) is 1, as in bash 5.3 | `spell::tests::zero_step_is_one`; `safety_fix16e::f1_*` (`{n..p..0}` gives `o`) | `f1_zero_step_in_a_path_value` FAILED (`rv16e_1` alone still passes: see "loose end points") |
+| `rv16e_1` case `/srv/dos/{state..state..0}` | bash 5.3.15 leaves this literal (checked: `echo /srv/dos/{state..state..0}` prints it unchanged), so it is not a bash bypass. To pass the probe unchanged: a body shaped like a sequence that `sequence` rejects, with non-empty, whitespace-free end points, is kept as written and also read as each end point (`spell::loose_endpoints`). This only adds candidates | `rv16e_1`; `spell::tests::zero_step_is_one` | `rv16e_1` FAILED |
+| F2 (S1) quote removal before brace expansion in shell text | `spell::posix_raw_words` + `brace_expand_shell` (a quoted or escaped `{` `}` `,` is literal, via `literal_mask`) then `dequote` each result; the old dequoted-word expansion is kept as an extra reading | `rv16e_2`, `rv16e_3`; `spell::tests::quoted_braces_are_literal`; `safety_fix16e::f2_*` | `rv16e_3` FAILED |
+| F3 (S1) `\{ \} \,` in non-shell values | `brace_expand` also expands a value with a backslash in the escaped reading (union with the plain reading, since `\` is a separator on Windows) | `rv16e_4`; `spell::tests::quoted_braces_are_literal` | `rv16e_4` FAILED |
+| F4 (S1) relative brace value never expanded | `pattern_hit` expands braces under any path or pattern argument name (`pattern_key`: PATH_KEYS, CONTENT_KEYS, or a name containing `path`, `file`, `dir`, `glob`, `pattern`, `include`, ...), and joins each relative expansion to the directory arguments and, under R4, cwd | `rv16e_5`; `safety_fix16e::f4_*` (two) | expansion off: `rv16e_5` FAILED; join off: `f4_relative_brace_value_against_a_relative_directory_argument` FAILED (an absolute directory argument is already covered by the split-path join) |
+| F5 (S2) `\n`/`\r` disabled `pattern_hit` | each line is checked as its own value (`pattern_hit` per line) | `rv16e_6`; `safety_fix16e::f5_lines` | both FAILED |
+| F6 (S2) a search root that is a link compared lexically | `bases` adds the physical path (`budget::canonical`) of each existing directory argument; an existing path that cannot be canonicalised keeps cwd | `rv16e_7` | `rv16e_7` FAILED |
+| F7 (S3) plain text with 9+ groups refused | overflow is still refused under a path or pattern name and whenever the text has `/`, `\`, `~`, `$`, `%`, `..`, a drive (`X:`, `}:`), or a root's last component or protected dot-name as a subsequence of its characters (`inert_text`); otherwise the text is checked as written | `rv16e_8`; `safety_fix16e::f7_*` | narrowing off: `rv16e_8`, `f7_plain_text_allowed` FAILED; narrowing everything: `f7_overflow_still_refused_when_doubtful` FAILED |
+| E20 | owner approved (2026-12-17): `safety_fix16c::n4_*` uses `std::env::temp_dir()` instead of `/tmp`, nothing else changed (0a9832e); ESCALATION E20 marked DECIDED with the reviewer's conclusion | `safety_fix16c` 7 ok | n/a |
+| Docs | `docs/SELF-PROTECTION.md`: rules 3 and 4 updated; new section "What this is not" (string matching is defence in depth, cannot be a complete boundary; five rounds each found new bypasses; the control is a separate non-admin agent account plus ACLs, linked to E1/E7) | n/a | n/a |
+
+Not covered: a `C:` value on a POSIX host is classed as absolute by `split_path_hit` and its
+braces are not expanded there (unchanged from earlier rounds, found while writing
+`safety_fix16e`); `split_path_hit` still skips multi-line values (F5 covers `pattern_hit`
+only, to avoid joining every line of file content).
+
+Evidence (Windows, toolchain 1.96.0 gnu, `CARGO_TARGET_DIR=D:\dos-target-shared\safety`):
+
+```
+cargo fmt -p dos-gateway -- --check                                       exit 0
+cargo clippy -p dos-gateway --all-targets -- -D warnings                  exit 0
+cargo test -p dos-gateway --no-fail-fast                                  exit 0
+lib 18 ok; fixes 4; redteam_gateway 7; redteam_safety2_observe 2; redteam_safety2_paths 6;
+redteam_safety_paths 8; rv16_observe_deny 1; rv16_selfprotect_bypass 7;
+rv16_selfprotect_realfs 3; rv16b_probe 11; rv16c_probe 8; rv16d_probe 5; rv16e_probe 8;
+safety_fix16 9; safety_fix16b 10; safety_fix16c 7; safety_fix16d 5; safety_fix16e 7;
+safety_paths_more 4; safety_untested 5; safety_wire 9; wire 8 (all ok)
+```
+
+Not done this round: `dos-cli safety_e2e` not re-run; no verifier round yet (owner: one more
+review round, then merge as defence in depth).

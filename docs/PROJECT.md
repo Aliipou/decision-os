@@ -209,7 +209,14 @@ but the Lean model of composition still does not state it.
   is not the search root, NT UNC paths with a space; round 4 on 2026-12-16: a brace word
   too large to expand was read with each group as a one-component `*`, hiding an alternative
   that spans components, now denied outright; cwd dropped next to a `path` that is a file;
-  bash zero-padded sequences). Every repro is a permanent
+  bash zero-padded sequences; round 5 on 2026-12-17: a zero step, quoted or escaped braces
+  in shell words and in values, relative brace values in pattern arguments, newline-separated
+  glob lists, a search root that is a link, and over-refusal of plain text with many brace
+  groups, now narrowed to text that could reach a root). `docs/SELF-PROTECTION.md` now says
+  plainly what this is not: string matching as defence in depth, never a complete boundary
+  (five rounds each found new bypasses); the control is a separate non-admin agent account and
+  ACLs on the protected files. Owner decision: one more review round, then merge as defence in
+  depth. E20 decided (test uses `temp_dir()`). Every repro is a permanent
   test and passes. Observe now lifts only Ask, never a Deny (E19), and judges expiry on a
   persisted clock high-water mark; the gateway binary is protected. Not yet verified.
 - **Merged into `rust/integrate` (local, not pushed):** `fix/pep-gateway`, `task/owner-domain`
