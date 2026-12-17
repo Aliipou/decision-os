@@ -295,3 +295,37 @@ fn a_failing_clamp_audit_poisons_the_registry() {
     assert!(reg.is_poisoned());
     assert!(reg.any_revoked(&["x".into()], NOW).is_err());
 }
+
+// ---- mutant killers (round-2 cargo-mutants survivors) ----
+
+#[test]
+fn a_far_future_determination_over_ingest_is_audited_too() {
+    let sink = Arc::new(Sink::default());
+    let replica = RevocationRegistry::in_memory(Some(attestors()), Some(sink.clone()));
+    replica.observe_now(NOW);
+    let rec = Record::Attested {
+        determination: det(Determination::Disqualify, &key(6), NOW + 2 * SKEW),
+    };
+    assert!(replica.ingest(rec).is_err());
+    let audit = sink.entries.lock().unwrap().clone();
+    assert_eq!(audit.len(), 1, "{audit:?}");
+    assert!(audit[0].contains("revocation_refused"), "{}", audit[0]);
+}
+
+#[test]
+fn a_single_clamp_writes_no_run_summary_and_the_count_is_exposed() {
+    let sink = Arc::new(Sink::default());
+    let reg = RevocationRegistry::in_memory(None, Some(sink.clone()));
+    reg.observe_now(NOW);
+    assert_eq!(reg.sync_clamps(), 0);
+    reg.mark_synced(NOW + 1);
+    reg.mark_synced(NOW + 2);
+    assert_eq!(reg.sync_clamps(), 2);
+    reg.mark_synced(NOW);
+    assert_eq!(reg.sync_clamps(), 0);
+    let before = sink.entries.lock().unwrap().len();
+    // A run of one clamp ends: only the clamp itself is audited, no summary.
+    reg.mark_synced(NOW + 3);
+    reg.mark_synced(NOW);
+    assert_eq!(sink.entries.lock().unwrap().len(), before + 1);
+}
