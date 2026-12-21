@@ -405,3 +405,12 @@ Owner items:
   `FileUseLog` into the shipped gateway (E-B4). (5) `broken`/`poisoned` are permanent per
   handle until reopened (deliberate, fail closed). Recommended: accept 2, 3, 5; decide 1
   together with E13.3.
+  **DECIDED (owner delegated "make the best possible decisions", 2026-12-22):**
+  (1) One rule for consent and revocation (with E13.3 and E-A6): the first reading after a
+  start may raise the persisted mark by at most 400 days; a larger step is refused (DEFER,
+  audited) until an owner-signed time resync, the same signed-reset mechanism as E-A6.
+  Every failure stays fail closed (availability only, never a stale PERMIT).
+  (2) Accepted, with an exit other than restart: the owner-signed resync from (1) clears the
+  lockout. (3) Accepted: the mark and receipt files are trusted storage with audit-log file
+  permissions; the installer sets them (tracked under E-B4). (4) Do E-B4 wiring as the next
+  consent task, after the verifier APPROVEs round 2. (5) Accepted as designed.
