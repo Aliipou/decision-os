@@ -39,6 +39,12 @@ const MAX_CHAIN_NODES: usize = 200_000;
 const MAX_JOIN_BYTES: usize = 64 << 20;
 /// Characters a shell, a glob library or Win32 `FindFirstFile` reads as wildcards.
 const WILDCARDS: [char; 5] = ['*', '?', '[', '<', '>'];
+/// Line breaks a multi-line value is split at: `\n`, `\r` (so `\r\n` too), NEL and the Unicode
+/// line and paragraph separators.
+const LINE_BREAKS: [char; 5] = ['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'];
+/// Most lines of one multi-line value resolved through the file system (links); further
+/// lines are compared lexically and in their Win32 form.
+const MAX_LINES_RESOLVED: usize = 256;
 /// Most path components resolved through the file system per candidate.
 const MAX_COMPONENTS: usize = 128;
 
@@ -356,17 +362,29 @@ impl SelfProtection {
     /// Every length is checked: the normalisation is linear and collapses `.` and `..` at any
     /// length (Win32 opens paths up to 32767 characters).
     fn path_hit(&self, s: &str) -> Option<String> {
+        self.path_hit_mode(s, false, true)
+    }
+
+    /// [`Self::path_hit`] for one line of a multi-line value: compared with the roots in
+    /// every reading, but never refused for being an uncheckable path (a `\\ comment` line of
+    /// file content is text). `resolve`: also follow links through the file system; without
+    /// it the line is compared lexically and in its Win32 form only.
+    fn line_path_hit(&self, s: &str, resolve: bool) -> Option<String> {
+        self.path_hit_mode(s, true, resolve)
+    }
+
+    fn path_hit_mode(&self, s: &str, lenient: bool, resolve: bool) -> Option<String> {
         if s.is_empty() || !budget::spend(1) {
             return None;
         }
         // No OS opens a name with NUL in it, but a C-string server opens what precedes it.
         if let Some((head, _)) = s.split_once('\0') {
-            return self.path_hit(head);
+            return self.path_hit_mode(head, lenient, resolve);
         }
         // A server that trims its argument opens the trimmed path: check that spelling too.
         let t = s.trim();
         if t.len() != s.len()
-            && let Some(r) = self.path_hit(t)
+            && let Some(r) = self.path_hit_mode(t, lenient, resolve)
         {
             return Some(r);
         }
@@ -379,7 +397,7 @@ impl SelfProtection {
         // On NT a single line starting with // that is not //host/share/... is text (a
         // comment, a protocol-relative URL): compared with the roots, not refused as UNC.
         let plain = self.is_nt() && plain_double_slash(t);
-        let strict = pathlike && !text && !plain;
+        let strict = pathlike && !text && !plain && !lenient;
         // Three or more leading separators (any mix of `/` and `\`): Win32 and the
         // normaliser may disagree on what that names.
         if self.is_nt() && strict && s.chars().take_while(|c| *c == '/' || *c == '\\').count() >= 3
@@ -396,7 +414,7 @@ impl SelfProtection {
                 cands.push(self.norm(&format!("{cwd}/{n}")));
             }
             cands.push(n);
-            if let Ok(c) = std::fs::canonicalize(self.expand_only(s)) {
+            if resolve && let Ok(c) = std::fs::canonicalize(self.expand_only(s)) {
                 cands.push(self.norm(strip_verbatim(&c.to_string_lossy())));
             }
         } else if !s.contains(['\n', '\r']) {
@@ -423,7 +441,7 @@ impl SelfProtection {
                 }
                 continue;
             }
-            if let Some(r) = self.resolved(&form).and_then(|x| self.inside(&x)) {
+            if resolve && let Some(r) = self.resolved(&form).and_then(|x| self.inside(&x)) {
                 return Some(format!("{s} resolves inside {r}"));
             }
         }
@@ -1189,7 +1207,8 @@ impl SelfProtection {
     /// Plain text whose brace expansion, however large, cannot form a path that reaches a
     /// protected root: no separator (`/`, `\`), no `~`, `$` or `%`, no `..` (a character
     /// sequence such as `{+..1}` can produce `/`), no drive (`C:`, `}:`), and no expansion that
-    /// could spell the last component of a root as a single relative name (a comma expansion
+    /// could spell any component of a root as a single relative name (an intermediate segment
+    /// of a split path counts as much as the last) (a comma expansion
     /// keeps the order of the characters, so the name would be a subsequence of the text).
     /// Anything else is doubtful and keeps the refusal.
     fn inert_text(&self, t: &str) -> bool {
@@ -1207,10 +1226,13 @@ impl SelfProtection {
             return false;
         }
         let low = t.to_lowercase();
+        // Every component of every root, not only the last: an overflowing value can be an
+        // intermediate segment of a path split over several arguments (`/srv` + `dos` +
+        // `state`).
         let names = self
             .roots
             .iter()
-            .filter_map(|r| r.trim_end_matches('/').rsplit('/').next())
+            .flat_map(|r| r.split('/'))
             .chain(self.dir_names.iter().map(String::as_str));
         for n in names {
             let n = n.to_lowercase();
@@ -1245,17 +1267,20 @@ impl SelfProtection {
     /// them). Unexpanded variables are refused only in a value written as a path, so a regular
     /// expression such as `^\$[a-z]*` is not.
     ///
-    /// A value with line breaks (a list of globs, one per line) is checked line by line. A
-    /// brace group is expanded in a wildcard pattern, a path-like value and any value under a
-    /// path or pattern argument name (`pkey`); a relative expansion is joined to the directory
+    /// A value with line breaks ([`LINE_BREAKS`]: a list of paths or globs, one per line) is
+    /// checked line by line, every line as a path and as a pattern. A brace group is expanded
+    /// in a wildcard pattern, a path-like value, a value with a separator and any value under
+    /// a path or pattern argument name (`pkey`); a relative expansion is joined to the directory
     /// arguments, and to the working directory under the same rule as a relative pattern.
     /// An expansion that cannot be completed is refused, except in plain text under another
     /// argument name that no expansion could turn into a path reaching a root
     /// ([`Self::inert_text`]).
     fn pattern_hit(&self, s: &str, bases: &[String], with_cwd: bool, pkey: bool) -> Option<String> {
         let t = s.split('\0').next().unwrap_or_default().trim();
-        if t.contains(['\n', '\r']) {
-            for line in t.split(['\n', '\r']) {
+        if t.contains(LINE_BREAKS) {
+            let mut lines = 0usize;
+            let cwd = self.cwd.as_deref().map(|c| self.norm(c));
+            for line in t.split(LINE_BREAKS) {
                 if budget::exhausted() {
                     return None;
                 }
@@ -1263,14 +1288,33 @@ impl SelfProtection {
                 if l.is_empty() {
                     continue;
                 }
-                if let Some(r) = self.pattern_hit(l, bases, with_cwd, pkey) {
+                // The first MAX_LINES_RESOLVED lines are resolved through links; later lines are
+                // compared lexically and in their Win32 form. A later relative line is skipped
+                // only when it cannot land in a root lexically: the working directory, popped
+                // once per `..` the line could hold, is neither inside a root nor an ancestor
+                // of one.
+                lines += 1;
+                let resolve = lines <= MAX_LINES_RESOLVED;
+                let reachable = resolve
+                    || self.pathlike(l)
+                    || cwd.as_deref().is_none_or(|c| {
+                        self.inside(c).is_some() || self.alive(c, l.matches("..").count().min(64))
+                    });
+                if let Some(r) = reachable
+                    .then(|| self.line_path_hit(l, resolve))
+                    .flatten()
+                    .or_else(|| self.pattern_hit(l, bases, with_cwd, pkey))
+                {
                     return Some(format!("{r} (line of a multi-line value)"));
                 }
             }
             return None;
         }
         let wild = t.contains(WILDCARDS);
-        let braces = t.contains('{') && t.contains('}') && (wild || pkey || self.pathlike(t));
+        // A separator anywhere means an expansion can form a path (`{/srv/dos/,}{state,x}`).
+        let braces = t.contains('{')
+            && t.contains('}')
+            && (wild || pkey || self.pathlike(t) || t.contains(['/', '\\']));
         if !wild && !braces {
             return None;
         }

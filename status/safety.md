@@ -486,3 +486,37 @@ safety_paths_more 4; safety_untested 5; safety_wire 9; wire 8 (all ok)
 
 Not done this round: `dos-cli safety_e2e` not re-run; no verifier round yet (owner: one more
 review round, then merge as defence in depth).
+
+## Round 8: final review of e5bcfb3 (no further review round, owner decision), 2026-12-22
+
+The reviewer's `tests/rv16f_probe.rs` was committed unchanged (cd9244b, sha256 identical),
+then formatted in a layout-only commit (062834f). Against the src of e5bcfb3:
+`rv16f_probe` exit 101, `rv16f_0` and `rv16f_2` ok, `rv16f_1`, `rv16f_3`, `rv16f_4` FAILED.
+
+| Item | Fix (`crates/dos-gateway/src/selfprotect.rs`) | Proving tests | Mutant (fix reverted alone; file restored, sha256 matched) |
+|---|---|---|---|
+| F6-1 (S1) `inert_text` compared only the last root component, so an overflowing intermediate chain segment (`d{o,o}s{,}x20` between `/srv` and `state`) was joined as text | every component of every root (and every protected dot-name) is tested as a subsequence; any match keeps the overflow refusal | `rv16f_1` | last component only: `rv16f_1` FAILED |
+| F6-2 (S1) only wildcard or brace lines of a multi-line value were checked | every line (split at `LINE_BREAKS`: `\n`, `\r`, NEL, U+2028, U+2029) goes through `path_hit` (lenient: a line is never refused as an uncheckable path) and `pattern_hit`; braces are also expanded in any value with a separator (`{/srv/dos/,}{state,x}` under `note`). The first 256 lines are resolved through links; later lines lexically, and a later relative line only when cwd, popped once per `..`, is inside or above a root (it cannot land in a root otherwise) | `rv16f_3`, `rv16f_4`; `safety_fix16f::f6_2_*` | lines not path-checked: `rv16f_3`, `rv16f_4`, both `f6_2_` FAILED; `\n`/`\r` only: `rv16f_3`, `f6_2_` FAILED; no separator rule: `rv16f_3` FAILED |
+
+Evidence (Windows, toolchain 1.96.0 gnu, `CARGO_TARGET_DIR=D:\dos-target-shared\safety`,
+`CARGO_BUILD_JOBS=1`; compile with `TMP`/`TEMP` on `D:\dos-tmp\safety` because C: had 0.17 GB
+free and rustc failed there with "can't find crate"; tests run with the default TEMP, since
+`safety_paths_more::short_8dot3_name...` needs 8.3 names, which D: does not create):
+
+```
+cargo fmt -p dos-gateway -- --check                                       exit 0
+cargo clippy -p dos-gateway --all-targets -- -D warnings                  exit 0
+cargo test -p dos-gateway --no-fail-fast                                  exit 0
+lib 18; fixes 4; redteam_gateway 7; redteam_safety2_observe 2; redteam_safety2_paths 6;
+redteam_safety_paths 8; rv16_observe_deny 1; rv16_selfprotect_bypass 7;
+rv16_selfprotect_realfs 3; rv16b_probe 11; rv16c_probe 8; rv16d_probe 5; rv16e_probe 8;
+rv16f_probe 5; safety_fix16 9; safety_fix16b 10; safety_fix16c 7; safety_fix16d 5;
+safety_fix16e 7; safety_fix16f 2; safety_paths_more 4; safety_untested 5; safety_wire 9;
+wire 8 (all ok)
+```
+
+Known limit: checking every line costs time. A 20 000-line (about 0.9 MB) benign file content
+took 1.6-1.8 s of the 2 s budget in a debug build on this loaded machine, and was refused
+("work budget") once under load. `safety_fix16f` uses 10 000 lines (0.68 s). Very large
+multi-line content can therefore be refused on a slow machine (fail closed). Not done:
+`dos-cli safety_e2e` not re-run.

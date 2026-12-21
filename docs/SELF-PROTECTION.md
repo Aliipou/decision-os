@@ -69,8 +69,12 @@ rule). A call is denied, and the denial is audited, when:
    pattern is resolved against the working directory as well. A directory argument that is a
    link (symlink, junction) is compared both as written and at its physical path; when an
    existing path cannot be resolved, the working directory is compared too. A value with line
-   breaks (a list of globs, one per line) is checked line by line. A brace group is expanded
-   in a wildcard pattern, a path-like value, and any value under an argument name that holds
+   breaks (a list of paths or globs, one per line; `\n`, `\r\n`, NEL, U+2028, U+2029) is
+   checked line by line, every line as a path and as a pattern (links are resolved for the
+   first 256 lines; later lines are compared lexically, and a relative one only when the
+   working directory, popped once per `..`, is inside or above a root). A brace group is expanded
+   in a wildcard pattern, a path-like value, a value with a separator, and any value under an
+   argument name that holds
    paths or patterns (`path`, `files`, `include`, `glob`, `pattern`, ... or a name containing
    `path`, `file`, `dir`, `glob`, ...); a relative expansion is resolved against the directory
    arguments and, under the rule above, the working directory (`{.decision-os,zz}/policy.toml`).
@@ -88,7 +92,7 @@ rule). A call is denied, and the denial is audited, when:
    The one exception is plain text under an argument name that does not hold paths or
    patterns (file content). It is still checked as written, but its overflow is not refused
    when no expansion could reach a root: it has no `/`, `\`, `~`, `$`, `%`, `..` or drive
-   (`C:`, `}:`), and no root's last component (or protected dot-name) appears in it as a
+   (`C:`, `}:`), and no component of any root (or protected dot-name) appears in it as a
    subsequence of its characters, which is what a single relative name formed by an expansion
    would need. Anything else stays denied. This can deny a benign command such as
    `echo {1..1000}`; that is the fail-closed direction;
@@ -178,8 +182,15 @@ cannot become a complete one: tools and shells interpret strings (quoting, escap
 glob expansion, variables, encodings, links, their own path joins) in ways a matcher outside
 them cannot fully predict. Five independent review rounds on PR #16 each found new bypasses
 (path spellings, URI forms, brace and quote readings, argument splits, link roots); each was
-fixed and kept as a test, and the next round still found more. Treat a clean check as "this
-call did not obviously name the gateway's state", never as "this call cannot reach it".
+fixed and kept as a test, and the next round still found more. The final review (round 6,
+2026-12-17) found two more, both fixed: an intermediate segment of a path split over several
+arguments whose brace expansion overflowed was treated as plain text (now every component of
+every root counts), and only wildcard or brace lines of a multi-line value were checked (now
+every line, split at `\n`, `\r`, NEL, U+2028 and U+2029, is checked as a path and as a pattern;
+the first 256 lines are resolved through links, later lines lexically). There is no further
+review round by owner decision; string matching remains defence in depth. Treat a clean check
+as "this call did not obviously name the gateway's state", never as "this call cannot reach
+it".
 
 The real control is the OS boundary: run the agent under a separate non-admin account, and
 put ACLs (or Unix modes) on the gateway home, the policy, the keys, the audit log and the
