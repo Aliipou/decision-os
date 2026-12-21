@@ -33,6 +33,13 @@ Proved:
     sequence bounded by the trusted clock plus a skew, a record beyond it changes nothing,
     every sequence stays within the bound, and once the clock moves on a new
     disqualification is always accepted (no key is immune);
+  * the clocked gate tied to `Allow` (review round 3): `runB` feeds (clock, determination)
+    pairs through `stepB`; `lift_needs_newer_B` and
+    `disqualified_no_allow_after_bound_clocked` are the `Allow` result for it;
+    `runB_bounded` keeps every sequence within `C + skew` for any history whose clocks are at
+    most `C`; `never_immune_no_allow`: after any such history, once the clock is past `C` a
+    disqualification at the edge of the bound is accepted and no chain with that key as a
+    principal is allowed;
   * `cascade_covers_descendants`, `disqualify_cascades`: revoking a link (disqualifying a
     key) refuses every descendant chain;
   * `revocation_irrevocable` (trivial: list membership survives an append; the content is in
@@ -414,6 +421,113 @@ theorem never_immune (c c' skew : Nat) (log : List Det) (k : Kid)
   simp only [show lastSeq k log < c' + skew ∧ c' + skew ≤ c' + skew by omega, and_self,
     ite_true, dstate_snoc, ite_true]
 
+/-! The clocked gate connected to `Allow` (review round 3). `runB skew` feeds a stream of
+(trusted clock, determination) pairs through `stepB`, the gate the registry applies
+(`RevocationRegistry::attest`/`ingest`, `RevocationLog::attest_at`). -/
+
+def runB (skew : Nat) (log : List Det) (ds : List (Nat × Det)) : List Det :=
+  ds.foldl (fun l p => stepB p.1 skew l p.2) log
+
+theorem stepB_cases (c skew : Nat) (a : List Det) (d : Det) :
+    stepB c skew a d = a ∨ (lastSeq d.k a < d.q ∧ stepB c skew a d = a ++ [d]) := by
+  unfold stepB
+  by_cases h : lastSeq d.k a < d.q ∧ d.q ≤ c + skew
+  · exact Or.inr ⟨h.1, by simp [h]⟩
+  · exact Or.inl (by simp [h])
+
+/-- `lift_needs_newer` for the clocked gate: lifting a disqualification needs a newer
+reinstatement in the stream. -/
+theorem lift_needs_newer_B (k : Kid) (skew : Nat) (ds : List (Nat × Det)) :
+    ∀ a, dstate k a = true → dstate k (runB skew a ds) = false →
+      ∃ p ∈ ds, p.2.k = k ∧ p.2.on = false ∧ lastSeq k a < p.2.q := by
+  induction ds with
+  | nil => intro a h1 h2; simp [runB] at h2; rw [h1] at h2; cases h2
+  | cons p ds ih =>
+    intro a h1 h2
+    have h2' : dstate k (runB skew (stepB p.1 skew a p.2) ds) = false := h2
+    rcases stepB_cases p.1 skew a p.2 with hs | ⟨hacc, hs⟩
+    · rw [hs] at h2'
+      obtain ⟨e, he, hek, heon, heq⟩ := ih a h1 h2'
+      exact ⟨e, List.mem_cons_of_mem _ he, hek, heon, heq⟩
+    · rw [hs] at h2'
+      by_cases hk : p.2.k = k
+      · cases hon : p.2.on
+        · exact ⟨p, List.mem_cons_self .., hk, hon, hk ▸ hacc⟩
+        · have h1' : dstate k (a ++ [p.2]) = true := by rw [dstate_snoc]; simp [hk, hon]
+          obtain ⟨e, he, hek, heon, heq⟩ := ih _ h1' h2'
+          refine ⟨e, List.mem_cons_of_mem _ he, hek, heon, ?_⟩
+          rw [lastSeq_append] at heq; omega
+      · have h1' : dstate k (a ++ [p.2]) = true := by rw [dstate_snoc]; simp [hk, h1]
+        obtain ⟨e, he, hek, heon, heq⟩ := ih _ h1' h2'
+        refine ⟨e, List.mem_cons_of_mem _ he, hek, heon, ?_⟩
+        rw [lastSeq_append] at heq; omega
+
+/-- The time-bound `Allow` result for the clocked gate: a key disqualified at `tq` gets no
+ALLOW from `tq + B` on, unless a newer reinstatement passed the gate. -/
+theorem disqualified_no_allow_after_bound_clocked (L : Nat → Log) (D : Nat → List Det)
+    (skew : Nat) (hD : ∀ t k, disq (L t) k = dstate k (D t))
+    (hrun : ∀ t t', t ≤ t' → ∃ ds, D t' = runB skew (D t) ds)
+    (B tq s t : Nat) (c : Chain) (g : Bool) (x : Link) (hx : x ∈ c) (k : Kid)
+    (hk : k ∈ principals x) (hq : dstate k (D tq) = true)
+    (hnr : ∀ t' ds, tq ≤ t' → D t' = runB skew (D tq) ds →
+      ¬ ∃ p ∈ ds, p.2.k = k ∧ p.2.on = false ∧ lastSeq k (D tq) < p.2.q)
+    (ht : tq + B ≤ t) : ¬ Allow L B s t c g := by
+  intro ⟨hf, ⟨_, hdis⟩, _⟩
+  have hs : tq ≤ s := by omega
+  obtain ⟨ds, hds⟩ := hrun tq s hs
+  have h2 : dstate k (D s) = true := by
+    rw [hds]
+    cases h : dstate k (runB skew (D tq) ds)
+    · exact absurd (lift_needs_newer_B k skew ds (D tq) hq h) (hnr s ds hs hds)
+    · rfl
+  have := hdis x hx k hk
+  rw [hD, h2] at this
+  exact Bool.noConfusion this
+
+/-- One step under any clock `c' ≤ C` keeps every sequence within `C + skew`. -/
+theorem stepB_bounded_le (C c' skew : Nat) (log : List Det) (d : Det)
+    (hb : ∀ k, lastSeq k log ≤ C + skew) (hc : c' ≤ C) :
+    ∀ k, lastSeq k (stepB c' skew log d) ≤ C + skew := by
+  intro k
+  unfold stepB
+  by_cases h : lastSeq d.k log < d.q ∧ d.q ≤ c' + skew
+  · simp only [h, and_self, ite_true, lastSeq_append, lastSeq]
+    have := hb k
+    have : seqOf k d ≤ C + skew := by
+      unfold seqOf; split <;> omega
+    omega
+  · simp only [h, ite_false]
+    exact hb k
+
+/-- Any history fed through the clocked gate with every clock at most `C` keeps every
+sequence within `C + skew`. -/
+theorem runB_bounded (C skew : Nat) (ds : List (Nat × Det)) :
+    ∀ a, (∀ k, lastSeq k a ≤ C + skew) → (∀ p ∈ ds, p.1 ≤ C) →
+      ∀ k, lastSeq k (runB skew a ds) ≤ C + skew := by
+  induction ds with
+  | nil => intro a hb _ k; exact hb k
+  | cons p ds ih =>
+    intro a hb hc k
+    have hp := hc p (List.mem_cons_self ..)
+    have hrest : ∀ q ∈ ds, q.1 ≤ C := fun q hq => hc q (List.mem_cons_of_mem _ hq)
+    exact ih (stepB p.1 skew a p.2) (stepB_bounded_le C p.1 skew a p.2 hb hp) hrest k
+
+/-- No key is immune, in `Allow` form: whatever was fed through the clocked gate from the
+empty log with clocks at most `C`, once the clock is past `C` a disqualification at the edge
+of the bound is accepted, and a reader whose log has that state allows no chain in which the
+key is a principal. -/
+theorem never_immune_no_allow (L : Nat → Log) (skew C c' : Nat) (ds : List (Nat × Det))
+    (hc : ∀ p ∈ ds, p.1 ≤ C) (hC : C < c') (k : Kid)
+    (B s t : Nat) (ch : Chain) (g : Bool) (x : Link) (hx : x ∈ ch) (hk : k ∈ principals x)
+    (hL : ∀ k', disq (L s) k' =
+      dstate k' (stepB c' skew (runB skew [] ds) ⟨k, c' + skew, true⟩)) :
+    ¬ Allow L B s t ch g := by
+  intro ⟨_, ⟨_, hdis⟩, _⟩
+  have hb := runB_bounded C skew ds [] (fun _ => by simp [lastSeq]) hc
+  have := hdis x hx k hk
+  rw [hL, never_immune C c' skew _ k hb hC] at this
+  exact Bool.noConfusion this
+
 /-! Holder-only acceptance. -/
 
 /-- Whether `signer` may revoke link `i` of `c`: it issued link `i` or a link above it. -/
@@ -538,3 +652,7 @@ end Revocation
 #print axioms Revocation.stepB_far_future_noop
 #print axioms Revocation.stepB_bounded
 #print axioms Revocation.never_immune
+#print axioms Revocation.lift_needs_newer_B
+#print axioms Revocation.disqualified_no_allow_after_bound_clocked
+#print axioms Revocation.runB_bounded
+#print axioms Revocation.never_immune_no_allow

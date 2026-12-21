@@ -329,3 +329,75 @@ fn a_single_clamp_writes_no_run_summary_and_the_count_is_exposed() {
     reg.mark_synced(NOW);
     assert_eq!(sink.entries.lock().unwrap().len(), before + 1);
 }
+
+// ---- review round 3: no time from at_ms; the clock moves only on accepted records ----
+
+struct NoKeys;
+impl KeyStore for NoKeys {
+    fn verifying_key(&self, _k: &str, _now: i64) -> Result<Option<[u8; 32]>, StoreError> {
+        Ok(None)
+    }
+}
+
+fn wall_ms() -> i64 {
+    let d = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    i64::try_from(d.as_millis()).unwrap()
+}
+
+#[test]
+fn without_observe_now_a_determination_is_bounded_and_stamped_by_the_wall_clock() {
+    let sink = Arc::new(Sink::default());
+    let reg = RevocationRegistry::in_memory(Some(attestors()), Some(sink.clone()));
+    let far = reg.attest(det(
+        Determination::Disqualify,
+        &key(3),
+        wall_ms() + 3 * SKEW,
+    ));
+    assert!(matches!(far, Err(RegistryError::Refused(_))), "{far:?}");
+    assert!(sink.entries.lock().unwrap()[0].contains("determination_in_future"));
+    let before = wall_ms();
+    reg.attest(det(Determination::Disqualify, &key(3), NOW))
+        .unwrap();
+    // The entry is stamped with a clock reading, never with the record's own at_ms.
+    assert!(reg.entries().unwrap()[0].accepted_at_ms() >= before);
+}
+
+#[test]
+fn a_caller_now_far_ahead_of_the_trusted_clock_is_refused() {
+    let c = chain();
+    let reg = RevocationRegistry::in_memory(None, None);
+    reg.observe_now(NOW);
+    let n = SignedRevocation::issue(&key(1), c[1].id(), NOW).unwrap();
+    assert_eq!(
+        reg.revoke_holder(n, &c, &root_keys(), NOW + 2 * SKEW),
+        Err(RegistryError::Refused(
+            dos_authority::AuthorityError::BadValue
+        ))
+    );
+    // Within the bound it is taken, and only then does it move the clock.
+    let n = SignedRevocation::issue(&key(1), c[1].id(), NOW).unwrap();
+    assert!(reg.revoke_holder(n, &c, &root_keys(), NOW + 60_000).is_ok());
+    reg.mark_synced(NOW + 60_000);
+    assert_eq!(
+        dos_core::store::RevocationFreshness::synced_at_ms(&reg),
+        Ok(NOW + 60_000)
+    );
+}
+
+#[test]
+fn a_refused_revocation_within_the_bound_does_not_move_the_clock() {
+    let c = chain();
+    let reg = RevocationRegistry::in_memory(None, None).with_keys(Arc::new(root_keys()));
+    reg.observe_now(NOW);
+    let n = SignedRevocation::issue(&key(1), c[1].id(), NOW).unwrap();
+    assert!(reg.revoke_holder(n, &c, &NoKeys, NOW + 60_000).is_err());
+    let n = SignedRevocation::issue(&key(9), c[1].id(), NOW).unwrap();
+    assert!(reg.revoke_anchor(n, &root_keys(), NOW + 60_000).is_err());
+    reg.mark_synced(NOW + 60_000);
+    assert_eq!(
+        dos_core::store::RevocationFreshness::synced_at_ms(&reg),
+        Ok(NOW)
+    );
+}

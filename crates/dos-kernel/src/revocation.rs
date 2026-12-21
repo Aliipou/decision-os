@@ -26,6 +26,9 @@ use std::io::{Read as _, Write as _};
 use std::path::Path;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use dos_authority::log::MAX_DETERMINATION_SKEW_MS;
 
 use dos_authority::{
     Accepted, Attestors, AuthorityError, Entry, Record, RevocationLog, SignedCapability,
@@ -67,8 +70,12 @@ pub struct RevocationRegistry {
     keys: Option<Keys>,
     audit: Option<Sink>,
     synced_at: AtomicI64,
-    /// High-water of the trusted local clock (`observe_now`).
+    /// High-water of the trusted local clock (`observe_now`, and the `now` of an accepted
+    /// holder or anchor revocation).
     clock: AtomicI64,
+    /// When the high-water mark last moved (monotonic), for the E13.3 bound on a
+    /// caller's `now`.
+    moved_at: Mutex<Option<Instant>>,
 }
 
 impl RevocationRegistry {
@@ -85,6 +92,7 @@ impl RevocationRegistry {
             audit,
             synced_at: AtomicI64::new(i64::MIN),
             clock: AtomicI64::new(i64::MIN),
+            moved_at: Mutex::new(None),
         }
     }
 
@@ -149,6 +157,7 @@ impl RevocationRegistry {
             audit,
             synced_at: AtomicI64::new(i64::MIN),
             clock: AtomicI64::new(i64::MIN),
+            moved_at: Mutex::new(None),
         })
     }
 
@@ -172,9 +181,11 @@ impl RevocationRegistry {
         let accepted = match f(&mut st.log) {
             Ok(a) => a,
             Err(e) => {
-                if e == AuthorityError::DeterminationInFuture
-                    && let (Some(sink), Some((subject, at))) = (&self.audit, &what)
-                    && audit_refusal(sink.as_ref(), e, subject, *at, self.trusted()).is_err()
+                if matches!(
+                    e,
+                    AuthorityError::DeterminationInFuture | AuthorityError::StoreUnavailable
+                ) && let (Some(sink), Some((subject, at))) = (&self.audit, &what)
+                    && audit_refusal(sink.as_ref(), e, subject, *at, self.bound_clock()).is_err()
                 {
                     st.poisoned = true;
                     return Err(RegistryError::Audit);
@@ -212,14 +223,51 @@ impl RevocationRegistry {
     }
 
     /// The time to judge a holder or anchor revocation at: the caller's `now` raised to
-    /// the trusted clock, the way `Minter::clock` does it (a valid `now` also feeds the
-    /// clock; an out-of-range one is ignored and must not move it). `None` when neither
-    /// is a valid time.
-    fn judge_time(&self, now: i64) -> Option<i64> {
-        if valid_time(now) {
-            return Some(self.clock.fetch_max(now, Ordering::SeqCst).max(now));
+    /// the trusted clock, the way `Minter::clock` does it. An out-of-range `now` is ignored
+    /// (the trusted clock is used, and without one the call is refused). A `now` more than
+    /// 5 minutes ahead of the trusted clock plus the monotonic time elapsed since it last
+    /// moved (or, before any reading, of the host wall clock) is refused (E13.3, RV3-2).
+    /// Nothing here moves the clock: [`RevocationRegistry::raise`] does, and only after
+    /// the record verified and was accepted.
+    fn judge_time(&self, now: i64) -> Result<i64, RegistryError> {
+        let refuse = RegistryError::Refused(AuthorityError::BadValue);
+        if !valid_time(now) {
+            return self.trusted().ok_or(refuse);
         }
-        self.trusted()
+        let limit = self
+            .monotonic_clock()
+            .or_else(wall_clock)
+            .map(|c| c.saturating_add(MAX_DETERMINATION_SKEW_MS));
+        if limit.is_some_and(|l| now > l) {
+            return Err(refuse);
+        }
+        Ok(self.trusted().map_or(now, |c| c.max(now)))
+    }
+
+    /// Raises the high-water mark to a valid `now` and notes when it moved.
+    fn raise(&self, now: i64) {
+        if valid_time(now)
+            && self.clock.fetch_max(now, Ordering::SeqCst) < now
+            && let Ok(mut g) = self.moved_at.lock()
+        {
+            *g = Some(Instant::now());
+        }
+    }
+
+    /// The high-water mark plus the monotonic time elapsed since it last moved.
+    fn monotonic_clock(&self) -> Option<i64> {
+        let hw = self.trusted()?;
+        let elapsed = self.moved_at.lock().ok().and_then(|g| *g).map_or(0, |i| {
+            i64::try_from(i.elapsed().as_millis()).unwrap_or(i64::MAX)
+        });
+        Some(hw.saturating_add(elapsed).min(crate::MAX_SAFE_MS))
+    }
+
+    /// The trusted time a determination is bounded by (RV2-1, RV3-1): the high-water mark
+    /// if a valid time has been observed, else the host wall clock. Never a determination's
+    /// own `at_ms`. `None` (no clock at all) refuses every determination.
+    fn bound_clock(&self) -> Option<i64> {
+        self.trusted().or_else(wall_clock)
     }
 
     /// The trusted clock, if a valid time has ever been observed.
@@ -237,10 +285,12 @@ impl RevocationRegistry {
         keys: &K,
         now_unix_ms: i64,
     ) -> Result<Accepted, RegistryError> {
-        let now = self
-            .judge_time(now_unix_ms)
-            .ok_or(RegistryError::Refused(AuthorityError::BadValue))?;
-        self.accept(None, |log| log.revoke_holder(notice, chain, keys, now))
+        let now = self.judge_time(now_unix_ms)?;
+        let r = self.accept(None, |log| log.revoke_holder(notice, chain, keys, now));
+        if r.is_ok() {
+            self.raise(now_unix_ms);
+        }
+        r
     }
 
     /// A root-anchor revocation by id, judged at the trusted clock. The signer must be
@@ -254,24 +304,27 @@ impl RevocationRegistry {
         keys: &K,
         now_unix_ms: i64,
     ) -> Result<Accepted, RegistryError> {
-        let now = self
-            .judge_time(now_unix_ms)
-            .ok_or(RegistryError::Refused(AuthorityError::BadValue))?;
+        let now = self.judge_time(now_unix_ms)?;
         let anchors = self
             .keys
             .clone()
             .ok_or(RegistryError::Refused(AuthorityError::UntrustedRoot))?;
         notice.verify(keys, now).map_err(RegistryError::Refused)?;
-        self.accept(None, |log| log.revoke_anchor(notice, anchors.as_ref(), now))
+        let r = self.accept(None, |log| log.revoke_anchor(notice, anchors.as_ref(), now));
+        if r.is_ok() {
+            self.raise(now_unix_ms);
+        }
+        r
     }
 
     /// A k-of-n determination, against the attestor set valid now, bounded by the
-    /// trusted clock (`RevocationLog::attest_at`). A refusal as `determination_in_future`
+    /// trusted clock (`RevocationLog::attest_at`, clock from [`Self::bound_clock`]). A
+    /// refusal as `determination_in_future`, or for want of any clock (`store_unavailable`),
     /// is audited and changes nothing.
     pub fn attest(&self, d: SignedDisqualification) -> Result<Accepted, RegistryError> {
         let what = Some((d.notice().subject.to_hex(), d.notice().at_ms));
-        let clock = self.trusted();
-        self.accept(what, |log| log.attest_current_at(d, clock))
+        let clock = self.bound_clock();
+        self.accept(what, |log| attest_with(log, d, clock))
     }
 
     /// The next attestor set, signed by k of the current set.
@@ -285,14 +338,15 @@ impl RevocationRegistry {
     pub fn ingest(&self, rec: Record) -> Result<Accepted, RegistryError> {
         let now = self.trusted();
         let keys = self.keys.clone();
-        let what = match &rec {
-            Record::Attested { determination } => Some((
+        if let Record::Attested { determination } = rec {
+            let what = Some((
                 determination.notice().subject.to_hex(),
                 determination.notice().at_ms,
-            )),
-            _ => None,
-        };
-        self.accept(what, |log| log.accept(rec, keys.as_deref(), now))
+            ));
+            let clock = self.bound_clock();
+            return self.accept(what, |log| attest_with(log, determination, clock));
+        }
+        self.accept(None, |log| log.accept(rec, keys.as_deref(), now))
     }
 
     /// The deployment's trusted local clock (never moves back). A reading outside the
@@ -300,9 +354,7 @@ impl RevocationRegistry {
     /// enters the high-water mark, so it can neither pin replica freshness nor block
     /// `ingest` (RV2-3, RV2-4).
     pub fn observe_now(&self, now_ms: i64) {
-        if valid_time(now_ms) {
-            self.clock.fetch_max(now_ms, Ordering::SeqCst);
-        }
+        self.raise(now_ms);
     }
 
     /// A replica records that it held the upstream state at `at_ms`. A time ahead of the
@@ -370,6 +422,25 @@ impl RevocationRegistry {
     pub fn is_poisoned(&self) -> bool {
         self.state.lock().map(|g| g.poisoned).unwrap_or(true)
     }
+}
+
+/// A determination at the trusted `clock`; with no clock at all, refused (fail closed).
+fn attest_with(
+    log: &mut RevocationLog,
+    d: SignedDisqualification,
+    clock: Option<i64>,
+) -> Result<Accepted, AuthorityError> {
+    let clock = clock.ok_or(AuthorityError::StoreUnavailable)?;
+    log.attest_current_at(d, Some(clock))
+}
+
+/// The host wall clock in ms, if it is a valid time.
+fn wall_clock() -> Option<i64> {
+    let ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_millis();
+    i64::try_from(ms).ok().filter(|t| valid_time(*t))
 }
 
 fn valid_time(t: i64) -> bool {
