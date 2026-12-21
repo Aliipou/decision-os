@@ -137,6 +137,60 @@ cargo test -p dos-consent --offline   exit 0: consent_props 24, gate_vectors 1 (
 run 2 (at 16f305a)   68 mutants in 15m: 57 caught, 0 missed, 11 unviable     exit 0
 ```
 
+## Review round 2 (bug-hunter, 2026-12-17 to 22): F1-F3, owner decisions E-B7, E-B8
+
+Commits: ec1130c reviewer probes `crates/dos-gateway/tests/rv2_consent.rs` unchanged (rustfmt
+only); a177f30 E-B8 (lint allow only); fb018b3 E-B7 rule order (gate.rs, Lean `decideN`,
+`cv2_stale_defers`, `cv2_inalienable_record_denied`, design table); 0429817 E-B7 vector flips
+(3 gate vectors and Lean `v_cv2_waiver_before_stale`, all DENY now); 6f14a3b F1-F3; the next
+commit adds edge tests against mutant survivors.
+
+- **F1** two `FileUseLog` handles on one file double-spent: every spend and count now takes
+  an exclusive OS lock (std `File::lock`; no fs4/fd-lock in Cargo.lock), re-reads lines
+  others appended, checks capacity, appends, fsyncs, unlocks. Lock failure refuses. An empty
+  spend is a no-op. `broken` stays permanent per handle (fail closed, documented).
+- **F2** a restart with an earlier clock revived a revoked consent: `HighWaterClock::persistent`
+  (mark file written and fsynced, then renamed, before use; corrupt or unreadable refuses to
+  start); `MemoryConsent::with_receipt_log` persists revocations and disavowals with their
+  stamps (OS-locked, shared, fsynced; a failed write poisons the backend); and
+  `ConsentBackend::time_floor`: no decision is earlier than the latest stored receipt.
+- **F3** one `i64::MAX` reading pinned the clock: readings outside `0..=2^53-1` or more than
+  5 min (E13.3) + 0.1% drift ahead of the trusted projection are refused, counted, named in
+  the DEFER reason (audited) and never raise the mark. Receipt stamps are capped at trusted
+  time + 5 min. Residuals: E-B9.
+
+Evidence (2026-12-22, toolchain 1.96.0-gnu, target D:\dos-target-shared\consent):
+
+```
+cargo test -p dos-consent --offline   exit 0: consent_props 24, gate_vectors 1 (63 vectors), rv_render_fields 3
+cargo test -p dos-gateway --offline   exit 0: unit 2, consent_durable 5, consent_durable_edges 5, consent_gate 15,
+                                      fixes 4, redteam_gateway 7, rv2_consent 3, rv_consent_review 2, wire 8
+  (rt_fail_one_approval_releases_one_call did not flake in these runs; PR #26 fixes it)
+cargo clippy -p dos-gateway --offline --all-targets -- -D warnings   exit 0
+cargo clippy -p dos-consent --offline --all-targets -- -D warnings   exit 0 (E-B8 resolved)
+cargo fmt -p dos-consent -p dos-gateway -- --check                   exit 0
+lean formal/core-v2/CoreV2.lean       exit 0, no output; 161 theorems; #print axioms (scratch copy):
+  148 [propext, Classical.choice, Quot.sound], 3 [propext, Classical.choice], 6 [propext], 4 none
+Each rv2 test fails with only its own fix reverted (script, then git checkout):
+  F1 reverted: rv2_two_openers... FAILED (exit 101); F2: rv2_restart... FAILED (101);
+  F3: rv2_one_absurd... FAILED (101); the other two pass in each case.
+```
+
+cargo-mutants 27.1 `--in-place -p dos-gateway -f crates/dos-gateway/src/consent.rs --timeout
+300`, filtered with `--re` to the clock, use log, line file, receipt log and floor:
+
+```
+run 1 (at 6f14a3b)  121 mutants in 23m: 92 caught, 15 missed, 1 timeout, 13 unviable   exit 3
+  timeout: Unlock::drop -> () (the next lock deadlocks; counted as caught)
+  missed: try_now drift `/`->`%`, bound `>`->`>=`, rebase guard (3); load_mark NotFound
+  guard, digit filter `&&`->`||`; hex_dec `||`->`&&`; ms_dec (4); trait default time_floor (3)
+run 2 (with consent_durable_edges.rs, --re try_now|load_mark|hex_dec|ms_dec|time_floor)
+                    50 mutants in 14m: 36 caught, 3 missed, 11 unviable                exit 2
+  missed: ConsentBackend::time_floor default -> Ok(0) / Ok(1) / Ok(-1). Equivalent: the
+  default is used only by backends other than MemoryConsent, decision times are >= 0 by the
+  clock range, so a floor of 0, -1 or i64::MIN never changes max(t, floor) (1 only at t = 0).
+```
+
 ## Rust and Lean agree on
 
 The order of `check_record` was changed so that the Rust rule is the Lean rule: a record denies
@@ -152,8 +206,12 @@ record of a person is scanned, so a signed waiver after a valid record still den
 - A durable consent service, its file format, and the CLI switch that enables the gate for a
   gateway home (E-B4). `build_proxy_with_consent` and `MemoryConsent` are the seam.
 - Differential test Lean model against the crate (formal README step 2).
-- Round 2 of the bug-hunter review and the verifier round (lead). cargo-mutants on
-  `dos-gateway/src/consent.rs` (FileUseLog, HighWaterClock) was not run.
+- The verifier round on round 2 (lead). cargo-mutants on the rest of
+  `dos-gateway/src/consent.rs` (ConsentEngine::decide, MemoryConsent stores) was not run.
+- No real lock-failure test (a `File::lock` error is hard to provoke); the refusal path is
+  by inspection. The Unix directory fsync after the mark rename is compiled only on Unix.
+- `HighWaterClock::persistent`, `with_receipt_log` and `FileUseLog` are not wired into the
+  shipped gateway (E-B4).
 
 ## Open risks
 
@@ -161,5 +219,5 @@ record of a person is scanned, so a signed waiver after a valid record still den
   the owner's `RequirementTable` is the source.
 - The executor has no DEFER; a gate DEFER is a `Deny` whose reason starts with `DEFER(`
   (E-B1). Escalation to the asked persons is not wired.
-- `consume` spends uses one consent at a time; if the second of two fails, the first use is
-  burnt (fails closed, never double-spends).
+- Clock residuals (first reading after a start, forward steps over 5 min, trusted files):
+  E-B9.

@@ -190,9 +190,14 @@ but the Lean model of composition still does not state it.
 ## 7. State and open work
 
 - **Consent v2 (`ws/consent`, local, not pushed):** `dos-consent` and the gateway's
-  `ConsentEngine`; owner items E-B1 to E-B8 in `ESCALATION.md`. Review round 1 (bug-hunter,
-  S3 B1-B3) fixed on 2026-12-16: all-or-nothing consume with a durable `FileUseLog`, a
-  high-water clock for consent decisions and receipts, scan-order independent gate.
+  `ConsentEngine`; owner items E-B1 to E-B9 in `ESCALATION.md` (E-B7, E-B8 decided
+  2026-12-17). Review round 1 (bug-hunter, S3 B1-B3) fixed on 2026-12-16: all-or-nothing
+  consume with a durable `FileUseLog`, a high-water clock for consent decisions and
+  receipts, scan-order independent gate. Review round 2 (F1-F3) fixed on 2026-12-17: the use
+  log is OS-locked and re-read per spend (shared by processes), the high-water mark and the
+  received revocations/disavowals are persisted, decisions never precede the latest receipt,
+  and out-of-window clock readings are refused. A verified waiver now denies even with a
+  stale source (E-B7).
 - **PR #2** (`rust/integrate`) is a draft. Every check is green except the supply chain job.
 - **Open escalations** (16 entries, E1 to E16): E1 to E7, E9, E10, E13, E15 (when `verify_chain`
   becomes owned-only) and E16 need an owner decision. E14 is fixed (option 1, 9b92e58). The one

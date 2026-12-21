@@ -92,6 +92,9 @@ domain (E40, deviation D5).
 | Unsigned waiver injected into the store to force DENY | only a verified record can deny | `an_unsigned_inalienable_record_does_not_deny` |
 | Two concurrent calls spend one per-act consent | use log is atomic; the engine serializes decide-and-consume | `concurrent_decisions_spend_a_consent_once` |
 | Approval click used instead of consent | gate DEFER is a `Deny`, never an `Ask` | `a_human_approval_is_not_a_consent` |
+| Two gateway processes on one use log spend one use twice | exclusive OS lock per spend; new lines re-read before the capacity check | `rv2_two_openers_of_one_file_cannot_both_spend_the_last_use`, `two_handles_share_counts_both_ways` |
+| Restart (or another process) with an earlier clock revives a revoked consent | mark persisted (fsync before use); receipts persisted; decision time is at least the latest receipt stamp (`time_floor`) | `rv2_restart_with_earlier_clock_does_not_revive_a_revoked_consent`, `the_high_water_mark_survives_a_restart`, `receipts_survive_a_restart_and_are_shared` |
+| One absurd clock reading pins the time | readings outside `0..=2^53-1` or more than 5 min (E13.3) + 0.1% drift ahead of the trusted projection are refused, audited in the reason, never raise the mark; receipt stamps capped at trusted time + 5 min | `rv2_one_absurd_clock_reading_does_not_pin_the_engine_forever`, `a_reading_far_ahead_is_refused_and_does_not_raise_the_mark` |
 | Store outage read as "nothing revoked" | `current` must be true; any store error is DEFER | vectors `sources_*`, `consent_store_error` |
 
 ## What it does NOT do
@@ -108,8 +111,10 @@ domain (E40, deviation D5).
 - Refuse a capability at mint time when it touches the inalienable class: the refusal is at
   decision time (every use is refused). Mint-time refusal belongs to `dos-authority`
   (workstreams A and D); recorded as owner item E-B3.
-- Persist anything: the stores are traits. `MemoryConsent` is an in-process backend; a durable
-  consent service and its file format, and the CLI switch that turns the gate on for a gateway
-  home, are not built (E-B4).
+- Provide a consent service: the stores are traits. `MemoryConsent` is an in-process backend
+  with three durable parts (review round 2): `FileUseLog` (uses), `with_receipt_log`
+  (revocations and disavowals with their receipt stamps) and `HighWaterClock::persistent`
+  (the time mark). The consent records themselves, the registry, and the CLI switch that
+  turns the gate on for a gateway home are not built (E-B4).
 - Undo effects of uses made before a revocation, a disavowal or a fraud finding. Those uses are
   incidents for the remedy ledger (core 4.11); the kernel never takes punitive action (E37).

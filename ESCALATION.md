@@ -362,7 +362,12 @@ Owner items:
 - **E-B6. Semantic part is an assumption (D3).** Real free will, real understanding and the
   real absence of coercion are not decided; the proxies and the duress and fraud remedies are
   the design. Recorded for the assumptions register (workstream H).
-- **E-B7. A verified waiver before a stale source? (review round 1, 2026-12-16.)** The
+- **E-B7. DECIDED (owner, 2026-12-17): option 2, waiver before stale.** Applied in fb018b3
+  (gate.rs, Lean `decideN`, `cv2_stale_defers`, `cv2_inalienable_record_denied`, design
+  table) and 0429817 (vectors `stale_with_waiver`, `corrupt_revocation_and_other_waiver`,
+  `other_waiver_scanned_before_corrupt_revocation` and Lean `v_cv2_waiver_before_stale`, was
+  `v_cv2_stale_before_waiver`, now DENY). Scan-order fix kept. Original item:
+  A verified waiver before a stale source? (review round 1, 2026-12-16.) The
   fix round found the gate (7e6501f) was scan-order dependent: with one needed person's record
   corrupt (an unverifiable revocation, DEFER(consent_sources_stale)) and another needed
   person's verified, bound waiver of an inalienable right (DENY), the verdict depended on
@@ -378,10 +383,25 @@ Owner items:
   (2) waiver first (DENY at once; a corrupt record elsewhere cannot delay it). Both refuse;
   neither can ALLOW. Recommended: 2 (a verified waiver is decisive whatever else is
   unreadable), as a Lean and design change approved by the owner.
-- **E-B8. A reviewer test fails the clippy gate.** `crates/dos-consent/tests/rv_render_fields.rs`
+- **E-B8. DECIDED (owner, 2026-12-17): option 1.** `clippy::indexing_slicing` added to the
+  allow list of `rv_render_fields.rs` (a177f30, lint only); clippy for dos-consent now runs on
+  `--all-targets`. Original item: A reviewer test fails the clippy gate. `crates/dos-consent/tests/rv_render_fields.rs`
   is committed unchanged (rustfmt only) and passes, but `clippy --all-targets -D warnings`
   fails on it: 11 `clippy::indexing_slicing` errors (`m.risks[0]...`), because its
   `#![allow(...)]` omits that lint (the gateway reviewer file lists it). The rule forbids
   editing it. Options: (1) the lead or owner approves adding `clippy::indexing_slicing` to
   its allow list (lint only, no assertion changes); (2) the reviewer rewrites it. Until then
   clippy for dos-consent is run on `--lib --test consent_props --test gate_vectors`.
+- **E-B9. Residuals of review round 2 (F1-F3, 2026-12-17).** Fixed in 6f14a3b: the shared
+  use log, the durable high-water mark and receipt log, the clock window. Left for the owner:
+  (1) the first clock reading after a start has no monotonic baseline (the downtime is
+  unknown), so it is only range checked; an in-range far-future first reading still raises
+  the persisted mark (the E13.3 problem, as in the revocation registry). (2) A legitimate
+  forward step of the wall clock of more than 5 minutes (plus 0.1% of uptime) is refused
+  until restart: every consent decision is DEFER until then (fail closed; audited in the
+  reason). (3) The receipt log and the mark file are trusted storage: whoever can write them
+  can pin the time floor or revive a mark; they need the same file permissions as the audit
+  log. (4) Nothing yet wires `HighWaterClock::persistent`, `with_receipt_log` and
+  `FileUseLog` into the shipped gateway (E-B4). (5) `broken`/`poisoned` are permanent per
+  handle until reopened (deliberate, fail closed). Recommended: accept 2, 3, 5; decide 1
+  together with E13.3.
