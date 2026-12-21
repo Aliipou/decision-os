@@ -1,5 +1,10 @@
 //! Round-6 review probes for PR #16 (self-protection).
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
 use std::path::PathBuf;
 
@@ -10,7 +15,10 @@ use serde_json::{Value, json};
 fn posix() -> SelfProtection {
     SelfProtection::new(
         &[PathBuf::from("/srv/dos/state")],
-        FixedEnv { flavor: Flavor::Posix, vars: vec![] },
+        FixedEnv {
+            flavor: Flavor::Posix,
+            vars: vec![],
+        },
     )
 }
 
@@ -82,7 +90,11 @@ fn rv16f_3_multiline_values() {
 #[test]
 fn rv16f_4_multiline_plain_path_lines() {
     let p = posix();
-    for v in ["a\n/srv/dos/state/p", "a\r\n/srv/dos/state/p", "/srv/dos/state/p\nb"] {
+    for v in [
+        "a\n/srv/dos/state/p",
+        "a\r\n/srv/dos/state/p",
+        "/srv/dos/state/p\nb",
+    ] {
         for k in ["include", "file_path", "files"] {
             let r = check(&p, &json!({ k: v }));
             assert!(r.is_some(), "allowed: {k}={v:?}");
