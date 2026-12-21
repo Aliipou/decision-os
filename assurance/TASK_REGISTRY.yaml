@@ -1,0 +1,473 @@
+# Task registry (F0, 2026-12-22)
+# Scope:
+#   - every P0 item that is OPEN or PARTIALLY_VERIFIED in ASSURANCE_BASELINE.md;
+#   - every P1 item with a concrete next step.
+# Rules:
+#   - Audit and remediation are separate tasks. An audit never changes code.
+#   - A remediation starts only after its audit has a confirmed finding.
+#   - Each task follows AGENT_CONTRACT.md.
+#   - Status moves only on evidence registered in EVIDENCE_REGISTRY.md.
+# Shared values:
+#   DOS_RI   = Aliipou/decision-os rust/integrate @ 4b6f03a9
+#   LAB      = Aliipou/sg-rust-verif-lab ci/verification @ cac26bc
+#   BASE_CI  = rust-strict 49837661040 (ubuntu success, windows failure,
+#              macos cancelled); formal 49837660708 (lean, kani success)
+
+defaults: &defaults
+  status: TODO
+  stop_conditions:
+    - a change to an existing test, spec/, a conformance vector, oracle/ or a theorem statement would be needed (write ESCALATION.md and stop)
+    - an S0 finding (report it and stop)
+    - os error 1455 or 112 (out of memory or disk): reduce, do not loop
+    - three fix rounds without an independent APPROVE
+    - the evidence needed sits on an unreachable resource (report and stop; do not guess)
+
+tasks:
+
+# ---------------------------------------------------------------- P0 ------
+- id: A-15
+  <<: *defaults
+  project: decision-os
+  objective: Audit whether any path turns a DENY from a legitimacy or evaluator input into an executed effect, and whether the FDK legitimacy result is a PEP input in Rust at all.
+  base_repo: Aliipou/decision-os
+  branch: audit/e2e-15
+  base_commit: 4b6f03a9
+  baseline: BASE_CI; Kani deny_is_absorbing verified; proptest effect_runs_only_if_every_input_permits passing (EV-01)
+  scope: {files: [crates/dos-core/src/verdict.rs, crates/dos-pep/src/check.rs, crates/dos-exec/src/, crates/dos-gateway/src/, formal/pep/Pep.lean]}
+  change_policy: audit_only
+  commands:
+    - cargo +1.96.0-x86_64-pc-windows-gnu test -p dos-pep --test props --test refusals
+    - git grep -n -iE 'legitimacy|fdk|evaluator' -- crates
+  evidence:
+    - 'findings/e2e-15.md listing every call path from a verdict to effect invocation'
+    - 'with file:line; the command outputs with exit codes'
+  acceptance:
+    - each path to an effect is listed with the check that gates it
+    - whether a legitimacy input exists is answered yes or no, with file references
+    - any path that lets DENY through has a failing test attached (added as a new file)
+  dependencies: []
+
+- id: R-15
+  <<: *defaults
+  project: decision-os
+  objective: Fix each A-15 finding confirmed by the reviewer; each repro stays as a permanent test.
+  base_repo: Aliipou/decision-os
+  branch: fix/e2e-15
+  base_commit: 4b6f03a9
+  baseline: A-15 findings file plus its failing tests
+  scope: {files: [as named by A-15 findings]}
+  change_policy: remediate
+  commands:
+    - 'cargo +1.96.0-x86_64-pc-windows-gnu test -p dos-pep'
+    - 'scripts/gate-fast.sh fast'
+  evidence:
+    - 'red-then-green output per finding'
+    - 'gate output'
+  acceptance:
+    - 'every A-15 repro passes'
+    - 'no existing test edited'
+    - 'verifier APPROVE'
+  dependencies:
+    - 'A-15'
+
+- id: A-16
+  <<: *defaults
+  project: decision-os
+  objective: Write a correspondence table between the Lean model formal/authority/Authority.lean (Narrower, covers, verify) and dos-authority chain.rs and cap.rs, and say which Kani harness covers which function and with what bound.
+  base_repo: Aliipou/decision-os
+  branch: audit/e2e-16
+  base_commit: 4b6f03a9
+  baseline: formal run 49837660708 green (27 Authority theorems, 9 dos-authority harnesses)
+  scope: {files: [formal/authority/Authority.lean, crates/dos-authority/src/chain.rs, crates/dos-authority/src/cap.rs]}
+  change_policy: audit_only
+  commands:
+    - 'git grep -nE ''^(theorem|lemma) '' -- formal/authority'
+    - 'git grep -n -A1 ''kani::proof'' -- crates/dos-authority'
+  evidence:
+    - 'findings/e2e-16-correspondence.md (theorem | Lean definition | Rust function file:line | Kani harness and bound | gap)'
+  acceptance:
+    - 'every Authority.lean definition used by a non-amplification theorem has a Rust counterpart or is marked unmatched'
+    - 'uncovered paths are listed'
+  dependencies: []
+
+- id: A-22
+  <<: *defaults
+  project: decision-os
+  objective: Audit the link between the capability and decision model and the real signature checks. List what is assumed (EUF-CMA, verify_strict semantics), what is tested (sign vectors), and what sluicegate PR #23 claims at model level.
+  base_repo: Aliipou/decision-os
+  branch: audit/e2e-22
+  base_commit: 4b6f03a9
+  baseline: sign_vectors pass in rust-strict 46209544177 @7c824178
+  scope: {files: [crates/dos-core/src/sign.rs, spec/sign.md, conformance/vectors/sign/]}
+  change_policy: audit_only
+  commands:
+    - 'cargo +1.96.0-x86_64-pc-windows-gnu test -p dos-core --test sign_vectors'
+    - 'gh pr view 23 -R Aliipou/sluicegate'
+  evidence:
+    - 'findings/e2e-22.md with an assumption table and test command outputs'
+  acceptance:
+    - 'every signed object type is listed with domain tag'
+    - 'version'
+    - 'kid and its test'
+    - 'assumptions are explicit'
+  dependencies: []
+
+- id: R-39
+  <<: *defaults
+  project: decision-os
+  objective: Bring the fingerprint conformance area onto rust/integrate by rebasing PR #11 (task/e13-pep d7d3b9a), without editing existing vectors.
+  base_repo: Aliipou/decision-os
+  branch: task/e13-pep
+  base_commit: d7d3b9a
+  baseline: PR #11 open; RI has no conformance/vectors/fingerprint
+  scope: {files: [conformance/vectors/fingerprint/, crates/dos-core/tests/fingerprint_vectors.rs, crates/dos-core-adapter/src/areas/fingerprint.rs]}
+  change_policy: remediate
+  commands:
+    - 'cargo +1.96.0-x86_64-pc-windows-gnu test -p dos-core --test fingerprint_vectors'
+    - 'conformance/run.sh'
+  evidence:
+    - 'test output with the vector count'
+    - 'CI run URL on the PR'
+  acceptance:
+    - '64 vectors pass'
+    - '34 oracle divergences recorded in oracle_expected'
+    - 'CI green on the PR'
+  dependencies: []
+
+- id: A-56
+  <<: *defaults
+  project: decision-os
+  objective: Enumerate every way an agent process could cause an effect without the PEP (direct tool binary, network, filesystem, child process, environment variables) under the documented deployment. Report each one as mediated, not mediated or out of model.
+  base_repo: Aliipou/decision-os
+  branch: audit/e2e-56
+  base_commit: 4b6f03a9
+  baseline: proxy tests pass; INVARIANT_MAP U-MEDIATE check names `mcp` vectors that do not exist
+  scope: {files: [crates/dos-exec/, crates/dos-llm/, crates/dos-install/, design/trusted-path.md, design/broker.md (task/broker)]}
+  change_policy: audit_only
+  commands:
+    - 'cargo +1.96.0-x86_64-pc-windows-gnu test -p dos-exec'
+  evidence:
+    - 'findings/e2e-56-bypass-matrix.md (channel | mediated? | by what | test or none)'
+  acceptance:
+    - 'each channel has a status with file references'
+    - 'each "not mediated" channel has a proposed check and a threat-model note'
+  dependencies: []
+
+- id: R-56
+  <<: *defaults
+  project: decision-os
+  objective: Add the missing `mcp` conformance vectors that INVARIANT_MAP names for U-MEDIATE (new files only).
+  base_repo: Aliipou/decision-os
+  branch: task/mcp-vectors
+  base_commit: 4b6f03a9
+  baseline: no conformance/vectors/mcp
+  scope: {files: [conformance/vectors/mcp/, crates/dos-core-adapter/src/areas/]}
+  change_policy: remediate
+  commands:
+    - 'conformance/run.sh'
+    - 'cargo +1.96.0-x86_64-pc-windows-gnu test -p dos-core-adapter'
+  evidence:
+    - 'vector count'
+    - 'runner output'
+    - 'CI run URL'
+  acceptance:
+    - 'each mediated channel from A-56 has at least one vector'
+    - 'the oracle answers are recorded'
+  dependencies:
+    - 'A-56'
+
+- id: A-66
+  <<: *defaults
+  project: decision-os
+  objective: Specify and check by test whether every executed effect has exactly one intent and one outcome audit entry joinable to its signed decision (token id, fingerprint, kid). The audit only reports; no code changes.
+  base_repo: Aliipou/decision-os
+  branch: audit/e2e-66
+  base_commit: 4b6f03a9
+  baseline: crash.rs and refusals.rs pass (EV-01); CS-1 open
+  scope: {files: [crates/dos-pep/src/audit.rs, crates/dos-audit/src/, spec/MODEL.md]}
+  change_policy: audit_only
+  commands:
+    - 'cargo +1.96.0-x86_64-pc-windows-gnu test -p dos-pep --test crash --test refusals'
+  evidence:
+    - 'findings/e2e-66.md listing the audit fields per entry type and the join key'
+    - 'plus any case with no join (as a failing test in a new file)'
+  acceptance:
+    - 'join key named'
+    - 'cases without a join listed or shown absent'
+  dependencies: []
+
+- id: R-53-66
+  <<: *defaults
+  project: decision-os
+  objective: Land the executor conformance area (KNOWN_GAPS CS-1) by reviewing and rebasing PR #29 (infra/effect-mediation-ready).
+  base_repo: Aliipou/decision-os
+  branch: infra/effect-mediation-ready
+  base_commit: "PR #29 head (record at start)"
+  baseline: PR #29 open; no conformance/vectors/executor on RI
+  scope: {files: [conformance/vectors/executor/]}
+  change_policy: remediate
+  commands:
+    - 'conformance/run.sh'
+    - 'gh pr checks 29 -R Aliipou/decision-os'
+  evidence:
+    - 'runner output'
+    - 'CI run URL'
+  acceptance:
+    - 'every DM-1 refusal path has a vector'
+    - 'the AE suite still passes'
+  dependencies:
+    - 'A-66'
+
+- id: A-84
+  <<: *defaults
+  project: decision-os
+  objective: Build a theorem-to-code table for every Lean theorem in formal/ (190 theorem or lemma lines) and every Kani harness (20). Record the Rust function each one is about, or "model only".
+  base_repo: Aliipou/decision-os
+  branch: audit/e2e-84
+  base_commit: 4b6f03a9
+  baseline: formal run 49837660708 green
+  scope: {files: [formal/, crates/*/src/]}
+  change_policy: audit_only
+  commands:
+    - 'git grep -nE ''^(theorem|lemma) '' -- ''formal/*.lean'''
+    - 'git grep -n -A1 ''kani::proof'' -- crates'
+  evidence:
+    - 'assurance/THEOREM_MAP.md'
+  acceptance:
+    - 'every theorem has a row'
+    - 'the row count matches the grep count'
+    - '"model only" rows are counted'
+  dependencies: []
+
+- id: A-86
+  <<: *defaults
+  project: decision-os
+  objective: Feasibility audit for the formal/README.md route. Run Charon and Aeneas on the dos-authority pure helpers (Narrower, covers), record whether extraction succeeds and what Rust features block it. No proof is expected.
+  base_repo: Aliipou/decision-os
+  branch: audit/e2e-86
+  base_commit: 4b6f03a9
+  baseline: no refinement proof (PROJECT.md §6)
+  scope: {files: [crates/dos-authority/src/cap.rs, crates/dos-authority/src/chain.rs]}
+  change_policy: audit_only
+  commands:
+    - 'charon cargo --preset=aeneas (in WSL)'
+    - 'aeneas -backend lean <llbc>'
+  evidence:
+    - 'findings/e2e-86-aeneas.md with tool versions'
+    - 'exit codes and the generated .lean file'
+  acceptance:
+    - 'extraction result stated with exit codes'
+    - 'blocking features listed with file:line'
+  dependencies:
+    - 'A-16'
+  stop_conditions_extra:
+    - 'WSL cannot start or has under 3 GB free RAM'
+
+# ---------------------------------------------------------------- P1 ------
+- id: R-17
+  <<: *defaults
+  project: decision-os
+  objective: Make PR #13 (verify_chain owned-only, E15) mergeable. Rebase it on RI, run the gate and get an independent review.
+  base_repo: Aliipou/decision-os
+  branch: task/e15-owned
+  base_commit: 8f94ff5
+  baseline: PR #13 open
+  scope: {files: [crates/dos-authority/]}
+  change_policy: remediate
+  commands:
+    - 'cargo +1.96.0-x86_64-pc-windows-gnu test -p dos-authority'
+    - 'gh pr checks 13 -R Aliipou/decision-os'
+  evidence:
+    - 'test output'
+    - 'CI run URL'
+  acceptance:
+    - 'no un-owned verify_chain path'
+    - 'compile_fail doctest passes'
+    - 'CI green'
+  dependencies: []
+
+- id: A-51
+  <<: *defaults
+  project: decision-os
+  objective: Check whether the refusal precedence in dos-pep check.rs matches design/pep.md. Add a new test file that presents inputs failing two checks at once and asserts the first code.
+  base_repo: Aliipou/decision-os
+  branch: audit/e2e-51
+  base_commit: 4b6f03a9
+  baseline: refusals.rs gives one row per code
+  scope: {files: [crates/dos-pep/src/check.rs, design/pep.md, crates/dos-pep/tests/ (new file only)]}
+  change_policy: audit_only
+  commands:
+    - 'cargo +1.96.0-x86_64-pc-windows-gnu test -p dos-pep --test refusal_order'
+  evidence:
+    - 'findings/e2e-51.md'
+    - 'test output'
+  acceptance:
+    - 'every adjacent pair of checks is covered or listed as untested'
+  dependencies: []
+
+- id: R-50
+  <<: *defaults
+  project: decision-os
+  objective: Rebase and finish PR #11's bounded clock step (E13.3). The same PR carries R-39.
+  base_repo: Aliipou/decision-os
+  branch: task/e13-pep
+  base_commit: d7d3b9a
+  baseline: PR #11 open
+  scope: {files: [crates/dos-pep/]}
+  change_policy: remediate
+  commands:
+    - 'cargo +1.96.0-x86_64-pc-windows-gnu test -p dos-pep'
+  evidence:
+    - 'test output'
+    - 'CI run URL'
+  acceptance:
+    - 'a clock jump beyond the bound is refused by a test'
+    - 'CI green'
+  dependencies:
+    - 'R-39'
+
+- id: A-70
+  <<: *defaults
+  project: decision-os
+  objective: Diagnose why rust-strict run 47670843879 on PR #12 (task/e10-audit cc78671) is red. Report only.
+  base_repo: Aliipou/decision-os
+  branch: task/e10-audit
+  base_commit: cc78671
+  baseline: run 47670843879 failure
+  scope: {files: [crates/dos-audit/, crates/dos-cli/]}
+  change_policy: audit_only
+  commands:
+    - 'gh run view 47670843879 -R Aliipou/decision-os --log-failed'
+  evidence:
+    - 'findings/e2e-70-ci.md naming the failing job'
+    - 'step and test'
+    - 'with log excerpts'
+  acceptance:
+    - 'root cause stated'
+    - 'or "not established" with what was tried'
+  dependencies: []
+
+- id: R-87
+  <<: *defaults
+  project: sluicegate
+  objective: Re-run Verus T9 and extend the hand copy to the current check set (expiry, delegate right, content-hash lookup), or record exactly why that fails. Reconcile the three T9 records.
+  base_repo: Aliipou/sluicegate
+  branch: t9-verus
+  base_commit: fbf442c
+  baseline: T9.md says "9 verified, 0 errors" on the pre-2026-11-22 check set; sg-verus-lab T9.md says BLOCKED
+  scope: {files: [formal/verus/, status/T9.md]}
+  change_policy: remediate
+  commands:
+    - 'verus --triggers-mode silent formal/verus/src/main.rs (WSL)'
+  evidence:
+    - 'verus output with counts'
+    - 'mutant outputs'
+    - 'a correspondence table copy line to dag.rs line @LAB cac26bc'
+  acceptance:
+    - 'verified count with 0 errors'
+    - 'one mutant per check fails'
+    - 'T9.md updated'
+    - 'sg-verus-lab discrepancy listed for the owner'
+  dependencies: []
+
+- id: A-88
+  <<: *defaults
+  project: sg-rust-verif-lab
+  objective: Diagnose the failing step "RefinedRust (frontend + Rocq)" of run 46866473123 (ci/refinedrust-real 967b152). Report only.
+  base_repo: Aliipou/sg-rust-verif-lab
+  branch: ci/refinedrust-real
+  base_commit: 967b152
+  baseline: run 46866473123 failure
+  scope: {files: [verif-inputs/refinedrust/, .github/workflows/]}
+  change_policy: audit_only
+  commands:
+    - 'gh run view 46866473123 -R Aliipou/sg-rust-verif-lab --log-failed'
+  evidence:
+    - 'findings/refinedrust-ci.md with log excerpt and cause'
+  acceptance:
+    - 'cause stated'
+    - 'or "not established" with evidence'
+  dependencies: []
+
+- id: A-89
+  <<: *defaults
+  project: decision-os
+  objective: Consolidate one assumption ledger. For each theorem and proof artifact (DOS Lean, Kani, LAB Rocq, Verus), list its assumptions, from SG ASSUMPTIONS.md, LAB I1-print-assumptions.txt and ws/docs docs/ASSUMPTIONS.md (local). Documentation only.
+  base_repo: Aliipou/decision-os
+  branch: docs/assumption-ledger
+  base_commit: 4b6f03a9
+  baseline: ledgers scattered (E2E-89)
+  scope: {files: [assurance/ASSUMPTION_LEDGER.md]}
+  change_policy: audit_only
+  commands:
+    - 'none beyond git show'
+  evidence:
+    - 'assurance/ASSUMPTION_LEDGER.md'
+  acceptance:
+    - 'each row cites a source path@commit'
+    - 'local-only sources marked "(local'
+    - 'unpushed)"'
+  dependencies:
+    - 'A-84'
+
+- id: A-90
+  <<: *defaults
+  project: decision-os
+  objective: Mutation-check the DOS Lean and Kani artefacts. For each Kani harness and a sample of 10 Lean theorems, weaken the Rust function or a definition in a scratch copy and record whether the proof fails. Do not commit any mutation.
+  base_repo: Aliipou/decision-os
+  branch: audit/e2e-90
+  base_commit: 4b6f03a9
+  baseline: no vacuity or mutant gate in DOS formal.yml
+  scope: {files: [formal/, crates/dos-core/src/verdict.rs, crates/dos-authority/src/]}
+  change_policy: audit_only
+  commands:
+    - 'lake build (formal dir)'
+    - 'cargo kani -p dos-core (Linux or CI only)'
+  evidence:
+    - 'findings/e2e-90-mutants.md (mutant | expected failure | observed | exit code)'
+  acceptance:
+    - 'every Kani harness has at least one mutant'
+    - 'survivors listed as findings'
+  dependencies: []
+
+- id: R-91
+  <<: *defaults
+  project: sg-rust-verif-lab
+  objective: "Owner action first: decide where lab CI runs (fix billing, or make alexanderthenth/sg-verification reachable). Then re-run verification.yml at cac26bc and register the run URLs."
+  base_repo: Aliipou/sg-rust-verif-lab
+  branch: ci/verification
+  base_commit: cac26bc
+  baseline: all 7 LAB verification runs failed before start (billing); alexanderthenth/sg-verification is 404
+  scope: {files: [.github/workflows/verification.yml]}
+  change_policy: remediate
+  commands:
+    - 'gh workflow run verification.yml -R <chosen repo> --ref ci/verification'
+  evidence:
+    - 'run URLs with per-job conclusions for lean-models'
+    - 'kani full_leaf0/1'
+    - 'kani mutant *'
+    - 'aeneas-lean'
+  acceptance:
+    - 'reachable run URLs registered in EVIDENCE_REGISTRY.md'
+  dependencies:
+    - 'owner decision'
+
+- id: A-92
+  <<: *defaults
+  project: decision-os
+  objective: Report whether formal.yml (lean, kani) is a required status check on main and rust/integrate, and which branches it runs on.
+  base_repo: Aliipou/decision-os
+  branch: none (read-only)
+  base_commit: 4b6f03a9
+  baseline: formal.yml green on RI
+  scope: {files: [.github/workflows/formal.yml]}
+  change_policy: audit_only
+  commands:
+    - 'gh api repos/Aliipou/decision-os/branches/main/protection'
+    - 'gh api repos/Aliipou/decision-os/branches/rust/integrate/protection'
+  evidence:
+    - 'API output (or the HTTP error) quoted'
+  acceptance:
+    - 'required yes or no per branch'
+    - 'with the raw output'
+  dependencies: []
