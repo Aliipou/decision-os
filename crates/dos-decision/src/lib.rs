@@ -24,7 +24,8 @@ pub use eval::{
 };
 pub use path::{FixedEnv, Flavor, PathEnv, normalize_path};
 pub use policy::{
-    Decision, GatewayPolicy, GuardrailConfig, Mode, PolicyError, Profile, Rule, parse_policy,
+    CivilDate, Decision, GatewayPolicy, GuardrailConfig, MAX_OBSERVE_DAYS, Mode, PolicyError,
+    Profile, Rule, check_observe_window, parse_policy,
 };
 pub use py::Value;
 

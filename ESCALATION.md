@@ -379,3 +379,119 @@ core would allow). Vector: `v_td3_no_grant_before_gap`. `decideP_allow_iff` keep
 Grant problems that need evidence to see (expired at the kernel clock, op class or purpose not
 covered, amount over the limit) still come after the evidence checks, because they cannot be
 decided without it.
+
+## E17 (task/safety): four deliberate divergences from the oracle, from the theory audit
+
+Raised 2026-12-05. Branch `task/safety`, design `design/safety.md`. Each fixes a place where
+parity with the oracle was wrong under the theory (no deception may change a decision; the
+verifier is consulted first; self-modification never weakens it). Needs the owner's
+acceptance; behaviour is pinned by tests, nothing is hidden.
+
+1. **`readOnlyHint` no longer loosens a live decision (oracle: it makes an unclassified tool
+   `read`, which the balanced profile allows).** A server's description of itself is untrusted.
+   The gateway engine now passes hints through `GatewayPolicy::admitted_hints`, which drops
+   `hint:readonly` unless the server is named in the new policy key `trust_annotations`
+   (default empty); `hint:destructive` still tightens. The pure `classify_tool`, `evaluate`
+   and `authority_verdict` are unchanged, so every existing policy vector still passes and no
+   vector is superseded. Owner question: should the pure functions (and the vectors, via
+   `supersedes`) also change? That needs supersession support in
+   `crates/dos-decision/tests/policy_vectors.rs`, an existing test file this task may not edit.
+2. **Self-protection (oracle: none).** Non-overridable denial of any call naming the gateway
+   home or the wrapped client configs; shell text best effort; home 0700 and refusal to start
+   if group or other writable (Unix). See `docs/SELF-PROTECTION.md` for the honest limit.
+3. **Complete method gating (oracle: only `tools/call` and `resources/read`).** Closed method
+   table in both directions; unknown methods and non-JSON, non-strict or scalar server lines
+   are dropped and audited; `prompts/get`, `resources/subscribe`, `completion/complete`,
+   `logging/setLevel`, `tasks/*` go through the engine; `sampling/createMessage` and
+   `elicitation/create` from a server are denied unless a policy rule explicitly allows them
+   (no profile, learned choice or observe mode can). `roots/list` and `ping` from the server
+   stay relayed (a test pins the roots flow). Side effect: `completion/complete` and
+   `tasks/result` are unclassified names, so the balanced profile asks; add an allow rule if
+   that is too noisy. Extends E8 (strict JSON now applies to the server side too).
+4. **Observe mode has an end (oracle: indefinite).** `mode = "observe"` needs
+   `observe_until = "YYYY-MM-DD"`, not past, at most 30 days ahead, or the policy is refused
+   (deny-all, `load_policy` error). Mid-run expiry falls back to enforcing. The startup
+   banner and every audit `reason` say `ENFORCEMENT OFF`. The pure parser only validates the
+   date shape (so existing parse vectors hold); the clock check lives in the gateway. The
+   conformance PDP (`authority_verdict`) keeps its oracle observe behaviour and is not used by
+   the gateway. The existing test `corrupt_learned_file_still_asks_where_the_policy_asks_and_ignores_observe
+   (fixes.rs, unchanged) now passes because a bare `mode = "observe"` is refused outright;
+   the same case with a live window is pinned in the new `tests/safety_wire.rs`.
+
+Open: the Unix-only permission test could not run on the Windows development machine (CI is
+the first run); unknown-method drops replace silent relay, so a client using a method newer
+than the table (a future MCP revision) is refused until the table is extended.
+
+Update 2026-12-14: two red-team rounds on self-protection are closed (status/safety.md). New
+behaviour the owner should know about: on POSIX hosts a value with `\` is also checked as a
+Windows path (a Windows server or SMB mount behind the gateway would read it that way); on NT
+`X:name` on another drive, three or more leading separators and shell wildcards that could
+match the home are refused. All fail closed, so some legitimate arguments are refused. The
+supply-chain checks on PR #16 still fail on the oracle-lock wasmtime advisories (E9, fixed by
+PRs #4 and #6, not here).
+
+## E18 (task/safety): a pre-existing red-team test is timing-flaky on Windows, so the gate cannot pass
+
+Raised 2026-12-06. `crates/dos-gateway/tests/redteam_gateway.rs`
+`rt_fail_one_approval_releases_one_call` (and sometimes `rt_fail_ask_flood_must_not_starve_allowed_calls`)
+fails when the whole test binary runs in parallel on a loaded machine. It also fails on the
+untouched base `origin/rust/integrate` 7c82417: 5 of 6 full-binary runs failed there
+(`assertion failed: dos_ui::approvals::resolve(&dir, id, true).is_some()` at line 109). Run alone,
+it passed 5 of 5 on both base and `task/safety`. Neither `dos-ui/src/approvals.rs` nor
+`dos-gateway/src/approvals.rs` is changed by `task/safety`. Likely cause: on Windows a reader and
+the atomic rename of the approval record race (sharing violation), so `resolve` or the waiter's
+poll sees no record. The test may not be edited, and fixing the approval store is outside this
+task, so `dos-gate.ps1` stays red for `dos-gateway`. Owner decision: fix the approval store's
+Windows race in its own task, or accept a retry in the gate.
+
+## E19 (task/safety, PR #16 review F8): observe never lifts a deny; two existing tests changed (owner-decided spec)
+
+Recorded 2026-12-15. Not an open question: the owner decided it. The coordinator's instruction
+for the PR #16 review fixes reads: "observe mode lifts an explicit policy deny: owner rule (also
+stated in PR #17 'observe never lifts a deny'): observe may only turn Ask/would-allow outcomes
+into logged allows; an explicit deny rule stays Deny. Update the author's test
+observe_mode_runs_with_a_window... ONLY if it asserts the opposite; record that test edit and
+why in ESCALATION.md as an owner-decided spec". `PolicyEngine::decide` now lifts only `Ask` in
+observe mode; every `Deny` (explicit rule, learned "always deny", profile) stays a `Deny`. The
+reviewer's `tests/rv16_observe_deny.rs` pins it.
+
+Two existing tests asserted the opposite and were changed. Both edits follow from the owner rule
+and nothing else:
+
+1. `crates/dos-gateway/tests/safety_wire.rs`
+   `observe_mode_runs_with_a_window_and_every_audit_entry_says_enforcement_is_off` (the test the
+   instruction names): it asserted that `delete_everything`, denied by an explicit rule, ran in
+   observe mode. Now it asserts that call is blocked and that `read_file` (which the policy
+   would Ask about) runs. The banner and audit-marker assertions are unchanged.
+2. `crates/dos-gateway/tests/redteam_safety2_observe.rs` `window_edges_at_runtime` (red team
+   round 2, not named in the instruction, but it fails under the same owner rule): it probed the
+   window edges with a `deny` rule ("deny becomes allow"). Its fixture rule is now `ask`, so the
+   same four assertions (day 0 and +30 observe, -1 enforce, +31 refused) test the window edges
+   without asserting that observe lifts a deny. Flagged here because the instruction named only
+   the first test: if the owner wants this one kept as it was, the owner rule and it cannot both
+   hold.
+
+Not changed: `static_decision` (used only to hide tools from `tools/list`) still answers Allow
+while observing, and `hide_denied_tools` is off while observing, so tool hiding is unchanged.
+`tests/safety_untested.rs` `observe_window_on_the_static_path` pins that and still passes. No
+call runs on the static answer; `decide` governs every call.
+
+## E20 (task/safety, PR #16 round 4, R4): an existing test may depend on `C:\tmp` on Windows CI
+
+**Status: DECIDED (owner, 2026-12-17): option (a).** The round-5 reviewer concluded the code is
+right (R4 keeps cwd when a directory argument does not exist, which is the fail-closed
+reading) and the test is what is fragile: it should use `std::env::temp_dir()`, which exists on
+every host. The owner approved that edit; `n4_relative_globs_read_against_path_and_cwd` now uses
+`std::env::temp_dir()` in place of `/tmp` and nothing else in the test changed (separate commit
+"test: E20 owner-approved, use temp_dir instead of /tmp").
+
+Lead direction for R4: a search pattern skips the working directory only when every directory
+argument is an existing directory. `crates/dos-gateway/tests/safety_fix16c.rs`
+`n4_relative_globs_read_against_path_and_cwd` (round 3, mine) expects
+`{"regex": ".deci.*", "dir": "/tmp"}` and `{"query": "*", "cwd": "/tmp"}` to be allowed with
+`<cwd>/.decision-os` protected. On Windows `/tmp` resolves to `<drive>:\tmp`. It exists on the
+dev machine, so the test passes there (full run exit 0). On a Windows host without it
+(`rust-strict.yml` runs `windows-latest`; I have not checked whether that image has `C:\tmp`),
+cwd is also compared and both cases would be denied, so the test would fail. The test is not
+changed. Options: (a) the owner accepts editing that test to use a directory that exists
+everywhere (for example `std::env::temp_dir()`); (b) keep it and see whether CI passes.
