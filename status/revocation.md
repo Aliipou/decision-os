@@ -63,7 +63,55 @@ lead runs an independent bug-hunter round first. Design: `design/revocation.md`.
     `RevocationRegistry::sync_clamps`, `AuthorityError::DeterminationInFuture`. Before any
     valid `observe_now`, `ingest` refuses holder and anchor records (it used time 0).
 
+- Review round 3 (REJECT of 40f8f3c), fixed locally. Reviewer test
+  `crates/dos-kernel/tests/rv3_clock.rs` committed unchanged (rustfmt only) in c082b5d;
+  fixes and Lean in a77131a.
+  - RV3-1 (S1): the registry never takes time from `at_ms`. A determination is bounded by
+    the high-water clock, or by the host wall clock before any `observe_now`; with no clock
+    at all it is refused (`store_unavailable`) and audited. The lead asked for strict
+    refusal before `observe_now`; that would break existing tests, so it is E-A8.
+  - RV3-2 (S2): the caller's `now` moves the clock only after its holder or anchor record
+    verified and was accepted; a `now` more than 5 minutes ahead of the high-water mark plus
+    monotonic elapsed time (wall clock before any reading) is refused (E13.3).
+  - Lean: the clocked gate `stepB` is now tied to `Allow` (`runB`,
+    `disqualified_no_allow_after_bound_clocked`, `runB_bounded`, `never_immune_no_allow`).
+    It is tied to the Rust gate by reading only, not by a mechanical refinement.
+
 ## Evidence
+
+Review round 3 (2026-12-22), toolchain 1.96.0-gnu (1.97.0-gnu is broken), target
+`D:\dos-target-shared\revocation`:
+
+- Before the fix (source of c082b5d, new tests in place): `test -p dos-kernel --no-fail-fast
+  --test rv3_clock --test revocation_r2` exit 101; rv3_clock 2 of 2 failed, revocation_r2
+  3 of 14 failed (the three new round-3 tests).
+- After: `cargo +1.96.0-x86_64-pc-windows-gnu test -p dos-kernel --offline --no-fail-fast`
+  exit 0 (kernel 9, minter 4, revocation 19, revocation_r2 14, rv2_clock 2, rv3_clock 2,
+  rv_rev_findings 2). These counts are from the run just before a clippy-only change (an
+  `if` collapsed in `raise`); the run after it, with `CARGO_BUILD_JOBS=1` because the
+  previous attempt hit os error 1455, exited 0 but its counts were not captured.
+- `test -p dos-authority --offline --no-fail-fast`: exit 0 (unchanged crate).
+- `clippy --all-targets -- -D warnings`: dos-kernel exit 0, dos-authority exit 0.
+  `fmt --all -- --check`: exit 0.
+- Lean: `C:\Users\admin\.elan\toolchains\leanprover--lean4---v4.37.0\bin\lean.exe
+  Revocation.lean` exit 0 (the `lean` shim tried to download 4.37.1 and hung, so the pinned
+  binary was used). 43 theorems, 33 `#print axioms`, every set within propext,
+  Classical.choice, Quot.sound; sorryAx 0; no sorry, admit, native_decide or axiom.
+- TLA+: not re-run; the model did not change.
+- cargo-mutants 27.1.0 (the copy at `D:\dos-tools\cargo-mutants\bin`), `--in-place`,
+  1.96.0-gnu, on the round-3 kernel functions: the run stopped with exit 3000 after 25
+  mutants (7 caught, 3 missed, 2 timeouts, 13 unviable) and left one mutant in the source,
+  which was restored with `git checkout`. Missed: `judge_time` `>` to `>=` (the exact
+  E13.3 boundary; it moves with elapsed monotonic time, so it is not tested exactly), and
+  `raise` `<` to `>` and to `<=` (no test depended on the elapsed time). A new test
+  `crates/dos-kernel/tests/revocation_r3.rs` targets the `raise` survivors, but it has NOT
+  been run: the 1.96.0-gnu toolchain then lost `rustc.exe` too (1.97.0-gnu has neither
+  `cargo.exe` nor `rustc.exe`; only the msvc toolchain is intact, and there is no MSVC
+  linker). The functions after `raise` (`monotonic_clock`, `bound_clock`,
+  `revoke_holder`, `revoke_anchor`, `attest`, `ingest`, `observe_now`, `attest_with`,
+  `wall_clock`) were not reached.
+
+Review round 2:
 
 Review round 2 (2026-12-16), same target dir, one crate at a time:
 

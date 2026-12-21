@@ -388,6 +388,31 @@ record. Holder and anchor records need the anchor keys (`open_with(.., keys, ..)
    signs it (the owner alone, or the owner plus k-of-n), and whether it may lower a
    sequence or only re-base it to the current trusted time.
 
+## E-A8 (ws/revocation, review round 3, RV3-1): the registry's clock before `observe_now`
+
+Lead decision: `RevocationRegistry::attest` must refuse (fail closed, audited) when there is
+no trusted clock, and never take time from `at_ms`. A literal refusal before the first
+`observe_now` would break existing tests that I may not edit (found by reading them, not by
+running a strict variant): in
+`crates/dos-kernel/tests/revocation.rs` the `disqualify` helper on registries that never
+call `observe_now` (`a_disqualified_issuer_is_never_minted_under`,
+`disqualification_beats_a_minted_but_unspent_decision`, `every_record_is_audited`,
+`records_survive_a_restart`, `the_audit_log_holds_the_chain_head`,
+`a_replica_does_not_take_an_unverifiable_reinstatement`), plus
+`ingest_refuses_a_replayed_determination`, `the_delegate_cannot_revoke_upward_or_undo` and
+`rotation_survives_a_restart`.
+
+Implemented instead: before any `observe_now`, the registry bounds a
+determination by the host wall clock (`SystemTime`). It never uses `at_ms`, a far-future
+first determination is refused and audited (RV3-1 passes), and a determination is refused
+(`store_unavailable`, audited) only when there is no clock at all (the wall clock unreadable
+or out of range). Choose:
+
+1. Keep the wall-clock fallback (recommended: the host clock is a trusted local clock, and
+   the replica freshness rules still use only `observe_now`).
+2. Strict refusal before `observe_now`: approve editing the tests above to call
+   `observe_now(NOW)` first.
+
 ## E-A4 (ws/revocation): policy choices to confirm
 
 1. A disqualified key kills chains where it is a subject, not only where it is an issuer.
