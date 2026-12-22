@@ -343,7 +343,7 @@ impl RevocationRegistry {
     }
 
     /// A k-of-n determination, against the attestor set valid now, bounded by the
-    /// trusted clock (`RevocationLog::attest_at`, clock from [`Self::bound_clock`]). A
+    /// trusted clock (`RevocationLog::attest_at`, clock from `Self::bound_clock`). A
     /// refusal as `determination_in_future`, or for want of any clock (`store_unavailable`),
     /// is audited and changes nothing.
     pub fn attest(&self, d: SignedDisqualification) -> Result<Accepted, RegistryError> {
