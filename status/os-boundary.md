@@ -238,7 +238,11 @@ Lean (`formal/os-boundary/Boundary.lean`), new: `close_step_inherited_only_pep`,
 `witness_r3_pep_reachable`. Lean 4.36.0 locally, `#print axioms` as in `formal.yml`: none, or
 `[propext]` only (`confined_external_effects_via_pep_r3`). Existing theorems unchanged.
 CI formal (80a8b32): https://github.com/Aliipou/decision-os/actions/runs/50981718463, lean and
-kani success, the same axiom lines. protected fails only on the base's oracle-v1 drift
+kani success, the same axiom lines. rust-strict (8c8bce5, same code as 80a8b32):
+https://github.com/Aliipou/decision-os/actions/runs/50982511683, every job green on ubuntu,
+windows and macos (macos re-run, attempt 2: attempt 1 and the 80a8b32 run were cancelled
+with 0 steps, no runner). Before the fix, rust-strict on ef08756 failed only on macos with the
+RT37b-5 tests (run 50980059486), which run on every OS. protected fails only on the base's oracle-v1 drift
 ("oracle/ differs from oracle-v1 (frozen)"), as before.
 
 ## Changes to my own new tests after the first green-path run (disclosed)
