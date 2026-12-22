@@ -168,7 +168,8 @@ selftest, audit, jcs, meet, sign, policy, llm and install (merged from `task/ada
 | `formal/audit/Verdict.lean` | verdict lattice of `dos-core` | 12 |
 | `formal/authority/Authority.lean` | attenuation, delegation, expiry, epoch, revocation | 23 |
 | `formal/pep/Pep.lean` | verdict composition and one-time spend | 21 |
-| **Total (Lean 4.36.0)** | | **68** |
+| `formal/os-boundary/Boundary.lean` | OS boundary: confined effects only via the PEP channel | 7 |
+| **Total (Lean 4.36.0)** | | **75** |
 
 Plus 20 Kani harnesses on the real code (bounded), and Rocq/Iris models of the old
 delegation walk in `formal/iris/` (prior art, not built in CI).
@@ -192,6 +193,9 @@ but the Lean model of composition still does not state it.
   wired in, because it weakens a security gate and the owner decides that.
 - **Merged into `rust/integrate` (local, not pushed):** `fix/pep-gateway`, `task/owner-domain`
   (with its Lean theorem), `task/strict`. `review/rt-pep` is inside `fix/pep-gateway`.
+- **MEDIATION-01 (OS boundary, draft PR #37):** Linux boundary for tool processes in `dos-exec`
+  (`design/os-boundary.md`, `status/os-boundary.md`). Green in CI as root on a real kernel; not
+  wired into the gateway CLI yet; needs red-team and verifier rounds.
 - **Not done:** the `executor` and `mcp` vectors; `dos-py` (Phase 4); the signed release
   binaries (Phase 5); an end-to-end latency benchmark; fuzz targets in CI; any verifier
   round; the `dos-pep` Kani and fuzz targets.
