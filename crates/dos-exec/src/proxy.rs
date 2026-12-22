@@ -17,10 +17,11 @@ use crate::decision::{
 };
 use crate::launch::{resolve_argv, slug};
 use crate::strict;
+use dos_osboundary::{Boundary, Sandboxed};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
+use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -100,6 +101,8 @@ pub struct Proxy {
     server: String,
     max_parallel_calls: usize,
     max_pending_asks: usize,
+    /// The OS boundary tool processes start inside; `None` starts them unrestricted.
+    boundary: Option<Arc<Boundary>>,
 }
 
 impl Proxy {
@@ -112,7 +115,16 @@ impl Proxy {
             server: slug(server),
             max_parallel_calls: 8,
             max_pending_asks: DEFAULT_MAX_PENDING_ASKS,
+            boundary: None,
         }
+    }
+
+    /// Start the governed server inside `b` (design/os-boundary.md). `Err` if the
+    /// boundary cannot be applied: the caller must not run the server without it.
+    pub fn with_boundary(mut self, b: Boundary) -> std::io::Result<Self> {
+        b.prepare()?;
+        self.boundary = Some(Arc::new(b));
+        Ok(self)
     }
 
     pub fn with_approvals(mut self, a: Arc<dyn Approvals>) -> Self {
@@ -158,13 +170,11 @@ impl Proxy {
         let Some((prog, args)) = argv.split_first() else {
             return 2;
         };
-        let mut child = match Command::new(prog)
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-        {
+        let spawned = match &self.boundary {
+            Some(b) => b.spawn(prog, args),
+            None => dos_osboundary::spawn_plain(prog, args),
+        };
+        let mut child = match spawned {
             Ok(c) => c,
             Err(e) => {
                 eprintln!("decision-os: cannot start MCP server {argv:?}: {e}");
@@ -229,7 +239,7 @@ impl Proxy {
     }
 }
 
-fn finish(inner: &Inner, mut child: Child) -> i32 {
+fn finish(inner: &Inner, mut child: Sandboxed) -> i32 {
     inner.close_jobs();
     inner.wait_workers();
     let _ = lock(&inner.out).flush();
@@ -237,13 +247,13 @@ fn finish(inner: &Inner, mut child: Child) -> i32 {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         match child.try_wait() {
-            Ok(Some(s)) => return s.code().unwrap_or(1),
+            Ok(Some(code)) => return code,
             Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
             _ => break,
         }
     }
     let _ = child.kill();
-    child.wait().ok().and_then(|s| s.code()).unwrap_or(1)
+    child.wait().unwrap_or(1)
 }
 
 #[derive(Default)]
@@ -262,7 +272,7 @@ struct Inner {
     audit: Arc<dyn AuditSink>,
     server: String,
     out: Mutex<Box<dyn Write + Send>>,
-    up: Mutex<Option<ChildStdin>>,
+    up: Mutex<Option<File>>,
     st: Mutex<State>,
     jobs: Mutex<Option<Sender<Value>>>,
     workers: (Mutex<usize>, Condvar),

@@ -137,6 +137,7 @@ The benchmark program is a throwaway outside the repo. It is not committed.
 | Workflows | n/a | 11 | all green on `ecb093b` except supply chain |
 | Red-team rounds | each crate | 8 findings files | none yet on store, exec, llm, ui, cli |
 | Verifier rounds | each crate | 0 | not started |
+| OS boundary (B5) | tools cannot write protected files | Windows: restricted Low-IL token + labels, 7 tests, 3 mutants killed | Linux landlock/uid path CI-only; see design/os-boundary.md, status/os-boundary.md |
 
 ## 5. Conformance vectors
 

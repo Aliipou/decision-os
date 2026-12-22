@@ -3,7 +3,7 @@
 //! ```text
 //! decision-os install | uninstall | status [--client <id>]... [--project <dir>] [--home <dir>]
 //!                                          [--dry-run] [--force-jsonc]
-//! decision-os mcp-proxy --home <dir> --client <id> --server <name> -- <server command...>
+//! decision-os mcp-proxy --home <dir> --client <id> --server <name> [--writable <dir>] -- <server command...>
 //! decision-os proxy --key-file <f> [--policy <toml>] [--audit <log>] [--client <name>]
 //!                   [--server-name <name>] -- <server command...>
 //! decision-os keygen <key-file>
@@ -32,7 +32,7 @@ use std::process::ExitCode;
 
 use dos_core::sign::SigningKey;
 use dos_decision::GatewayPolicy;
-use dos_gateway::{GatewaySettings, build_proxy, load_policy};
+use dos_gateway::{GatewaySettings, build_proxy, home_boundary, load_policy};
 
 use dos_install::Action;
 
@@ -199,6 +199,9 @@ fn proxy(args: impl Iterator<Item = String>) -> ExitCode {
             learned: flag(&flags, "--learned-file").map(PathBuf::from),
             client: flag(&flags, "--client").unwrap_or("decision-os").to_owned(),
             server_name,
+            // The explicit-flags entry keeps its files wherever the flags say; the OS
+            // boundary is applied by `mcp-proxy` (the entry `install` writes).
+            boundary: None,
         },
         &server,
     )
@@ -206,7 +209,9 @@ fn proxy(args: impl Iterator<Item = String>) -> ExitCode {
 
 /// The entry `install` writes: everything comes from the gateway home.
 fn mcp_proxy(args: impl Iterator<Item = String>) -> ExitCode {
-    let Some((flags, server)) = parse_flags(args, &["--home", "--client", "--server"]) else {
+    let Some((flags, server)) =
+        parse_flags(args, &["--home", "--client", "--server", "--writable"])
+    else {
         return usage();
     };
     if server.is_empty() {
@@ -244,6 +249,13 @@ fn mcp_proxy(args: impl Iterator<Item = String>) -> ExitCode {
             learned: Some(home.learned()),
             client: flag(&flags, "--client").unwrap_or("decision-os").to_owned(),
             server_name: flag(&flags, "--server").unwrap_or("server").to_owned(),
+            boundary: Some(home_boundary(
+                &home,
+                flag(&flags, "--writable")
+                    .map(PathBuf::from)
+                    .into_iter()
+                    .collect(),
+            )),
         },
         &server,
     )

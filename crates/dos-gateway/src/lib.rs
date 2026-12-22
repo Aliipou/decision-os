@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use dos_audit::FileSink;
 use dos_decision::{GatewayPolicy, parse_policy};
-use dos_exec::{CoreAudit, Proxy};
+use dos_exec::{Boundary, CoreAudit, Proxy};
 
 pub use approvals::FileApprovals;
 pub use engine::{PolicyEngine, to_py};
@@ -32,6 +32,21 @@ pub struct GatewaySettings {
     /// The client name the policy's `client` globs match.
     pub client: String,
     pub server_name: String,
+    /// The OS boundary the server starts inside (design/os-boundary.md); `None` starts it
+    /// unrestricted.
+    pub boundary: Option<Boundary>,
+}
+
+/// The boundary for a gateway home: the home (policy, audit, keys, approvals, learned
+/// choices) is protected; the server may write only `writable`. The gateway binary is not
+/// relabelled (it may live where we lack WRITE_OWNER); on Windows its implicit Medium
+/// label already refuses the Low-integrity server. See design/os-boundary.md.
+pub fn home_boundary(home: &dos_ui::home::Home, writable: Vec<PathBuf>) -> Boundary {
+    Boundary {
+        protected: vec![home.0.clone()],
+        writable,
+        run_as: None,
+    }
 }
 
 /// Reads and parses a policy file. A missing file is the default policy unless `required`.
@@ -63,6 +78,7 @@ impl GatewaySettings {
             learned: Some(home.learned()),
             client: client.to_owned(),
             server_name: server_name.to_owned(),
+            boundary: None,
         })
     }
 }
@@ -93,6 +109,11 @@ pub fn build_proxy(s: GatewaySettings) -> Result<Proxy, String> {
     }
     let mut proxy =
         Proxy::new(Arc::new(engine), &s.server_name).with_audit(Arc::new(CoreAudit::new(sink)));
+    if let Some(b) = s.boundary {
+        proxy = proxy
+            .with_boundary(b)
+            .map_err(|e| format!("cannot set up the OS boundary: {e}"))?;
+    }
     if let Some(dir) = s.approvals {
         proxy = proxy.with_approvals(Arc::new(FileApprovals::new(dir, ask_timeout)));
     }

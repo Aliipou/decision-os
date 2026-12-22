@@ -19,5 +19,6 @@ pub use decision::{
     ApprovalOutcome, Approvals, AuditEvent, AuditSink, CallRequest, CancelToken, DecisionEngine,
     EngineError, NoAudit, StaticVerdict, Verdict,
 };
+pub use dos_osboundary::Boundary;
 pub use launch::{resolve_argv, slug};
 pub use proxy::{BLOCK_HINT, Proxy, tool_hints};
