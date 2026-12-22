@@ -41,6 +41,7 @@ jobs:
       - name: Refusals, unprivileged (no tool process may run)
         run: cargo test -p dos-exec --locked --test os_boundary_refuse -- --nocapture
       - name: Boundary, as root (one real child per attack, with unconfined controls)
+        if: ${{ !cancelled() }}
         env:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo -E
         run: cargo test -p dos-exec --locked --test os_boundary_linux -- --ignored --test-threads=1 --nocapture
