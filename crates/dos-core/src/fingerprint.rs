@@ -56,6 +56,27 @@ fn string(s: &str) -> Value {
     Value::String(s.to_string())
 }
 
+/// The decision's `context_digest`: binds the policy context that is not part of the action
+/// (today the hints a policy was asked with; purpose and labels are in the fingerprint).
+/// `None` for an empty context, so a decision minted without one carries no member and its
+/// bytes are unchanged. Otherwise SHA-256 hex of the JCS of `{"hints": <hints, sorted>}`
+/// (sorted like `data_labels`, duplicates kept). The kernel signs it and the PEP recomputes
+/// it from the hints of the call being executed.
+/// `Err(Malformed)` if the context cannot be canonicalized (refuse).
+pub fn context_digest<S: AsRef<str>>(hints: &[S]) -> Result<Option<String>, FingerprintError> {
+    if hints.is_empty() {
+        return Ok(None);
+    }
+    let mut sorted: Vec<&str> = hints.iter().map(AsRef::as_ref).collect();
+    sorted.sort_unstable();
+    let ctx = Value::Object(alloc::vec![(
+        "hints".to_string(),
+        Value::Array(sorted.into_iter().map(string).collect()),
+    )]);
+    let jcs = to_jcs(&ctx).map_err(|_| FingerprintError::Malformed)?;
+    Ok(Some(sha256_hex(&jcs)))
+}
+
 /// Parses `action` and computes its fingerprint.
 pub fn view(action: &Value) -> Result<ActionView<'_>, FingerprintError> {
     let Value::Object(obj) = action else {

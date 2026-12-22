@@ -127,13 +127,33 @@ impl<'a, K: KeyStore, R: RevocationSource, S: SpentStore, A: AuditSink> Pep<'a, 
         Refusal { code, audit }
     }
 
+    /// Runs a call made with no policy context (no hints). A decision that signed a
+    /// `context_digest` is refused here (`context_mismatch`).
     pub fn execute<T, E, F>(&self, req: &Request<'_>, effect: F) -> Result<Executed<T, E>, Refusal>
     where
         F: FnOnce(Permit<'_>) -> Result<T, E>,
     {
+        self.execute_in_context::<T, E, F, &str>(req, &[], effect)
+    }
+
+    /// As [`Pep::execute`] for a call made with `hints`: the decision's signed
+    /// `context_digest` must be `dos_core::fingerprint::context_digest(hints)` (absent for no
+    /// hints), so a decision cannot be replayed under hints it was not decided under.
+    pub fn execute_in_context<T, E, F, H>(
+        &self,
+        req: &Request<'_>,
+        hints: &[H],
+        effect: F,
+    ) -> Result<Executed<T, E>, Refusal>
+    where
+        F: FnOnce(Permit<'_>) -> Result<T, E>,
+        H: AsRef<str>,
+    {
         let digests = Digests::of(req.decision, req.action, req.token_id);
         let now = self.clock(req.now_unix_ms);
-        let checked = check::run(self.keys, self.revocations, req, now)
+        let checked = dos_core::fingerprint::context_digest(hints)
+            .map_err(|_| Code::ContextMismatch)
+            .and_then(|ctx| check::run(self.keys, self.revocations, req, now, ctx.as_deref()))
             .map_err(|code| self.refuse(code, now, &digests))?;
         let intent = audit::intent(self.audit, &checked, now, &digests)
             .map_err(|_| self.refuse(Code::AuditUnavailable, now, &digests))?;

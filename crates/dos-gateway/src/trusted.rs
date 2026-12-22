@@ -37,7 +37,10 @@ pub fn kernel_dir(audit: &Path) -> PathBuf {
 
 /// The kernel signing seed in `dir/kernel.key`, created on first use (never overwritten).
 /// On Unix the directory is created 0700 and a key readable by group or others is refused.
-/// On Windows the file inherits the profile's ACL. Custody moves to mode B later.
+/// On Windows the key is created with an explicit owner-only ACL (inheritance removed, one
+/// full-control entry for the current user's SID), set before the seed is written, wherever
+/// `dir` is; if the ACL cannot be set, no key is created. A key that already exists is not
+/// re-checked on Windows. Custody moves to mode B later.
 pub fn ensure_kernel_key(dir: &Path) -> Result<[u8; 32], String> {
     let mut b = std::fs::DirBuilder::new();
     b.recursive(true);
@@ -51,6 +54,9 @@ pub fn ensure_kernel_key(dir: &Path) -> Result<[u8; 32], String> {
     let path = dir.join("kernel.key");
     if !path.exists() {
         let hex = dos_ui::home::new_secret_hex()?;
+        #[cfg(windows)]
+        create_owner_only(&path, &hex)?;
+        #[cfg(not(windows))]
         dos_ui::home::create_new_file(&path, &hex)
             .map_err(|e| format!("cannot create {}: {e}", path.display()))?;
     }
@@ -70,6 +76,91 @@ pub fn ensure_kernel_key(dir: &Path) -> Result<[u8; 32], String> {
         }
     }
     dos_ui::home::read_key(&path)
+}
+
+/// `System32\<exe>` under `%SystemRoot%` (default `C:\Windows`), never a `PATH` lookup.
+#[cfg(windows)]
+fn system32(exe: &str) -> PathBuf {
+    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+    PathBuf::from(root).join("System32").join(exe)
+}
+
+/// The SID of the user this process runs as (`whoami /user`).
+#[cfg(windows)]
+pub fn current_user_sid() -> Result<String, String> {
+    let out = std::process::Command::new(system32("whoami.exe"))
+        .args(["/user", "/fo", "csv", "/nh"])
+        .output()
+        .map_err(|e| format!("cannot run whoami: {e}"))?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let sid = text
+        .trim()
+        .rsplit(',')
+        .next()
+        .map(|s| s.trim_matches('"'))
+        .unwrap_or("");
+    let ok = out.status.success()
+        && sid
+            .strip_prefix("S-1-")
+            .is_some_and(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_digit() || b == b'-'));
+    if ok {
+        Ok(sid.to_owned())
+    } else {
+        Err("cannot determine the current user's SID".into())
+    }
+}
+
+/// Replaces the ACL of `path` with one full-control entry for the current user, with
+/// inheritance removed (`icacls <path> /inheritance:r /grant:r *<SID>:(F)`).
+#[cfg(windows)]
+pub fn restrict_to_owner(path: &Path) -> Result<(), String> {
+    let sid = current_user_sid()?;
+    let out = std::process::Command::new(system32("icacls.exe"))
+        .arg(path)
+        .args(["/inheritance:r", "/grant:r"])
+        .arg(format!("*{sid}:(F)"))
+        .output()
+        .map_err(|e| format!("cannot run icacls: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "cannot restrict {} to its owner (icacls exit {:?})",
+            path.display(),
+            out.status.code()
+        ))
+    }
+}
+
+/// Creates `path` holding `hex` with an owner-only ACL: an empty temporary file is created,
+/// restricted, then written, and hard-linked into place (a link shares the file's ACL; an
+/// existing key is never overwritten). The seed is never in a file with the inherited ACL.
+#[cfg(windows)]
+fn create_owner_only(path: &Path, hex: &str) -> Result<(), String> {
+    use std::io::Write as _;
+    let fail = |e: String| format!("cannot create {}: {e}", path.display());
+    let mut tmp = path.as_os_str().to_os_string();
+    tmp.push(format!(".{}.acl.tmp", std::process::id()));
+    let tmp = PathBuf::from(tmp);
+    let written = (|| {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|e| e.to_string())?;
+        restrict_to_owner(&tmp)?;
+        f.write_all(hex.as_bytes()).map_err(|e| e.to_string())?;
+        f.write_all(b"\n").map_err(|e| e.to_string())?;
+        f.sync_all().map_err(|e| e.to_string())?;
+        drop(f);
+        match std::fs::hard_link(&tmp, path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && path.exists() => Ok(()),
+            Err(e) => Err(e.to_string()),
+        }
+    })();
+    let _ = std::fs::remove_file(&tmp);
+    written.map_err(fail)
 }
 
 /// Trusts exactly the kernel's own verifying key.
@@ -508,7 +599,20 @@ impl TrustedPath {
 
     /// Runs `effect` through the PEP: verify, bind, expire, spend once, audit intent, run,
     /// audit outcome. The effect receives the signed payload, never the caller's copy.
+    /// For a call made with no hints; see [`TrustedPath::execute_in_context`].
     pub fn execute(&self, t: &Ticket, effect: &mut Forward<'_>) -> Result<Value, MediationRefusal> {
+        self.execute_in_context(t, &[], effect)
+    }
+
+    /// As [`TrustedPath::execute`] for a call made with `hints`: the PEP refuses a decision
+    /// minted under other hints (`context_mismatch`), so a ticket cannot be replayed under a
+    /// policy context it was not decided under.
+    pub fn execute_in_context(
+        &self,
+        t: &Ticket,
+        hints: &[String],
+        effect: &mut Forward<'_>,
+    ) -> Result<Value, MediationRefusal> {
         let pep = Pep::new(&self.keys, &self.revocations, &self.spent, &self.audit);
         let req = Request {
             decision: &t.decision,
@@ -519,7 +623,7 @@ impl TrustedPath {
             authority: t.authority,
             evaluators: &t.evaluators,
         };
-        let ran = pep.execute(&req, |permit| {
+        let ran = pep.execute_in_context(&req, hints, |permit| {
             let args = from_canon(permit.payload())?;
             effect(&args)
         });
@@ -550,7 +654,7 @@ impl TrustedPath {
         effect: &mut Forward<'_>,
     ) -> Result<Value, MediationRefusal> {
         let t = self.propose(target, args, hints, approval)?;
-        self.execute(&t, effect)
+        self.execute_in_context(&t, hints, effect)
     }
 }
 

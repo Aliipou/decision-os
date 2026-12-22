@@ -55,10 +55,7 @@ fn tp_key_acl_01_the_kernel_key_is_owner_only_and_not_inherited() {
     let plain = dir.join("plain.txt");
     std::fs::write(&plain, "x").unwrap();
     let inherited = aces(&plain);
-    assert!(
-        inherited.iter().any(|a| a.contains("(I)")),
-        "{inherited:?}"
-    );
+    assert!(inherited.iter().any(|a| a.contains("(I)")), "{inherited:?}");
     // The key is still the one created: a second call reads it, never rewrites it.
     assert_eq!(ensure_kernel_key(&dir).unwrap(), seed);
     assert_eq!(aces(&key).len(), 1);

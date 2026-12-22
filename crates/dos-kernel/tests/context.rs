@@ -87,7 +87,15 @@ fn minted(d: Decided) -> Result<Minted, String> {
 
 fn mint_with(k: &Kernel, a: &ActionBytes, hints: &[String]) -> Result<Minted, String> {
     let d = k
-        .decide_in_context(a, Verdict::Allow, &[Verdict::Allow], NOW, &[2; 16], "r", hints)
+        .decide_in_context(
+            a,
+            Verdict::Allow,
+            &[Verdict::Allow],
+            NOW,
+            &[2; 16],
+            "r",
+            hints,
+        )
         .map_err(|e| format!("{e:?}"))?;
     minted(d)
 }

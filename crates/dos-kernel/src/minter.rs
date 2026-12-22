@@ -109,7 +109,15 @@ impl<P: PolicySource> Minter<P> {
         };
         let decided = self
             .kernel
-            .decide(&action, authority, &evaluators, now_ms, token, reason)
+            .decide_in_context(
+                &action,
+                authority,
+                &evaluators,
+                now_ms,
+                token,
+                reason,
+                hints,
+            )
             .map_err(MintError::Kernel)?;
         Ok(Minting {
             action,

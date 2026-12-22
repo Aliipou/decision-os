@@ -230,6 +230,25 @@ impl Kernel {
         token: &[u8; 16],
         reason: &str,
     ) -> Result<Decided, KernelError> {
+        self.decide_in_context::<&str>(action, authority, evaluators, now_ms, token, reason, &[])
+    }
+
+    /// As [`Kernel::decide`], also signing `context_digest` over the policy context the
+    /// verdict was reached under (`hints`; see `dos_core::fingerprint::context_digest`). The
+    /// PEP refuses the decision for a call with other hints (`context_mismatch`). With no
+    /// hints the member is absent and the bytes equal those of [`Kernel::decide`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn decide_in_context<S: AsRef<str>>(
+        &self,
+        action: &ActionBytes,
+        authority: Verdict,
+        evaluators: &[Verdict],
+        now_ms: i64,
+        token: &[u8; 16],
+        reason: &str,
+        hints: &[S],
+    ) -> Result<Decided, KernelError> {
+        let context = fingerprint::context_digest(hints).map_err(|_| KernelError::Malformed)?;
         let expires = now_ms
             .checked_add(TOKEN_LIFETIME_MS)
             .ok_or(KernelError::BadTime)?;
@@ -240,7 +259,7 @@ impl Kernel {
         }
         let (binding, action_ref, capability) = view_of(&action.jcs)?;
         let token_id = hex_encode(token);
-        let decision = Value::Object(vec![
+        let mut decision = vec![
             ("v".into(), int(1)?),
             ("kid".into(), string(&self.kid_hex())),
             ("verdict".into(), string(verdict.as_str())),
@@ -251,8 +270,11 @@ impl Kernel {
             ("token_id".into(), string(&token_id)),
             ("token_expires_at_ms".into(), expires_v),
             ("reason".into(), string(reason)),
-        ]);
-        let decision = to_jcs(&decision).map_err(|_| KernelError::Malformed)?;
+        ];
+        if let Some(c) = context {
+            decision.push(("context_digest".into(), string(&c)));
+        }
+        let decision = to_jcs(&Value::Object(decision)).map_err(|_| KernelError::Malformed)?;
         let signature = self.key.sign(Domain::Decision, &decision).to_hex();
         Ok(Decided::Minted(Minted {
             decision,
