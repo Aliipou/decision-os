@@ -1,0 +1,339 @@
+{
+  "task": "CEE gap analysis",
+  "base": {
+    "repo": "Aliipou/decision-os",
+    "ref": "rust/integrate",
+    "sha": "faf0415bf685cdc801d2c512925736766471bdd3"
+  },
+  "refs": {
+    "task/trusted-path-1 (#17)": "caaf5011f68ae2914eaed73f62be8cb55ddd5a84",
+    "task/broker (#18)": "a6627d52b4ba2e2567e3ff7347f6ed13a870a9a9",
+    "infra/effect-mediation-ready (#29)": "fd2e1e46a79be0471d76f5d2b32a3bb473558f3c",
+    "task/os-boundary (#37)": "ecee7ab5c91125ca312f2e6f4dfd464897a289c9",
+    "fix/pep-durable-clock (#42)": "a88da633850c5c273b7def7908d8a0935e64db22",
+    "verif/methods-a (#43)": "3f65b3728c935dcf73f324a1abd007ab3a4c48e7",
+    "task/constitution (no PR)": "37ae394139238f19e49f2fe3d6f24753ca6a18a0",
+    "formal/f1-stack (local only)": "41578fcd28ae6a729d524beefee4d140459416a7",
+    "sluicegate main": "80b28edadd42caa034290198e7567620fcdd866e"
+  },
+  "note": "PROVED = Lean model theorem, never a proof about Rust code. No build, test or proof was re-run by this agent.",
+  "counts": {
+    "EXISTS-REUSABLE": 3,
+    "MUST-FIX": 9,
+    "MUST-WRITE-NEW": 11,
+    "PROVED": 6,
+    "TESTED-NOT-PROVED": 4
+  },
+  "total": 33,
+  "new_obligations": [
+    {
+      "id": "N1",
+      "name": "ManifestCompat",
+      "covers": [
+        "P01"
+      ],
+      "method": "Lean extension of Stack.lean + dos-broker tests"
+    },
+    {
+      "id": "N2",
+      "name": "ControlPlaneSafe",
+      "covers": [
+        "P03",
+        "P05",
+        "A4"
+      ],
+      "method": "Lean invariant over Reach + evaluator/manifest/Landlock tests"
+    },
+    {
+      "id": "N3",
+      "name": "ObservedCorrespondence",
+      "covers": [
+        "P04",
+        "P08"
+      ],
+      "method": "Lean refinement of Ev.effect + recon; reconciler tests"
+    },
+    {
+      "id": "N4",
+      "name": "HaltSafe",
+      "covers": [
+        "D2"
+      ],
+      "method": "Lean (PepDurable pattern) + durable flag tests; Apalache optional via #43"
+    }
+  ],
+  "items": [
+    {
+      "id": "A1",
+      "group": "A",
+      "item": "Constitution layers in the decision model",
+      "class": "PROVED",
+      "evidence": "formal/core-v2/CoreV2.lean:608,611,620 @faf0415; CI formal 51035675911",
+      "closed_by": "done (model)"
+    },
+    {
+      "id": "A2",
+      "group": "A",
+      "item": "Layer-0 axioms in code",
+      "class": "MUST-FIX",
+      "evidence": "task/constitution 37ae394 crates/dos-decision/src/constitution.rs:26,163; no PR; lexical",
+      "closed_by": "PR from task/constitution"
+    },
+    {
+      "id": "A3",
+      "group": "A",
+      "item": "Amendment separate from operation authorization (constitution signing domain)",
+      "class": "MUST-WRITE-NEW",
+      "evidence": "ledger TP-E19 not started; dos-core/src/sign.rs:38 no domain",
+      "closed_by": "owner TP-E19"
+    },
+    {
+      "id": "A4",
+      "group": "A",
+      "item": "Axioms re-checked at execution time",
+      "class": "MUST-WRITE-NEW",
+      "evidence": "dos-pep/src/lib.rs:130-175 no axiom predicate; seam lib.rs:39-40; Pep.lean:111",
+      "closed_by": "new N2"
+    },
+    {
+      "id": "B1",
+      "group": "B",
+      "item": "Decision bound to exact action (fingerprint)",
+      "class": "EXISTS-REUSABLE",
+      "evidence": "dos-core/src/fingerprint.rs:60-112; dos-pep/tests/attacks.rs:26,117; CI rust-strict 46209544177",
+      "closed_by": "done"
+    },
+    {
+      "id": "B2",
+      "group": "B",
+      "item": "Typed effect + resource (connector manifest, Plan)",
+      "class": "EXISTS-REUSABLE",
+      "evidence": "task/broker a6627d5 crates/dos-broker/src/lib.rs:80-86,199-218; manifest.rs",
+      "closed_by": "PR #18"
+    },
+    {
+      "id": "B3",
+      "group": "B",
+      "item": "Quantity per call",
+      "class": "TESTED-NOT-PROVED",
+      "evidence": "a6627d5 crates/dos-broker/src/fs.rs:454-463,495; http limits",
+      "closed_by": "PR #18"
+    },
+    {
+      "id": "B4",
+      "group": "B",
+      "item": "Cumulative ceilings",
+      "class": "MUST-WRITE-NEW",
+      "evidence": "INVARIANT_MAP CS-2; ledger E6-vs-TP-E31",
+      "closed_by": "owner decision"
+    },
+    {
+      "id": "B5",
+      "group": "B",
+      "item": "Time bound across restart",
+      "class": "MUST-FIX",
+      "evidence": "model Stack.lean:326-336 @41578fc, Pep.lean:298; code RT-4 dos-pep/src/lib.rs:100,114-119",
+      "closed_by": "PR #42"
+    },
+    {
+      "id": "B6",
+      "group": "B",
+      "item": "Preconditions",
+      "class": "MUST-WRITE-NEW",
+      "evidence": "no field in decision or connector manifest",
+      "closed_by": "deferred P2"
+    },
+    {
+      "id": "B7",
+      "group": "B",
+      "item": "Unknown effect never runs (side-effect ceiling)",
+      "class": "MUST-FIX",
+      "evidence": "a6627d5 design/broker.md:109 forwards unknown_effect; CoreV2.lean:1414,1421",
+      "closed_by": "PR #18 follow-up"
+    },
+    {
+      "id": "B8",
+      "group": "B",
+      "item": "Capability chains on live path",
+      "class": "MUST-FIX",
+      "evidence": "Authority.lean:264,380,404 (CI 51035675911); dos-authority has no dependent",
+      "closed_by": "TP plan PR 6"
+    },
+    {
+      "id": "C1",
+      "group": "C",
+      "item": "Gateway/executor call the PEP (MEDIATION GAP)",
+      "class": "MUST-FIX",
+      "evidence": "dos-gateway/Cargo.toml:14-19, dos-exec/Cargo.toml:24, grep 0 hits; dos-exec/src/proxy.rs:737,842-889; #17 GatePath::Legacy default caaf501 dos-gateway/src/lib.rs:78-83",
+      "closed_by": "PR #17 + flip (E33)"
+    },
+    {
+      "id": "C2",
+      "group": "C",
+      "item": "Permit type-level mediation",
+      "class": "EXISTS-REUSABLE",
+      "evidence": "dos-pep/src/lib.rs:57-63",
+      "closed_by": "done"
+    },
+    {
+      "id": "C3",
+      "group": "C",
+      "item": "OS boundary for tool processes (Linux)",
+      "class": "PROVED",
+      "evidence": "ecee7ab formal/os-boundary/Boundary.lean:184,219 (model; CI not checked); meaningful only with C1",
+      "closed_by": "PR #37"
+    },
+    {
+      "id": "C4",
+      "group": "C",
+      "item": "Agent host confined",
+      "class": "MUST-WRITE-NEW",
+      "evidence": "#37 scope = tool processes; oracle TM-A PARTIAL; ledger TQ8 not started",
+      "closed_by": "owner TQ8"
+    },
+    {
+      "id": "C5",
+      "group": "C",
+      "item": "Sluicegate WASM sandbox as executor",
+      "class": "MUST-FIX",
+      "evidence": "sluicegate 80b28ed authgate-kernel/src/sandbox.rs:101-105,180-183,187-208; SG-16",
+      "closed_by": "new SG task or out of scope"
+    },
+    {
+      "id": "C6",
+      "group": "C",
+      "item": "Recovery paths (approval re-decide, unknown outcomes)",
+      "class": "TESTED-NOT-PROVED",
+      "evidence": "caaf501 dos-exec/src/proxy.rs:883-888; dos-pep/src/audit.rs:105; dos-pep/tests/crash.rs:32",
+      "closed_by": "PR #17"
+    },
+    {
+      "id": "D1",
+      "group": "D",
+      "item": "Per-call live DENY",
+      "class": "PROVED",
+      "evidence": "formal/pep/Pep.lean:107,111,115,133 (CI 51035675911)",
+      "closed_by": "done"
+    },
+    {
+      "id": "D2",
+      "group": "D",
+      "item": "HALT/ISOLATE monitor",
+      "class": "MUST-WRITE-NEW",
+      "evidence": "no halt/stop/isolate fn in crates/; CoreV2.lean:562 decision-time only",
+      "closed_by": "new N4"
+    },
+    {
+      "id": "E1",
+      "group": "E",
+      "item": "Fail closed on faults",
+      "class": "PROVED",
+      "evidence": "formal/pep/Pep.lean:311,315 (CI 51035675911); dos-pep/tests/crash.rs:32",
+      "closed_by": "done"
+    },
+    {
+      "id": "E2",
+      "group": "E",
+      "item": "Crash windows spend/audit/effect",
+      "class": "TESTED-NOT-PROVED",
+      "evidence": "dos-pep/src/lib.rs:136-172; model Stack.lean:269-283 + PepDurable.lean local only",
+      "closed_by": "PR #42 + push F1"
+    },
+    {
+      "id": "F1",
+      "group": "F",
+      "item": "Hash-chained audit with anchor",
+      "class": "PROVED",
+      "evidence": "formal/audit/Audit.lean:80,146 (CI 51035675911)",
+      "closed_by": "done"
+    },
+    {
+      "id": "F2",
+      "group": "F",
+      "item": "Reconciliation approved/authorized/observed, independent observation",
+      "class": "MUST-WRITE-NEW",
+      "evidence": "dos-pep/src/audit.rs:83-97 self-report; dos-exec/src/decision.rs:130-137; Stack.lean:278-283 assumes correspondence",
+      "closed_by": "new N3"
+    },
+    {
+      "id": "F3",
+      "group": "F",
+      "item": "Audit independent of executing machine",
+      "class": "MUST-WRITE-NEW",
+      "evidence": "ledger TQ8 / SG-T11 not started in Rust",
+      "closed_by": "owner TQ8"
+    },
+    {
+      "id": "P01",
+      "group": "P",
+      "item": "Manifest integrity",
+      "class": "MUST-WRITE-NEW",
+      "evidence": "fp level covered by F1 Stack.lean:408-420 (local); residual N1",
+      "closed_by": "F1 + N1",
+      "covered_by_existing": "partial: F1 (fingerprint level)"
+    },
+    {
+      "id": "P02",
+      "group": "P",
+      "item": "Complete mediation",
+      "class": "MUST-FIX",
+      "evidence": "F1 hypothesis Stack.lean:358, without_mediation :1327; #37; code fails (C1)",
+      "closed_by": "#17 + flip, #37",
+      "covered_by_existing": "hypothesis in F1; #37 shape"
+    },
+    {
+      "id": "P03",
+      "group": "P",
+      "item": "Runtime invariant preservation / cannot change own limits",
+      "class": "MUST-WRITE-NEW",
+      "evidence": "no control-plane check in broker a6627d5; A0.1 lexical unmerged",
+      "closed_by": "new N2",
+      "covered_by_existing": "no"
+    },
+    {
+      "id": "P04",
+      "group": "P",
+      "item": "Effect correspondence",
+      "class": "MUST-WRITE-NEW",
+      "evidence": "F1 effect step assumes it; no observation",
+      "closed_by": "new N3",
+      "covered_by_existing": "no (assumed in F1)"
+    },
+    {
+      "id": "P05",
+      "group": "P",
+      "item": "Non-appropriation",
+      "class": "MUST-FIX",
+      "evidence": "Authority.lean:264,380,404 model; dos-authority unwired; execution half = N2",
+      "closed_by": "TP PR 6 + N2",
+      "covered_by_existing": "partial: F1 AuthOblig + Authority.lean"
+    },
+    {
+      "id": "P06",
+      "group": "P",
+      "item": "Crash-safe enforcement",
+      "class": "MUST-FIX",
+      "evidence": "F1 Stack.lean:1080,1125 + PepDurable.lean (local); RT-4 until #42; #43 SpentStore.tla",
+      "closed_by": "#42, F1 push, #43",
+      "covered_by_existing": "F1 + PepDurable (model); #42 (code)"
+    },
+    {
+      "id": "P07",
+      "group": "P",
+      "item": "Concurrent effect safety",
+      "class": "TESTED-NOT-PROVED",
+      "evidence": "F1 A-ATOM assumption; dos-store/tests/multiprocess.rs:127; #43 Apalache",
+      "closed_by": "#43",
+      "covered_by_existing": "assumption A-ATOM; #43"
+    },
+    {
+      "id": "P08",
+      "group": "P",
+      "item": "Audit completeness",
+      "class": "PROVED",
+      "evidence": "F1 eventually_audited Stack.lean:1125 (model, local); Audit.lean (CI); dos-pep/tests/refusals.rs:446",
+      "closed_by": "F1 push; N3 residual",
+      "covered_by_existing": "F1 + Audit.lean"
+    }
+  ]
+}
