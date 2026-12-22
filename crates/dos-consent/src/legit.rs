@@ -217,24 +217,33 @@ fn any_stale(ps: &Persons) -> bool {
     }
 }
 
-/// The first readable needed person without a valid consent, and whether a disavowal is why.
+/// Why the gate defers for missing consent (Lean `decideN`, E-F3-1 decided 2026-12-22): `No`
+/// if every readable needed person has a valid consent; else `Disavowed` if ANY readable
+/// person without a valid consent has a record that only a disavowal voids; else `Missing`.
+/// The answer does not depend on the order of the persons.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(m =>
-    ensures m == s_first_missing(*ps),
+    ensures m == s_missing_reason(*ps),
     decreases ps,
 ))]
-fn first_missing(ps: &Persons) -> Missing {
+fn missing_reason(ps: &Persons) -> Missing {
     match ps {
         Persons::Nil => Missing::No,
         Persons::Cons(p, tl) => match p {
-            PersonScan::Unreadable => first_missing(tl),
+            PersonScan::Unreadable => missing_reason(tl),
             PersonScan::Read(rs) => {
                 if has_valid(rs) {
-                    first_missing(tl)
+                    missing_reason(tl)
                 } else if has_disavowed(rs) {
                     Missing::Disavowed
                 } else {
-                    Missing::Missing
+                    proof! {
+                        lemma_all_valid_no_failing(**tl);
+                    }
+                    match missing_reason(tl) {
+                        Missing::Disavowed => Missing::Disavowed,
+                        _ => Missing::Missing,
+                    }
                 }
             }
         },
@@ -269,9 +278,6 @@ pub fn gate_core(
     current: bool,
     persons: &Persons,
 ) -> GateOutcome {
-    proof! {
-        lemma_first_missing_no(*persons);
-    }
     if malformed {
         return GateOutcome::DenyMalformed;
     }
@@ -287,7 +293,7 @@ pub fn gate_core(
     if !current || any_stale(persons) {
         return GateOutcome::DeferStale;
     }
-    match first_missing(persons) {
+    match missing_reason(persons) {
         Missing::No => GateOutcome::Allow,
         Missing::Missing => GateOutcome::DeferMissing,
         Missing::Disavowed => GateOutcome::DeferDisavowed,
@@ -311,6 +317,435 @@ pub fn outcome_refusal(o: GateOutcome) -> Option<Refusal> {
         GateOutcome::DeferStale => Some(Refusal::SourcesStale),
         GateOutcome::DeferMissing => Some(Refusal::ConsentMissing),
         GateOutcome::DeferDisavowed => Some(Refusal::ConsentDisavowed),
+    }
+}
+
+// ── The record judge (E-F3-2): the order of `check_record`'s checks over facts ─────────────
+// `gate::record_facts` reads the sources and runs the opaque functions (Ed25519 verification,
+// SHA-256 digests and ids, the renderer, identifier equality, the term arithmetic) and records
+// each answer as a fact below. `judge_record` applies the checks to those facts in the order of
+// the Lean rule `ValidV2`; `gate::check_record` is `judge_record(record_facts(..))`.
+
+/// A registry answer about the record's person, with the consent signature check folded in.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrincipalFact {
+    /// The registry could not be read.
+    Stale,
+    Unknown,
+    NotHuman,
+    /// A human; `true` if the record's signature verifies under their consent key.
+    Human(bool),
+}
+
+/// A registry answer about the manifest's requester, with the manifest signature check.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RequesterFact {
+    Stale,
+    Unknown,
+    NotHuman,
+    /// A human; `None` if the manifest's signature verifies, else the refusal it gave.
+    Human(Option<Refusal>),
+}
+
+/// The renderer's answer: its refusal, or whether its digest equals the signed one.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenderFact {
+    Failed(Refusal),
+    Digest(bool),
+}
+
+/// The manifest the record names, as the store returned it.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ManifestFacts {
+    /// Its digest is the one the record names and its subject is the record's subject.
+    pub matching: bool,
+    /// It carries an obligation that waives an inalienable right.
+    pub waives: bool,
+    pub requester: RequesterFact,
+    pub complete: bool,
+    /// It discloses every required disclosure (and the irreversible risk when needed).
+    pub discloses_all: bool,
+    pub render: RenderFact,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ManifestFact {
+    Stale,
+    Absent,
+    Present(ManifestFacts),
+}
+
+/// The identity provider of one capacity attestation.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IdpFact {
+    Stale,
+    /// Not listed: the attestation is ignored.
+    Unknown,
+    /// Listed; `true` if the attestation's signature verifies under its key.
+    Known(bool),
+}
+
+/// One capacity attestation of the person.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CapFact {
+    pub idp: IdpFact,
+    pub person_eq: bool,
+    pub human: bool,
+    pub adult: bool,
+    pub guardianship: bool,
+    pub not_before: i64,
+    pub expires: i64,
+}
+
+// No derives on the recursive lists (see `Records`).
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub enum Caps {
+    Nil,
+    Cons(CapFact, Box<Caps>),
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub enum CapsFact {
+    Stale,
+    Read(Caps),
+}
+
+/// Fraud findings: unreadable, or whether an established finding about this consent exists.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FraudFact {
+    Stale,
+    Read(bool),
+}
+
+/// One received revocation. `well_formed`: it names this consent and person and its signature
+/// verifies under one of the person's keys.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RevocFact {
+    pub well_formed: bool,
+    pub stated: i64,
+    pub received: i64,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub enum Revocs {
+    Nil,
+    Cons(RevocFact, Box<Revocs>),
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub enum RevocsFact {
+    Stale,
+    Read(Revocs),
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UsesFact {
+    Stale,
+    Read(u64),
+}
+
+/// One received disavowal of the person. `well_formed`: it is the person's and its signature
+/// verifies under one of their keys. `names_this`: a scope `One(x)` with `x` = this consent.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DisavFact {
+    pub well_formed: bool,
+    pub received: i64,
+    pub all: bool,
+    pub names_this: bool,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub enum Disavs {
+    Nil,
+    Cons(DisavFact, Box<Disavs>),
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub enum DisavsFact {
+    Stale,
+    Read(Disavs),
+}
+
+/// Everything `check_record` needs about one record of one needed person.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub struct RecordFacts {
+    /// The record names this person.
+    pub person_matches: bool,
+    pub principal: PrincipalFact,
+    /// Per-act: bound to this fingerprint; standing: to this scope.
+    pub bound: bool,
+    pub manifest: ManifestFact,
+    /// The record is tagged inalienable.
+    pub inalienable_class: bool,
+    /// The record is terminable at will.
+    pub at_will: bool,
+    /// The person is the acting agent.
+    pub is_actor: bool,
+    pub per_act_only: bool,
+    pub standing: bool,
+    pub issued: i64,
+    pub since: i64,
+    pub upto: i64,
+    pub now: i64,
+    pub caps: CapsFact,
+    /// The consent id could be computed (`None`), else the refusal.
+    pub id: Option<Refusal>,
+    pub fraud: FraudFact,
+    pub revocations: RevocsFact,
+    pub uses: UsesFact,
+    pub max_uses: u64,
+    pub disavowals: DisavsFact,
+}
+
+/// `upto - since <= cap` for `since < upto`, without overflow.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(b =>
+    requires 0 < cap,
+    ensures b == (upto - since <= cap),
+))]
+fn len_within(since: i64, upto: i64, cap: i64) -> bool {
+    if since > i64::MAX - cap {
+        true
+    } else {
+        upto <= since + cap
+    }
+}
+
+/// The term is well formed (`Consent::term_ok`, Lean `TermOK`): a positive length within the
+/// mode's cap, the mode's use rule, and not issued after it starts.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(b =>
+    ensures b == s_term_rule(standing, issued, since, upto, max_uses),
+))]
+// `1 <= n && n <= 1000`, not `(1..=1000).contains(&n)`: RangeInclusive is outside the Aeneas subset.
+#[allow(clippy::manual_range_contains)]
+pub fn term_rule(standing: bool, issued: i64, since: i64, upto: i64, max_uses: u64) -> bool {
+    if since >= upto || issued > since {
+        return false;
+    }
+    // The caps are literals (`record::MAX_STANDING_TERM_MS` = 90 days, `MAX_STANDING_USES`,
+    // `MAX_ACT_TERM_MS` = 24 h) so the extraction carries the numbers; the test
+    // `judge_term_rule_equals_the_old_term_ok` pins them to the record constants.
+    if standing {
+        len_within(since, upto, 7_776_000_000) && 1 <= max_uses && max_uses <= 1000
+    } else {
+        len_within(since, upto, 86_400_000) && max_uses == 1
+    }
+}
+
+/// The attestation holds for the person at `t` (`Capacity::holds_at`, signed by a listed idp).
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(b => ensures b == s_cap_holds(*c, t)))]
+fn cap_holds(c: &CapFact, t: i64) -> bool {
+    match c.idp {
+        IdpFact::Known(true) => {}
+        _ => return false,
+    }
+    c.person_eq && c.human && c.adult && !c.guardianship && c.not_before <= t && t < c.expires
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(b => ensures b == s_caps_stale(*l), decreases l))]
+fn caps_stale(l: &Caps) -> bool {
+    match l {
+        Caps::Nil => false,
+        Caps::Cons(c, tl) => match c.idp {
+            IdpFact::Stale => true,
+            _ => caps_stale(tl),
+        },
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(b => ensures b == s_caps_hold(*l, t), decreases l))]
+fn caps_hold(l: &Caps, t: i64) -> bool {
+    match l {
+        Caps::Nil => false,
+        Caps::Cons(c, tl) => {
+            if cap_holds(c, t) {
+                true
+            } else {
+                caps_hold(tl, t)
+            }
+        }
+    }
+}
+
+/// Revocations in store order: the first malformed one is a corrupt source, the first one
+/// effective at `now` (future-only: `max(stated, received)`) revokes.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == s_revocs(*l, now), decreases l))]
+fn revocs_verdict(l: &Revocs, now: i64) -> Option<Refusal> {
+    match l {
+        Revocs::Nil => None,
+        Revocs::Cons(r, tl) => {
+            if !r.well_formed {
+                return Some(Refusal::SourcesStale);
+            }
+            let effective = if r.stated < r.received {
+                r.received
+            } else {
+                r.stated
+            };
+            if effective <= now {
+                return Some(Refusal::Revoked);
+            }
+            revocs_verdict(tl, now)
+        }
+    }
+}
+
+/// Disavowals in store order: the first malformed one is a corrupt source, the first one that
+/// covers this consent (received by `now`; all consents issued by then, or this one) voids it.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == s_disavs(*l, issued, now), decreases l))]
+fn disavs_verdict(l: &Disavs, issued: i64, now: i64) -> Option<Refusal> {
+    match l {
+        Disavs::Nil => None,
+        Disavs::Cons(d, tl) => {
+            if !d.well_formed {
+                return Some(Refusal::SourcesStale);
+            }
+            let scope = if d.all {
+                issued <= d.received
+            } else {
+                d.names_this
+            };
+            if d.received <= now && scope {
+                return Some(Refusal::ConsentDisavowed);
+            }
+            disavs_verdict(tl, issued, now)
+        }
+    }
+}
+
+/// `check_record` over facts: `None` = a valid consent, else why not (Lean `ValidV2`, checks in
+/// the Rust order; a signed waiver is reported before anything that can fail later, E-B7).
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r == s_judge(*f),
+        // A valid consent has positive support for every check.
+        r == Option::<Refusal>::None ==> f.person_matches && f.principal == PrincipalFact::Human(true)
+            && f.bound && !f.inalienable_class && f.at_will && !f.is_actor
+            && !(f.per_act_only && f.standing) && s_term_ok(*f) && f.issued <= f.now
+            && f.since <= f.now && f.now < f.upto,
+        // A signed, bound record that touches an inalienable right is DENY material (E-B7).
+        f.person_matches && f.principal == PrincipalFact::Human(true) && f.bound
+            && !(f.manifest is Stale) && (f.inalienable_class || !f.at_will)
+            ==> r == Some(Refusal::InalienableRight),
+))]
+pub fn judge_record(f: &RecordFacts) -> Option<Refusal> {
+    if !f.person_matches {
+        return Some(Refusal::BindingMismatch);
+    }
+    match f.principal {
+        PrincipalFact::Stale => return Some(Refusal::SourcesStale),
+        PrincipalFact::Unknown => return Some(Refusal::UnknownPerson),
+        PrincipalFact::NotHuman => return Some(Refusal::PrincipalNotHuman),
+        PrincipalFact::Human(false) => return Some(Refusal::BadSignature),
+        PrincipalFact::Human(true) => {}
+    }
+    if !f.bound {
+        return Some(Refusal::BindingMismatch);
+    }
+    let waives = match &f.manifest {
+        ManifestFact::Stale => return Some(Refusal::SourcesStale),
+        ManifestFact::Absent => false,
+        ManifestFact::Present(m) => m.matching && m.waives,
+    };
+    if f.inalienable_class || !f.at_will || waives {
+        return Some(Refusal::InalienableRight);
+    }
+    if f.is_actor {
+        return Some(Refusal::PersonIsActor);
+    }
+    if f.per_act_only && f.standing {
+        return Some(Refusal::StandingNotAllowed);
+    }
+    if !term_rule(f.standing, f.issued, f.since, f.upto, f.max_uses) || f.issued > f.now {
+        return Some(Refusal::TermInvalid);
+    }
+    if f.now < f.since {
+        return Some(Refusal::NotYetValid);
+    }
+    if f.now >= f.upto {
+        return Some(Refusal::Expired);
+    }
+    let m = match &f.manifest {
+        ManifestFact::Present(m) => m,
+        _ => return Some(Refusal::ManifestMissing),
+    };
+    if !m.matching {
+        return Some(Refusal::ManifestMismatch);
+    }
+    match m.requester {
+        RequesterFact::Stale => return Some(Refusal::SourcesStale),
+        RequesterFact::Unknown => return Some(Refusal::ManifestUnsigned),
+        RequesterFact::NotHuman => return Some(Refusal::ManifestUnsigned),
+        RequesterFact::Human(Some(e)) => return Some(e),
+        RequesterFact::Human(None) => {}
+    }
+    if !m.complete {
+        return Some(Refusal::DisclosureIncomplete);
+    }
+    if !m.discloses_all {
+        return Some(Refusal::DisclosureOmitted);
+    }
+    match m.render {
+        RenderFact::Failed(e) => return Some(e),
+        RenderFact::Digest(false) => return Some(Refusal::RenderingMismatch),
+        RenderFact::Digest(true) => {}
+    }
+    match &f.caps {
+        CapsFact::Stale => return Some(Refusal::SourcesStale),
+        CapsFact::Read(l) => {
+            if caps_stale(l) {
+                return Some(Refusal::SourcesStale);
+            }
+            if !(caps_hold(l, f.issued) && caps_hold(l, f.now)) {
+                return Some(Refusal::NoCapacity);
+            }
+        }
+    }
+    if let Some(e) = f.id {
+        return Some(e);
+    }
+    match f.fraud {
+        FraudFact::Stale => return Some(Refusal::SourcesStale),
+        FraudFact::Read(true) => return Some(Refusal::FraudVoided),
+        FraudFact::Read(false) => {}
+    }
+    match &f.revocations {
+        RevocsFact::Stale => return Some(Refusal::SourcesStale),
+        RevocsFact::Read(l) => {
+            if let Some(e) = revocs_verdict(l, f.now) {
+                return Some(e);
+            }
+        }
+    }
+    match f.uses {
+        UsesFact::Stale => return Some(Refusal::SourcesStale),
+        UsesFact::Read(u) => {
+            if u >= f.max_uses {
+                return Some(Refusal::UsesExhausted);
+            }
+        }
+    }
+    match &f.disavowals {
+        DisavsFact::Stale => Some(Refusal::SourcesStale),
+        DisavsFact::Read(l) => disavs_verdict(l, f.issued, f.now),
     }
 }
 
@@ -370,35 +805,42 @@ pub open spec fn s_all_valid(ps: Persons) -> bool
     }
 }
 
-pub open spec fn s_first_missing(ps: Persons) -> Missing
+/// Some readable person has no valid record but a record that only a disavowal voids.
+pub open spec fn s_any_failing_disavowed(ps: Persons) -> bool
     decreases ps,
 {
     match ps {
-        Persons::Nil => Missing::No,
+        Persons::Nil => false,
         Persons::Cons(p, tl) => match p {
-            PersonScan::Unreadable => s_first_missing(*tl),
-            PersonScan::Read(rs) => if s_has(rs, RecClass::Valid) {
-                s_first_missing(*tl)
-            } else if s_has(rs, RecClass::Disavowed) {
-                Missing::Disavowed
-            } else {
-                Missing::Missing
-            },
+            PersonScan::Unreadable => s_any_failing_disavowed(*tl),
+            PersonScan::Read(rs) => (!s_has(rs, RecClass::Valid) && s_has(rs, RecClass::Disavowed))
+                || s_any_failing_disavowed(*tl),
         },
     }
 }
 
-/// `s_first_missing` is `No` exactly when every readable person has a valid record.
-pub proof fn lemma_first_missing_no(ps: Persons)
+/// Nobody fails when everybody has a valid record.
+pub proof fn lemma_all_valid_no_failing(ps: Persons)
     ensures
-        (s_first_missing(ps) == Missing::No) == s_all_valid(ps),
+        s_all_valid(ps) ==> !s_any_failing_disavowed(ps),
     decreases ps,
 {
     match ps {
         Persons::Nil => {},
         Persons::Cons(p, tl) => {
-            lemma_first_missing_no(*tl);
+            lemma_all_valid_no_failing(*tl);
         },
+    }
+}
+
+/// Lean `decideN`'s last two rows, as they read.
+pub open spec fn s_missing_reason(ps: Persons) -> Missing {
+    if s_all_valid(ps) {
+        Missing::No
+    } else if s_any_failing_disavowed(ps) {
+        Missing::Disavowed
+    } else {
+        Missing::Missing
     }
 }
 
@@ -418,11 +860,185 @@ pub open spec fn s_gate(
     } else if !current || s_any_stale(ps) {
         GateOutcome::DeferStale
     } else {
-        match s_first_missing(ps) {
+        match s_missing_reason(ps) {
             Missing::No => GateOutcome::Allow,
             Missing::Missing => GateOutcome::DeferMissing,
             Missing::Disavowed => GateOutcome::DeferDisavowed,
         }
+    }
+}
+
+pub open spec fn s_term_rule(standing: bool, issued: i64, since: i64, upto: i64, max_uses: u64) -> bool {
+    since < upto && issued <= since && if standing {
+        upto - since <= 7_776_000_000 && 1 <= max_uses && max_uses <= 1000
+    } else {
+        upto - since <= 86_400_000 && max_uses == 1
+    }
+}
+
+pub open spec fn s_term_ok(f: RecordFacts) -> bool {
+    s_term_rule(f.standing, f.issued, f.since, f.upto, f.max_uses)
+}
+
+pub open spec fn s_cap_holds(c: CapFact, t: i64) -> bool {
+    c.idp == IdpFact::Known(true) && c.person_eq && c.human && c.adult && !c.guardianship
+        && c.not_before <= t && t < c.expires
+}
+
+pub open spec fn s_caps_stale(l: Caps) -> bool
+    decreases l,
+{
+    match l {
+        Caps::Nil => false,
+        Caps::Cons(c, tl) => c.idp == IdpFact::Stale || s_caps_stale(*tl),
+    }
+}
+
+pub open spec fn s_caps_hold(l: Caps, t: i64) -> bool
+    decreases l,
+{
+    match l {
+        Caps::Nil => false,
+        Caps::Cons(c, tl) => s_cap_holds(c, t) || s_caps_hold(*tl, t),
+    }
+}
+
+pub open spec fn s_revocs(l: Revocs, now: i64) -> Option<Refusal>
+    decreases l,
+{
+    match l {
+        Revocs::Nil => None,
+        Revocs::Cons(r, tl) => if !r.well_formed {
+            Some(Refusal::SourcesStale)
+        } else if (if r.stated < r.received { r.received } else { r.stated }) <= now {
+            Some(Refusal::Revoked)
+        } else {
+            s_revocs(*tl, now)
+        },
+    }
+}
+
+pub open spec fn s_disavs(l: Disavs, issued: i64, now: i64) -> Option<Refusal>
+    decreases l,
+{
+    match l {
+        Disavs::Nil => None,
+        Disavs::Cons(d, tl) => if !d.well_formed {
+            Some(Refusal::SourcesStale)
+        } else if d.received <= now && (if d.all { issued <= d.received } else { d.names_this }) {
+            Some(Refusal::ConsentDisavowed)
+        } else {
+            s_disavs(*tl, issued, now)
+        },
+    }
+}
+
+/// The checks of `ValidV2` in the Rust order, as a decision table over the facts.
+pub open spec fn s_judge(f: RecordFacts) -> Option<Refusal> {
+    if !f.person_matches {
+        Some(Refusal::BindingMismatch)
+    } else if f.principal == PrincipalFact::Stale {
+        Some(Refusal::SourcesStale)
+    } else if f.principal == PrincipalFact::Unknown {
+        Some(Refusal::UnknownPerson)
+    } else if f.principal == PrincipalFact::NotHuman {
+        Some(Refusal::PrincipalNotHuman)
+    } else if f.principal == PrincipalFact::Human(false) {
+        Some(Refusal::BadSignature)
+    } else if !f.bound {
+        Some(Refusal::BindingMismatch)
+    } else if f.manifest is Stale {
+        Some(Refusal::SourcesStale)
+    } else if f.inalienable_class || !f.at_will || (match f.manifest {
+        ManifestFact::Present(m) => m.matching && m.waives,
+        _ => false,
+    }) {
+        Some(Refusal::InalienableRight)
+    } else if f.is_actor {
+        Some(Refusal::PersonIsActor)
+    } else if f.per_act_only && f.standing {
+        Some(Refusal::StandingNotAllowed)
+    } else if !s_term_ok(f) || f.issued > f.now {
+        Some(Refusal::TermInvalid)
+    } else if f.now < f.since {
+        Some(Refusal::NotYetValid)
+    } else if f.now >= f.upto {
+        Some(Refusal::Expired)
+    } else {
+        match f.manifest {
+            ManifestFact::Present(m) => s_judge_manifest(f, m),
+            _ => Some(Refusal::ManifestMissing),
+        }
+    }
+}
+
+pub open spec fn s_judge_manifest(f: RecordFacts, m: ManifestFacts) -> Option<Refusal> {
+    if !m.matching {
+        Some(Refusal::ManifestMismatch)
+    } else if m.requester == RequesterFact::Stale {
+        Some(Refusal::SourcesStale)
+    } else if m.requester == RequesterFact::Unknown || m.requester == RequesterFact::NotHuman {
+        Some(Refusal::ManifestUnsigned)
+    } else if (match m.requester {
+        RequesterFact::Human(Some(_)) => true,
+        _ => false,
+    }) {
+        match m.requester {
+            RequesterFact::Human(e) => e,
+            _ => None,
+        }
+    } else if !m.complete {
+        Some(Refusal::DisclosureIncomplete)
+    } else if !m.discloses_all {
+        Some(Refusal::DisclosureOmitted)
+    } else if (match m.render {
+        RenderFact::Failed(_) => true,
+        _ => false,
+    }) {
+        match m.render {
+            RenderFact::Failed(e) => Some(e),
+            _ => None,
+        }
+    } else if m.render == RenderFact::Digest(false) {
+        Some(Refusal::RenderingMismatch)
+    } else {
+        s_judge_tail(f)
+    }
+}
+
+pub open spec fn s_judge_tail(f: RecordFacts) -> Option<Refusal> {
+    match f.caps {
+        CapsFact::Stale => Some(Refusal::SourcesStale),
+        CapsFact::Read(l) => if s_caps_stale(l) {
+            Some(Refusal::SourcesStale)
+        } else if !(s_caps_hold(l, f.issued) && s_caps_hold(l, f.now)) {
+            Some(Refusal::NoCapacity)
+        } else if f.id is Some {
+            f.id
+        } else if f.fraud == FraudFact::Stale {
+            Some(Refusal::SourcesStale)
+        } else if f.fraud == FraudFact::Read(true) {
+            Some(Refusal::FraudVoided)
+        } else {
+            match f.revocations {
+                RevocsFact::Stale => Some(Refusal::SourcesStale),
+                RevocsFact::Read(rl) => if s_revocs(rl, f.now) is Some {
+                    s_revocs(rl, f.now)
+                } else if f.uses == UsesFact::Stale {
+                    Some(Refusal::SourcesStale)
+                } else if (match f.uses {
+                    UsesFact::Read(u) => u >= f.max_uses,
+                    _ => false,
+                }) {
+                    Some(Refusal::UsesExhausted)
+                } else {
+                    match f.disavowals {
+                        DisavsFact::Stale => Some(Refusal::SourcesStale),
+                        DisavsFact::Read(dl) => s_disavs(dl, f.issued, f.now),
+                    }
+                },
+            }
+        },
     }
 }
 

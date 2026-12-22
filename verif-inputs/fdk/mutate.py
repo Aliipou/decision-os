@@ -34,6 +34,22 @@ MUTANTS = {
     "meet_deny_rank": (VERDICT,
         "            Verdict::Defer => 3,\n            Verdict::Deny => 4,\n        }\n    }\n}",
         "            Verdict::Defer => 3,\n            Verdict::Deny => 3,\n        }\n    }\n}"),
+    # E-F3-1 regression: the reason is the FIRST failing person's again (order-dependent).
+    "missing_reason_first": (LEGIT,
+        "                    match missing_reason(tl) {\n                        Missing::Disavowed => Missing::Disavowed,\n                        _ => Missing::Missing,\n                    }",
+        "                    Missing::Missing"),
+    # The record judge forgets that a consent not terminable at will touches an inalienable right.
+    "judge_drop_not_terminable": (LEGIT,
+        "    if f.inalienable_class || !f.at_will || waives {",
+        "    if f.inalienable_class || waives {"),
+    # The record judge ignores a covering disavowal.
+    "judge_ignore_disavowal": (LEGIT,
+        "            if d.received <= now && scope {\n                return Some(Refusal::ConsentDisavowed);",
+        "            if d.received <= now && scope {\n                return None;"),
+    # The per-act term cap is one millisecond too long.
+    "judge_act_cap_off_by_one": (LEGIT,
+        "        len_within(since, upto, 86_400_000) && max_uses == 1",
+        "        len_within(since, upto, 86_400_001) && max_uses == 1"),
 }
 
 

@@ -205,7 +205,9 @@ but the Lean model of composition still does not state it.
   and out-of-window clock readings are refused. A verified waiver now denies even with a
   stale source (E-B7).
 - **F3-FDK (`refine/fdk`, local):** legitimacy layer proved twice on the shipped Rust (Lean via
-  Aeneas: needs CI; Verus: green locally); escalations E-F3-1 to E-F3-4 (`status/refine-fdk.md`).
+  Aeneas: needs CI; Verus: green locally, green in CI). Round 2: exact bridge to `decideN`
+  (E-F3-1), record judge `judge_record` replaces the `ClassifyFaithful` interface down to fact
+  reads (E-F3-2) (`status/refine-fdk.md`).
 - **PR #2** (`rust/integrate`) is a draft. Every check is green except the supply chain job.
 - **Open escalations** (16 entries, E1 to E16): E1 to E7, E9, E10, E13, E15 (when `verify_chain`
   becomes owned-only) and E16 need an owner decision. E14 is fixed (option 1, 9b92e58). The one

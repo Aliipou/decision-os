@@ -35,11 +35,14 @@ use dos_core::verdict::Verdict;
 use crate::disclosure::{Required, RiskCode, SignedDisclosure};
 use crate::error::Refusal;
 use crate::legit::{
-    GateOutcome, PersonScan, Persons, RecClass, Records, class_of, gate_core, outcome_refusal,
+    CapFact, Caps, CapsFact, DisavFact, Disavs, DisavsFact, FraudFact, GateOutcome, IdpFact,
+    ManifestFact, ManifestFacts, PersonScan, Persons, PrincipalFact, RecClass, RecordFacts,
+    Records, RenderFact, RequesterFact, RevocFact, Revocs, RevocsFact, UsesFact, class_of,
+    gate_core, judge_record, outcome_refusal,
 };
 use crate::record::{
-    Binding, FraudFinding, PrincipalKind, ReceivedDisavowal, ReceivedRevocation, RightClass,
-    SignedCapacity, SignedConsent,
+    Binding, DisavowScope, FraudFinding, PrincipalKind, ReceivedDisavowal, ReceivedRevocation,
+    RightClass, SignedCapacity, SignedConsent,
 };
 use crate::render::{Terms, render};
 use crate::request::Canonical;
@@ -165,10 +168,6 @@ struct Ctx<'a, R: Registry + ?Sized, S: ConsentSources + ?Sized> {
     now: i64,
 }
 
-fn st<T>(r: Result<T, StoreError>) -> Result<T, Refusal> {
-    r.map_err(|_| Refusal::SourcesStale)
-}
-
 fn keys_of(e: &PrincipalEntry) -> Vec<[u8; 32]> {
     let mut v = alloc::vec![e.consent_key];
     if let Some(d) = e.duress_key {
@@ -177,138 +176,215 @@ fn keys_of(e: &PrincipalEntry) -> Vec<[u8; 32]> {
     v
 }
 
-/// Validity of one consent record for `person` (Lean `ValidV2`). `Ok(id)` is valid.
+/// Reads every fact `judge_record` needs about one record of `person`: the sources, and the
+/// answers of the opaque functions (Ed25519 verification, SHA-256 digests and ids, the renderer,
+/// identifier equality, the term arithmetic). Applies no rule. Returns the consent id too.
+fn record_facts<R: Registry + ?Sized, S: ConsentSources + ?Sized>(
+    c: &Ctx<'_, R, S>,
+    person: &str,
+    rec: &SignedConsent,
+    per_act_only: bool,
+) -> (RecordFacts, Option<String>) {
+    let b = &rec.body;
+    let t = c.now;
+    let entry = c.reg.principal(person, t);
+    let principal = match &entry {
+        Err(_) => PrincipalFact::Stale,
+        Ok(None) => PrincipalFact::Unknown,
+        Ok(Some(e)) if e.kind != PrincipalKind::Human => PrincipalFact::NotHuman,
+        Ok(Some(e)) => PrincipalFact::Human(rec.verify(&e.consent_key)),
+    };
+    let bound = match &b.binding {
+        Binding::Act { fingerprint } => *fingerprint == c.req.fingerprint,
+        Binding::Standing { scope } => *scope == c.req.scope,
+    };
+    let manifest = match c.src.manifest(&b.manifest) {
+        Err(_) => ManifestFact::Stale,
+        Ok(None) => ManifestFact::Absent,
+        Ok(Some(m)) => {
+            let matching = m.body.digest().ok().as_deref() == Some(b.manifest.as_str())
+                && m.body.subject == b.binding.subject();
+            let requester = if !matching {
+                // Never consulted: the judge stops at ManifestMismatch first.
+                RequesterFact::Unknown
+            } else {
+                match c.reg.principal(&m.body.requester, t) {
+                    Err(_) => RequesterFact::Stale,
+                    Ok(None) => RequesterFact::Unknown,
+                    Ok(Some(r)) if r.kind != PrincipalKind::Human => RequesterFact::NotHuman,
+                    Ok(Some(r)) => RequesterFact::Human(m.verify(&r.consent_key).err()),
+                }
+            };
+            let irrev = c
+                .needs
+                .irreversible
+                .then_some(Required::Risk(RiskCode::Irreversible));
+            let discloses_all = c
+                .needs
+                .required
+                .iter()
+                .copied()
+                .chain(irrev)
+                .all(|r| m.body.discloses(r));
+            let render = match render(c.req, &Terms::of(b), &m.body) {
+                Err(e) => RenderFact::Failed(e),
+                Ok(shown) => RenderFact::Digest(shown.digest == b.rendering),
+            };
+            ManifestFact::Present(ManifestFacts {
+                matching,
+                waives: m.body.waives_inalienable(),
+                requester,
+                complete: m.body.complete,
+                discloses_all,
+                render,
+            })
+        }
+    };
+    let caps = match c.src.capacities(person) {
+        Err(_) => CapsFact::Stale,
+        Ok(list) => {
+            let mut facts: Vec<CapFact> = Vec::new();
+            for cap in &list {
+                let idp = match c.reg.identity_provider(&cap.body.issuer, t) {
+                    Err(_) => IdpFact::Stale,
+                    Ok(None) => IdpFact::Unknown,
+                    Ok(Some(key)) => IdpFact::Known(cap.verify(&key)),
+                };
+                facts.push(CapFact {
+                    idp,
+                    person_eq: cap.body.person == person,
+                    human: cap.body.kind == PrincipalKind::Human,
+                    adult: cap.body.adult,
+                    guardianship: cap.body.guardianship,
+                    not_before: cap.body.not_before_ms,
+                    expires: cap.body.expires_ms,
+                });
+                if idp == IdpFact::Stale {
+                    break; // a corrupt source: nothing after it can matter
+                }
+            }
+            let mut l = Caps::Nil;
+            for f in facts.into_iter().rev() {
+                l = Caps::Cons(f, Box::new(l));
+            }
+            CapsFact::Read(l)
+        }
+    };
+    let id = b.id();
+    let keys = match &entry {
+        Ok(Some(e)) => keys_of(e),
+        _ => Vec::new(),
+    };
+    let (fraud, revocations, uses, disavowals) = match &id {
+        // Never consulted: the judge stops at the id's refusal first.
+        Err(_) => (
+            FraudFact::Stale,
+            RevocsFact::Stale,
+            UsesFact::Stale,
+            DisavsFact::Stale,
+        ),
+        Ok(id) => {
+            let fraud = match c.reg.fraud_attestors() {
+                Err(_) => FraudFact::Stale,
+                Ok((attestors, k)) => match c.src.fraud_findings(id) {
+                    Err(_) => FraudFact::Stale,
+                    Ok(fs) => FraudFact::Read(
+                        fs.iter()
+                            .any(|f| f.consent_id == *id && f.established(&attestors, k)),
+                    ),
+                },
+            };
+            let revocations = match c.src.revocations(id) {
+                Err(_) => RevocsFact::Stale,
+                Ok(rs) => {
+                    let mut l = Revocs::Nil;
+                    for r in rs.iter().rev() {
+                        let well_formed = r.body.consent_id == *id
+                            && r.body.person == person
+                            && keys.iter().any(|k| r.verify(k));
+                        l = Revocs::Cons(
+                            RevocFact {
+                                well_formed,
+                                stated: r.body.stated_ms,
+                                received: r.received_ms,
+                            },
+                            Box::new(l),
+                        );
+                    }
+                    RevocsFact::Read(l)
+                }
+            };
+            let uses = match c.src.uses(id) {
+                Err(_) => UsesFact::Stale,
+                Ok(u) => UsesFact::Read(u),
+            };
+            let disavowals = match c.src.disavowals(person) {
+                Err(_) => DisavsFact::Stale,
+                Ok(ds) => {
+                    let mut l = Disavs::Nil;
+                    for d in ds.iter().rev() {
+                        let well_formed =
+                            d.body.person == person && keys.iter().any(|k| d.verify(k));
+                        let (all, names_this) = match &d.body.scope {
+                            DisavowScope::All => (true, false),
+                            DisavowScope::One(x) => (false, x == id),
+                        };
+                        l = Disavs::Cons(
+                            DisavFact {
+                                well_formed,
+                                received: d.received_ms,
+                                all,
+                                names_this,
+                            },
+                            Box::new(l),
+                        );
+                    }
+                    DisavsFact::Read(l)
+                }
+            };
+            (fraud, revocations, uses, disavowals)
+        }
+    };
+    let facts = RecordFacts {
+        person_matches: b.person == person,
+        principal,
+        bound,
+        manifest,
+        inalienable_class: b.right_class == RightClass::Inalienable,
+        at_will: b.termination.at_will,
+        is_actor: person == c.req.actor,
+        per_act_only,
+        standing: matches!(b.binding, Binding::Standing { .. }),
+        issued: b.issued_ms,
+        since: b.since_ms,
+        upto: b.until_ms,
+        now: t,
+        caps,
+        id: id.as_ref().err().copied(),
+        fraud,
+        revocations,
+        uses,
+        max_uses: b.max_uses,
+        disavowals,
+    };
+    (facts, id.ok())
+}
+
+/// Validity of one consent record for `person` (Lean `ValidV2`). `Ok(id)` is valid. The
+/// checks and their order are `legit::judge_record`'s (proved in Lean on its Aeneas extraction
+/// and by Verus); this function only gathers the facts.
 fn check_record<R: Registry + ?Sized, S: ConsentSources + ?Sized>(
     c: &Ctx<'_, R, S>,
     person: &str,
     rec: &SignedConsent,
     per_act_only: bool,
 ) -> Result<String, Refusal> {
-    let b = &rec.body;
-    let t = c.now;
-    if b.person != person {
-        return Err(Refusal::BindingMismatch);
+    let (facts, id) = record_facts(c, person, rec, per_act_only);
+    match judge_record(&facts) {
+        Some(e) => Err(e),
+        // `None` implies `facts.id` is `None`, so the id exists; the fallback never runs.
+        None => id.ok_or(Refusal::BadSignature),
     }
-    let entry = st(c.reg.principal(person, t))?.ok_or(Refusal::UnknownPerson)?;
-    if entry.kind != PrincipalKind::Human {
-        return Err(Refusal::PrincipalNotHuman);
-    }
-    if !rec.verify(&entry.consent_key) {
-        return Err(Refusal::BadSignature);
-    }
-    let bound = match &b.binding {
-        Binding::Act { fingerprint } => *fingerprint == c.req.fingerprint,
-        Binding::Standing { scope } => *scope == c.req.scope,
-    };
-    if !bound {
-        return Err(Refusal::BindingMismatch);
-    }
-    // A signed record bound to this request that touches an inalienable right (Lean
-    // `InalSigned`): tagged so, not terminable at will, or its manifest waives such a right.
-    let manifest = st(c.src.manifest(&b.manifest))?;
-    let matching = manifest.as_ref().filter(|m| {
-        m.body.digest().ok().as_deref() == Some(b.manifest.as_str())
-            && m.body.subject == b.binding.subject()
-    });
-    if b.touches_inalienable() || matching.is_some_and(|m| m.body.waives_inalienable()) {
-        return Err(Refusal::InalienableRight);
-    }
-    if person == c.req.actor {
-        return Err(Refusal::PersonIsActor);
-    }
-    if per_act_only && matches!(b.binding, Binding::Standing { .. }) {
-        return Err(Refusal::StandingNotAllowed);
-    }
-    if !b.term_ok() || b.issued_ms > t {
-        return Err(Refusal::TermInvalid);
-    }
-    if t < b.since_ms {
-        return Err(Refusal::NotYetValid);
-    }
-    if t >= b.until_ms {
-        return Err(Refusal::Expired);
-    }
-    // Disclosure manifest.
-    if manifest.is_none() {
-        return Err(Refusal::ManifestMissing);
-    }
-    let Some(m) = matching else {
-        return Err(Refusal::ManifestMismatch);
-    };
-    let requester = st(c.reg.principal(&m.body.requester, t))?.ok_or(Refusal::ManifestUnsigned)?;
-    if requester.kind != PrincipalKind::Human {
-        return Err(Refusal::ManifestUnsigned);
-    }
-    m.verify(&requester.consent_key)?;
-    if !m.body.complete {
-        return Err(Refusal::DisclosureIncomplete);
-    }
-    let irrev = c
-        .needs
-        .irreversible
-        .then_some(Required::Risk(RiskCode::Irreversible));
-    if !c
-        .needs
-        .required
-        .iter()
-        .copied()
-        .chain(irrev)
-        .all(|r| m.body.discloses(r))
-    {
-        return Err(Refusal::DisclosureOmitted);
-    }
-    // What you see is what you sign.
-    let shown = render(c.req, &Terms::of(b), &m.body)?;
-    if shown.digest != b.rendering {
-        return Err(Refusal::RenderingMismatch);
-    }
-    // Capacity at consent time and at decision time.
-    let caps = st(c.src.capacities(person))?;
-    let mut at_issue = false;
-    let mut at_now = false;
-    for cap in &caps {
-        let Some(key) = st(c.reg.identity_provider(&cap.body.issuer, t))? else {
-            continue;
-        };
-        if !cap.verify(&key) {
-            continue;
-        }
-        at_issue |= cap.body.holds_at(person, b.issued_ms);
-        at_now |= cap.body.holds_at(person, t);
-    }
-    if !(at_issue && at_now) {
-        return Err(Refusal::NoCapacity);
-    }
-    let id = b.id()?;
-    // Fraud voids from the start.
-    let (attestors, k) = st(c.reg.fraud_attestors())?;
-    for f in st(c.src.fraud_findings(&id))? {
-        if f.consent_id == id && f.established(&attestors, k) {
-            return Err(Refusal::FraudVoided);
-        }
-    }
-    // Revocation: future-only. An unverifiable revocation is a corrupt source, not "none".
-    let keys = keys_of(&entry);
-    for r in st(c.src.revocations(&id))? {
-        if r.body.consent_id != id || r.body.person != person || !keys.iter().any(|k| r.verify(k)) {
-            return Err(Refusal::SourcesStale);
-        }
-        if r.effective_ms() <= t {
-            return Err(Refusal::Revoked);
-        }
-    }
-    if st(c.src.uses(&id))? >= b.max_uses {
-        return Err(Refusal::UsesExhausted);
-    }
-    for d in st(c.src.disavowals(person))? {
-        if d.body.person != person || !keys.iter().any(|k| d.verify(k)) {
-            return Err(Refusal::SourcesStale);
-        }
-        if d.covers(person, &id, b.issued_ms, t) {
-            return Err(Refusal::ConsentDisavowed);
-        }
-    }
-    Ok(id)
 }
 
 /// The persons whose consent is needed, in order, deduplicated; `bool` = per-act only.
@@ -335,8 +411,9 @@ struct Scan {
     relied: Vec<Reliance>,
     /// Every readable person without a valid consent, in order.
     asks: Vec<String>,
-    /// Why the first such person's first refused record was refused.
-    detail: Option<Option<Refusal>>,
+    /// For every such person, in order: whether a disavowal voided one of their records, and
+    /// why their first refused record was refused.
+    failing: Vec<(bool, Option<Refusal>)>,
 }
 
 /// Reads every record of every needed person and classifies it ([`class_of`]). No rule is
@@ -346,7 +423,7 @@ fn scan<R: Registry + ?Sized, S: ConsentSources + ?Sized>(c: &Ctx<'_, R, S>) -> 
     let mut people: Vec<PersonScan> = Vec::new();
     let mut relied = Vec::new();
     let mut asks = Vec::new();
-    let mut first_detail: Option<Option<Refusal>> = None;
+    let mut failing: Vec<(bool, Option<Refusal>)> = Vec::new();
     for (person, per_act) in needed(c.needs) {
         let recs = match c.src.consents(&person, &c.req.fingerprint, &c.req.scope) {
             Ok(r) => r,
@@ -381,7 +458,7 @@ fn scan<R: Registry + ?Sized, S: ConsentSources + ?Sized>(c: &Ctx<'_, R, S>) -> 
                 max_uses,
             }),
             None => {
-                first_detail.get_or_insert(detail);
+                failing.push((classes.contains(&RecClass::Disavowed), detail));
                 asks.push(person);
             }
         }
@@ -400,7 +477,7 @@ fn scan<R: Registry + ?Sized, S: ConsentSources + ?Sized>(c: &Ctx<'_, R, S>) -> 
         persons,
         relied,
         asks,
-        detail: first_detail,
+        failing,
     }
 }
 
@@ -448,7 +525,14 @@ pub fn decide<R: Registry + ?Sized, S: ConsentSources + ?Sized>(
     };
     match (outcome, found) {
         (GateOutcome::DeferMissing | GateOutcome::DeferDisavowed, Some(f)) => {
-            ConsentDecision::refuse(reason, f.detail.flatten(), f.asks)
+            // The detail explains the reason: the first person refused for it.
+            let want_disavowed = outcome == GateOutcome::DeferDisavowed;
+            let detail = f
+                .failing
+                .iter()
+                .find(|(d, _)| *d == want_disavowed)
+                .and_then(|(_, r)| *r);
+            ConsentDecision::refuse(reason, detail, f.asks)
         }
         _ => ConsentDecision::refuse(reason, None, Vec::new()),
     }

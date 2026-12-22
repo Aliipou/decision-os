@@ -7,9 +7,10 @@ decision (`dos_consent::gate::decide`, Lean `CoreV2.decideC`/`decideN`) and the 
 the file), mutants that must break both, non-vacuity witnesses, standard axioms only.
 
 Out of scope (and why): `CoreV2.evaluate` as a whole (grants, chains, ownership, deny rules) has
-NO Rust implementation (`status/f1-stack.md`); there is nothing to refine. The record-level checks
-(`check_record`: signatures, rendering, manifests, capacity, revocation) are not translated; their
-classification is an explicit interface (`FdkSpec.ClassifyFaithful`).
+NO Rust implementation (`status/f1-stack.md`); there is nothing to refine. Round 2 (E-F3-2): the
+record-level rules are the Aeneas-subset `legit::judge_record` over facts; only the fact reads
+(stores, Ed25519, SHA-256, renderer, id comparison, attestor count) stay outside, as
+`FdkJudge.FactsFaithful`. The DEFER reason is order-independent (E-F3-1), so the bridge is exact.
 
 ## Approaches
 1. Translate `gate.rs` as is. Rejected: traits with generic stores, closures (`map_err`,

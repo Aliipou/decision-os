@@ -6,7 +6,8 @@
 #
 # Jobs:
 #   rust        cargo tests of dos-core + dos-consent (incl. the old-vs-new equivalence tests)
-#   lean-model  CoreV2 + FdkSpec (spec, bridge to CoreV2.decideN, witnesses), axioms, no sorry
+#   lean-model  CoreV2 + FdkSpec (gate spec, exact bridge to CoreV2.decideN) + FdkJudge (record
+#               judge, bridge to classify), witnesses, axioms, no sorry
 #   verus       Verus on the shipped files (specs in-file, cfg(verus_keep_ghost)), + every mutant must fail
 #   aeneas      Charon/Aeneas extraction of the shipped code, Refinement.lean, axioms, lean4checker,
 #               + every mutant: valid extraction AND the refinement proof fails
@@ -42,6 +43,8 @@ env:
     --start-from dos_consent::legit::gate_core
     --start-from dos_consent::legit::class_of
     --start-from dos_consent::legit::outcome_refusal
+    --start-from dos_consent::legit::judge_record
+    --start-from dos_consent::legit::term_rule
   CORE_START: --start-from dos_core::verdict::meet
 
 jobs:
@@ -79,7 +82,7 @@ jobs:
         run: |
           curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain "$LEAN_MODEL_TOOLCHAIN"
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-      - name: Build CoreV2 and FdkSpec
+      - name: Build CoreV2, FdkSpec and FdkJudge
         if: always()
         run: |
           mkdir -p "$RUNNER_TEMP/olean"
@@ -89,16 +92,23 @@ jobs:
           lean -o "$RUNNER_TEMP/olean/FdkSpec.olean" formal/fdk-aeneas/FdkSpec.lean 2>&1 | tee "$RUNNER_TEMP/spec.log"
           test "${PIPESTATUS[0]}" = 0
           echo "FdkSpec: built, $(grep -c 'error' "$RUNNER_TEMP/spec.log" || true) error lines" | tee -a "$GITHUB_STEP_SUMMARY"
+          lean -o "$RUNNER_TEMP/olean/FdkJudge.olean" formal/fdk-aeneas/FdkJudge.lean 2>&1 | tee "$RUNNER_TEMP/judge.log"
+          test "${PIPESTATUS[0]}" = 0
+          echo "FdkJudge: built, $(grep -c 'error' "$RUNNER_TEMP/judge.log" || true) error lines" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: "No sorry / admit / axiom / native_decide in the spec"
         if: always()
-        run: "! grep -nE '\\bsorry\\b|\\badmit\\b|^axiom |native_decide' formal/fdk-aeneas/FdkSpec.lean formal/fdk-aeneas/Refinement.lean"
-      - name: "#print axioms of every FdkSpec theorem: only propext, Classical.choice, Quot.sound"
+        run: "! grep -nE '\\bsorry\\b|\\badmit\\b|^axiom |native_decide' formal/fdk-aeneas/FdkSpec.lean formal/fdk-aeneas/FdkJudge.lean formal/fdk-aeneas/Refinement.lean"
+      - name: "#print axioms of every FdkSpec and FdkJudge theorem: only propext, Classical.choice, Quot.sound"
         if: always()
         run: |
           export LEAN_PATH="$RUNNER_TEMP/olean:$(lean --print-libdir)"
-          { echo "import FdkSpec"; grep -oE "^theorem [A-Za-z_0-9']+" formal/fdk-aeneas/FdkSpec.lean | awk '{print "#print axioms FdkSpec." $2}'; } > "$RUNNER_TEMP/AxSpec.lean"
+          {
+            echo "import FdkJudge"
+            grep -oE "^theorem [A-Za-z_0-9']+" formal/fdk-aeneas/FdkSpec.lean | awk '{print "#print axioms FdkSpec." $2}'
+            grep -oE "^theorem [A-Za-z_0-9']+" formal/fdk-aeneas/FdkJudge.lean | awk '{print "#print axioms FdkJudge." $2}'
+          } > "$RUNNER_TEMP/AxSpec.lean"
           lean "$RUNNER_TEMP/AxSpec.lean" 2>&1 | tee "$RUNNER_TEMP/ax.log" | tee -a "$GITHUB_STEP_SUMMARY"
-          python3 verif-inputs/fdk/check_axioms.py "$RUNNER_TEMP/ax.log" "$(grep -cE '^theorem ' formal/fdk-aeneas/FdkSpec.lean)"
+          python3 verif-inputs/fdk/check_axioms.py "$RUNNER_TEMP/ax.log" "$(cat formal/fdk-aeneas/FdkSpec.lean formal/fdk-aeneas/FdkJudge.lean | grep -cE '^theorem ')"
 
   verus:
     runs-on: ubuntu-latest
@@ -266,7 +276,7 @@ jobs:
           [ -d lean4checker ] || git clone https://github.com/leanprover/lean4checker
           cd lean4checker && git checkout "$LEAN4CHECKER_REV" && cp "$HOME/aeneas/backends/lean/lean-toolchain" . && lake build
           cd "$HOME/aeneas/backends/lean"
-          for mod in CoreV2 FdkSpec V_original.DosConsent.Funs V_original.DosCore.Funs V_original.Refinement; do
+          for mod in CoreV2 FdkSpec FdkJudge V_original.DosConsent.Funs V_original.DosCore.Funs V_original.Refinement; do
             lake env "$HOME/lean4checker/.lake/build/bin/lean4checker" "$mod" 2>&1 | tail -3 | tee -a "$GITHUB_STEP_SUMMARY"
             test "${PIPESTATUS[0]}" = 0
           done

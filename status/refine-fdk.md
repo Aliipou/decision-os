@@ -1,66 +1,63 @@
 # Status: F3-FDK, the legitimacy layer on the shipped Rust (`refine/fdk`)
 
-Branch `refine/fdk` = `origin/rust/integrate` fast-forwarded to `origin/ws/consent` (69e3c43; integrate
-has no `dos-consent`, E-F3-3) plus this work. Local commits only. Design: `design/refine-fdk.md`.
+Branch `refine/fdk` = `origin/rust/integrate` (faf0415, consent merged, #35) plus this work. Local
+commits only. Design: `design/refine-fdk.md`. Round 2: E-F3-1 and E-F3-2 done (ESCALATION.md).
 **A proof is valid only for the exact implementation and assumptions it covers.**
 
 ## What the layer is, exactly
-- `crates/dos-consent/src/legit.rs` (NEW): `gate_core` (the rule order of the consent gate, CoreV2
-  `decideC`/`decideN` with the E-B7 order), `class_of` (refusal -> record class), `outcome_refusal`.
-  `gate::decide` takes its verdict and reason from `gate_core` and nothing else.
-- `crates/dos-core/src/verdict.rs::meet` (and `rank`): the verdict lattice, DENY absorbing (E2E-15).
-- NOT covered: `CoreV2.evaluate` as a whole has no Rust implementation (E-F3-2). `check_record`
-  (signatures, rendering, manifest, capacity, revocation, fraud, disavowal) is not translated; its
-  per-record classification is the explicit interface `FdkSpec.ClassifyFaithful` (a limiting part).
+- `crates/dos-consent/src/legit.rs`: `gate_core` (consent gate rule order, CoreV2 `decideN`, E-B7),
+  `missing_reason` (order-independent, E-F3-1), `class_of`, `outcome_refusal`, and the record judge
+  `judge_record` (+ `term_rule`, `len_within`, `cap_holds`, `caps_*`, `revocs_verdict`,
+  `disavs_verdict`): every `ValidV2` check in `check_record`'s order, over facts (E-F3-2).
+- `gate::check_record = judge_record(record_facts(..))`; `record_facts` only reads.
+- `crates/dos-core/src/verdict.rs::meet`/`rank`: the verdict lattice, DENY absorbing (E2E-15).
+- Remaining assumption: `FdkJudge.FactsFaithful` (each fact read correctly: store lookups, Ed25519,
+  SHA-256, the renderer, id comparison, the k-of-n attestor count) and `FdkJudge.WF` (unique
+  principal and manifest ids). `CoreV2.evaluate` as a whole has no Rust implementation.
 
-## The theorems (statements in the files)
+## The theorems
 | Where | Theorem | Says | Checked |
 |---|---|---|---|
-| `formal/fdk-aeneas/FdkSpec.lean` | `gate_deny_absorbing`, `gate_deny_absorbing_append`, `gate_waiver_denies` | an inalienable action or any signed waiver is DENY whatever else holds (E2E-15, E-B7) | locally, Lean 4.36.0 |
-| same | `gate_allow_iff`, `gate_stale_defers`, `gate_silence_not_consent` | ALLOW iff positive support from every needed person; stale before missing | locally |
-| same | `gate_bridge`, `gate_bridge_exact`, `gateC_bridge` | over a world's records, the Rust table gives `CoreV2.decideN`/`decideC`'s outcome: exact for ALLOW, DENY, DEFER(stale); DEFER reasons modulo E-F3-1 | locally |
-| same | `reason_discrepancy_witness` | the E-F3-1 case is real (Rust `missing`, Lean `disavowed`) | locally |
-| same | `gate_witnesses`, `bridge_witnesses` | every outcome reached, on CoreV2's vector world | locally |
-| same | `meetS_*`, `foldl_meetS_deny` | meet: DENY absorbs, ALLOW identity, no amplification; a fold with DENY is DENY | locally |
-| `formal/fdk-aeneas/Refinement.lean` | `gate_core_spec` | the EXTRACTED `gate_core` returns `ok (spec outcome)` for EVERY input: no panic, no divergence | **needs CI** |
-| same | `gate_core_refines`, `gate_core_complete` | both directions: every result is the spec's; every spec input (via `concPs`) gets its outcome | **needs CI** |
-| same | `rust_deny_absorbing`, `rust_waiver_denies`, `rust_allow_iff`, `rust_stale_defers` | the security properties on the extracted code | **needs CI** |
-| same | `rust_refines_decideN` | layer theorem: under `ClassifyFaithful`, the extracted gate returns `decideN`'s outcome (as above) | **needs CI** |
-| same | `class_of_*`, `outcome_refusal_spec`, `meet_spec`, `rust_meet_*` | classification, reported reason, meet on the extraction | **needs CI** |
-| same | `witness_*` | concrete ALLOW / DENY / DEFER on the extraction; `witness_layer_allow`: the hypothesis is satisfiable | **needs CI** |
-| `legit.rs`, `verdict.rs` (Verus) | ensures of `gate_core`, `class_of`, `outcome_refusal`, `has_*`, `any_*`, `first_missing`, `rank`, `meet` | `gate_core == s_gate` plus DENY absorbing, ALLOW iff support, stale rule stated separately; `meet` DENY absorbing, identity, selects an operand, no amplification | locally: **30 verified, 0 errors** |
+| `FdkSpec.lean` | `gate_deny_absorbing*`, `gate_waiver_denies`, `gate_allow_iff`, `gate_stale_defers`, `gate_silence_not_consent` | DENY absorbs; signed waiver DENY (E-B7); ALLOW iff support; stale before missing | locally, Lean 4.36.0 |
+| same | `missingRec_eq`, `missingReason_perm` | the Rust recursion computes the rule; the reason is order-independent | locally |
+| same | `gate_bridge`, `gateC_bridge` | over a world's records the gate is EXACTLY `decideN`/`decideC` (no `coarse`) | locally |
+| same | `reason_agreement_witness`, `gate_witnesses`, `bridge_witnesses` | the old E-F3-1 case now agrees, both orders; every outcome reached | locally |
+| `FdkJudge.lean` | `judge_classes` | on `Nice` facts the judge's class is `classify`'s three-way table | locally |
+| same | `judge_bridge`, `classifyFaithful_of_facts`, `judged_gate_is_decideN` | on a world's facts (`WF`) the judge's class IS `classify`; the gate over judged facts is `decideN` | locally |
+| same | `judge_waiver`, `judge_witnesses` | E-B7 at record level; every class reached on CoreV2's vector world | locally |
+| `Refinement.lean` | `gate_core_spec`, `gate_core_refines`, `gate_core_complete`, `missing_reason_spec` | the EXTRACTED gate returns `ok (spec)` for every input, both directions | **needs CI** |
+| same | `rust_refines_decideN` | under `ClassifyFaithful`, the extracted gate returns exactly `decideN`'s outcome | **needs CI** |
+| same | `judge_record_spec`, `term_rule_spec`, `len_within_spec`, `*_verdict_spec`, `rust_judge_waiver`, `rust_judge_classifies` | the extracted judge returns the model judge's answer; under `FactsFaithful` its class is `classify` | **needs CI** |
+| same | `meet_spec`, `rust_meet_*`, `witness_*` | meet and concrete outcomes on the extraction | **needs CI** |
+| Verus (`legit.rs`, `verdict.rs`) | ensures of every function above | `== s_*` specs plus DENY absorbing, ALLOW iff, stale rule, judge E-B7 clause | locally: **86 verified, 0 errors** |
 
-## Evidence (local, this machine)
+## Evidence (local, this machine, round 2)
 ```
-$ verus lib.rs --crate-type=lib --edition=2021 --crate-name fdk_verus     (verif-inputs/fdk-verus; Verus 0.2026.12.20.7c69201)
-verification results:: 30 verified, 0 errors                                 exit 0
-$ for m in $(mutate.py --list): mutate + verus
-deny_overridable: verus exit 1 :: 29 verified, 1 errors :: error: postcondition not satisfied
-drop_waiver: verus exit 1 :: 29 verified, 1 errors :: error: postcondition not satisfied
-flip_stale_order: verus exit 1 :: 29 verified, 1 errors :: error: postcondition not satisfied
-waiver_misclassified: verus exit 1 :: 29 verified, 1 errors :: error: postcondition not satisfied
-meet_deny_rank: verus exit 1 :: 29 verified, 1 errors :: error: postcondition not satisfied
-$ lean -o CoreV2.olean formal/core-v2/CoreV2.lean; lean -o FdkSpec.olean formal/fdk-aeneas/FdkSpec.lean   (Lean 4.36.0)
-exit 0, no output (no error, no warning)
-$ check_axioms.py (35 x #print axioms FdkSpec.*)
-axiom check: 35 theorems, only ['Classical.choice', 'Quot.sound', 'propext']       exit 0
-$ grep -nE "\bsorry\b|\badmit\b|^axiom|native_decide" formal/fdk-aeneas/FdkSpec.lean   -> exit 1 (none)
-$ cargo +1.96.0-x86_64-pc-windows-gnu test -p dos-consent --lib
-test gate::equiv::gate_core_handles_ten_thousand_records ... ok
-test gate::equiv::gate_core_equals_the_old_fold_on_generated_classes ... ok
-test gate::equiv::equivalent_on_every_gate_vector ... ok
-test gate::equiv::equivalent_on_generated_worlds ... ok
-test result: ok. 4 passed; 0 failed                                          exit 0
-$ cargo +1.96.0-x86_64-pc-windows-gnu test -p dos-core -p dos-consent       (full, before rustfmt)
-18 test binaries (doc tests included), every one "test result: ok"; 157 passed, 0 failed, 4 ignored (pre-existing)   exit 0
-$ rustfmt --check (changed files) -> clean; then test -p dos-consent --lib --test gate_vectors -> 4 + 1 passed, exit 0
-$ cargo clippy -p dos-core -p dos-consent --lib --tests -- -D warnings      exit 0, no warning
-$ sanity: gate.rs mutated (detail dropped) -> equivalent_on_every_gate_vector FAILED ("vector rendering_forged"); restored
+$ verus lib.rs ... (verif-inputs/fdk-verus; Verus 0.2026.12.20.7c69201)
+verification results:: 86 verified, 0 errors
+$ 9 mutants (mutate.py --list), each: mutate + verus
+every one: "verification results:: 85 verified, 1 errors"  (9/9 killed)
+$ lean (4.36.0) CoreV2, FdkSpec, FdkJudge -> no error, no warning
+$ check_axioms.py (#print axioms of all FdkSpec + FdkJudge theorems)
+axiom check: 70 theorems, only ['Classical.choice', 'Quot.sound', 'propext']
+$ grep sorry/admit/axiom/native_decide FdkSpec.lean FdkJudge.lean -> none
+$ cargo test -p dos-core -p dos-consent  -> every binary "test result: ok", 0 failed (see commit round)
+  gate::equiv: 6 passed (vectors exact; 600 generated worlds, 2983 records check_record == reference,
+  2 E-F3-1 reason changes, each checked field by field; 20 000 class lists vs spec_fold and old_fold;
+  order reversal; term rule vs Consent::term_ok on 40 000 edge cases incl. i64 extremes)
+$ wire.sh simulated on the CI artifacts of run 51044717878 (lakefile.lean and lakefile.toml): exit 0
 ```
+CI run 51044717878 (538eed3): rust, lean-model, verus SUCCESS; aeneas FAILED at the wiring step:
+Aeneas at the pinned rev emits Lean module headers (`public import DosConsent.Types`) and `wire.sh`
+matched only `^import`, so `prefix()` returned nothing and `set -e` exited silently. Fixed (both
+forms accepted, failures now print the line and the imports).
 
 ## Behaviour equivalence of the rewrite (owner-approved direction, E-F3-4)
-`gate::equiv` (`crates/dos-consent/src/gate_equiv.rs`) holds `decide_reference`, the pre-split `decide`
-copied verbatim (only renamed). Required: identical `ConsentDecision` (verdict, reason, detail, asks,
+`gate::equiv` (`crates/dos-consent/src/gate_equiv.rs`) holds `decide_reference` and
+`check_record_reference`, the pre-split functions copied verbatim (renamed; the reference decide
+calls the reference check). `decide` must equal the reference except the owner-approved E-F3-1
+reason change, which is asserted case by case; `check_record` must equal its reference on every
+record. Required: identical `ConsentDecision` (verdict, reason, detail, asks,
 relied-on) on all 63 named worlds of `tests/vectors/gate.json` (file unchanged), on 600 generated worlds
 (three named worlds merged, extra and duplicate persons, irreversible flips, inalienable needs, per-person
 store failures, stale and erroring freshness; the run must reach ALLOW, DEFER and DENY and at least 12
@@ -78,11 +75,10 @@ Rust constructs avoided in `legit.rs`, and why:
 | `==` on enums inside the core | pulls the derived `PartialEq` impl into the translation | `match` only |
 
 ## Mutants (`verif-inputs/fdk/mutate.py`, one exact replacement each, must occur exactly once)
-`deny_overridable` (a person's valid consent cancels their own waiver), `drop_waiver` (record-level
-E-B7 rule removed), `flip_stale_order` (stale before waiver, the pre-E-B7 order), `waiver_misclassified`
-(`InalienableRight` classified `Other`), `meet_deny_rank` (DENY ranked with DEFER: not absorbing).
-Verus: 5/5 killed locally. Aeneas: each mutant is re-extracted; a kill counts only if the extraction is
-clean (exit 0, no `sorry`, typechecks) and `Refinement.lean` then fails. **Needs CI.**
+`deny_overridable`, `drop_waiver`, `flip_stale_order`, `waiver_misclassified`, `meet_deny_rank`,
+and round 2: `missing_reason_first` (E-F3-1 regression), `judge_drop_not_terminable`,
+`judge_ignore_disavowal`, `judge_act_cap_off_by_one`. Verus: 9/9 killed locally. Aeneas: a kill
+counts only with a clean, typechecking extraction and a failing `Refinement.lean`. **Needs CI.**
 
 ## CI: `.github/workflows/refine-fdk.yml` (NOT run yet; no credentials here)
 Jobs `rust`, `lean-model`, `verus`, `aeneas`, `verdict`. Every step after checkout has `if: always()`
@@ -96,13 +92,13 @@ tag. `Probe.lean` prints the generated definitions on every run so the next roun
 ## The 100/100 bar
 | # | Point | Status | Evidence |
 |---|---|---|---|
-| 1 | SPEC | MET locally (review pending) | `FdkSpec.gate`, bridge to `CoreV2.decideN` (`gate_bridge*`); CI run: none yet |
-| 2 | REFINEMENT both directions | NOT MET (written, unchecked) | `Refinement.lean`; needs the CI extraction. Covers `gate_core`/`class_of`/`outcome_refusal`/`meet`, not `check_record`, not `evaluate` |
-| 3 | SECOND METHOD | MET locally | Verus 30 verified, 0 errors; CI job `verus` not run |
-| 4 | NO HOLES | PARTIAL | FdkSpec: standard axioms only, no sorry; Refinement axioms and lean4checker need CI; `ClassifyFaithful` is an interface outside the irreducible ledger (limiting part) |
-| 5 | BITES | PARTIAL | Verus 5/5 locally; Aeneas mutants need CI |
-| 6 | NON-VACUOUS | MET for the model; extraction witnesses need CI | `gate_witnesses`, `bridge_witnesses`, `witness_*`, `witness_layer_allow` |
-| 7 | GATED | NOT MET | the workflow triggers on every PR touching the code; making it a REQUIRED check is branch protection (owner) |
-| 8 | REPRODUCIBLE | PARTIAL | pinned versions; one command per method (`verif-inputs/fdk/verus.sh`, the workflow); no single top-level command yet |
-| 9 | COMPOSED | NOT MET | `Stack.no_unauthorized_effect` still takes `FdkOblig` over `CoreV2.evaluate`; this layer refines `decideC`, a part of it (E-F3-2) |
-| 10 | INDEPENDENTLY REVIEWED | NOT MET | no red-team or verifier round yet |
+| 1 | SPEC | MET locally | `FdkSpec.gate` exact bridge to `decideN`; `FdkJudge.judge` bridge to `classify` |
+| 2 | REFINEMENT both directions | NOT MET until CI | `Refinement.lean` (gate, judge, meet) written against the generated shapes; unchecked |
+| 3 | SECOND METHOD | MET locally (CI verus job passed on 538eed3) | Verus 86 verified, 0 errors |
+| 4 | NO HOLES | PARTIAL | model: 70 theorems, standard axioms; Refinement axioms/lean4checker need CI; `FactsFaithful` + `WF` remain |
+| 5 | BITES | PARTIAL | Verus 9/9 locally; Aeneas mutants need CI |
+| 6 | NON-VACUOUS | MET for the model; extraction witnesses need CI | `*_witnesses`, `witness_*` |
+| 7 | GATED | NOT MET | required-check status is branch protection (owner) |
+| 8 | REPRODUCIBLE | PARTIAL | pinned tools; one workflow; no single local command |
+| 9 | COMPOSED | NOT MET | `Stack.no_unauthorized_effect` still takes `FdkOblig` over `CoreV2.evaluate` |
+| 10 | INDEPENDENTLY REVIEWED | NOT MET | no red-team round yet |

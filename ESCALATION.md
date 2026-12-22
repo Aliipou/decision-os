@@ -510,3 +510,18 @@ Owner items:
   equivalence tests; `verdict.rs` and `legit.rs` carry Verus attributes under
   `cfg(verus_keep_ghost)` (erased by rustc in every cargo build); the workspace `check-cfg` lists
   `verus_keep_ghost`. Old and new `decide` are identical on every tested input (status/refine-fdk.md).
+
+### F3-FDK round 2 (2026-12-22): owner decisions on E-F3-1..4, relayed by the lead
+- **E-F3-1 DECIDED (option 1), DONE.** `legit::missing_reason` (was `first_missing`) is
+  order-independent: `Disavowed` if ANY readable person without a valid consent has a record only a
+  disavowal voids. All 63 gate vectors unchanged (`gate_vectors`, `equivalent_on_every_gate_vector`).
+  `coarse` is gone: `FdkSpec.gate_bridge : toCOut (gateN ..) = decideN ..` is exact, the reason
+  included; `reason_discrepancy_witness` is replaced by `reason_agreement_witness`.
+- **E-F3-2 DECIDED (a), DONE (CI pending for the Aeneas half).** `legit::judge_record` applies every
+  `ValidV2` rule in `check_record`'s order over plain facts (term arithmetic included);
+  `gate::record_facts` only reads (stores, Ed25519, SHA-256, renderer, id equality, k-of-n count).
+  `FdkJudge.judge_bridge` proves the judge's class is `FdkSpec.classify` on a world's facts (unique
+  ids), so `ClassifyFaithful` reduces to `FdkJudge.FactsFaithful` (fact reads only).
+  Remaining limiting part: `FactsFaithful` itself (crypto and store reads), and `WF` (unique ids).
+- **E-F3-3 MOOT.** `ws/consent` merged into `rust/integrate` (#35, faf0415); `refine/fdk` rebased on it.
+- **E-F3-4 ACCEPTED.**

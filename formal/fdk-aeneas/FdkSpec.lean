@@ -11,11 +11,8 @@ Layers (status/refine-fdk.md):
      person (`gate_allow_iff`), stale before missing (`gate_stale_defers`).
   2. Bridge to CoreV2: `classify` is the Lean meaning of `check_record`'s classification (the
      record-level checks are NOT part of this refinement; see `ClassifyFaithful` below). Over the
-     world's records, `gate` gives the same verdict as `CoreV2.decideN` (`gate_bridge`), exactly the
-     same outcome for ALLOW, DENY and DEFER(stale) (`gate_bridge_allow`, `gate_bridge_deny`,
-     `gate_bridge_stale`), and the same DEFER reason except one documented case
-     (`reason_discrepancy_witness`: Rust reports the FIRST failing person's reason, Lean reports
-     `disavowed` if ANY failing person was disavowed; both are DEFER).
+     world's records, `gate` gives EXACTLY `CoreV2.decideN`'s outcome (`gate_bridge`), reason
+     included (E-F3-1 decided 2026-12-22: the Rust reason is order-independent, as in Lean).
   3. `meetS`: the verdict lattice meet of `dos_core::verdict::meet`; DENY absorbs (E2E-15).
 -/
 import CoreV2
@@ -68,12 +65,26 @@ def allValid : List PS → Bool
   | .unreadable :: tl => allValid tl
   | .read rs :: tl => has .valid rs && allValid tl
 
-/-- The first readable person without a valid record, and whether a disavowal is why. -/
-def firstMissing : List PS → Miss
+/-- Some readable person without a valid record has a record only a disavowal voids. -/
+def anyFailDisav : List PS → Bool
+  | [] => false
+  | .unreadable :: tl => anyFailDisav tl
+  | .read rs :: tl => (!has .valid rs && has .disav rs) || anyFailDisav tl
+
+/-- Why consent is missing, as `decideN`'s last rows read (order-independent). -/
+def missingReason (ps : List PS) : Miss :=
+  if allValid ps then .no else if anyFailDisav ps then .disav else .missing
+
+/-- Rust `legit::missing_reason`, recursion as written. -/
+def missingRec : List PS → Miss
   | [] => .no
-  | .unreadable :: tl => firstMissing tl
+  | .unreadable :: tl => missingRec tl
   | .read rs :: tl =>
-    if has .valid rs then firstMissing tl else if has .disav rs then .disav else .missing
+    if has .valid rs then missingRec tl
+    else if has .disav rs then .disav
+    else match missingRec tl with
+      | .disav => .disav
+      | _ => .missing
 
 /-- The decision table (Lean `decideC`/`decideN` order, E-B7). -/
 def gate (malformed needsKnown inalAction current : Bool) (ps : List PS) : GO :=
@@ -82,7 +93,7 @@ def gate (malformed needsKnown inalAction current : Bool) (ps : List PS) : GO :=
   else if inalAction then .denyInal
   else if anyInal ps then .denyInal
   else if !current || anyStale ps then .deferStale
-  else match firstMissing ps with
+  else match missingReason ps with
     | .no => .allow
     | .missing => .deferMissing
     | .disav => .deferDisav
@@ -143,14 +154,46 @@ theorem allValid_iff : ∀ (ps : List PS), allValid ps = true ↔ ∀ rs, PS.rea
       · exact h2 rs e
     · intro h; exact ⟨h r (List.mem_cons_self ..), fun rs hm => h rs (List.mem_cons_of_mem _ hm)⟩
 
-theorem firstMissing_no_iff : ∀ (ps : List PS), firstMissing ps = .no ↔ allValid ps = true
-  | [] => by simp [firstMissing, allValid]
-  | .unreadable :: tl => by rw [firstMissing, allValid, firstMissing_no_iff tl]
+theorem missingReason_no_iff (ps : List PS) : missingReason ps = .no ↔ allValid ps = true := by
+  unfold missingReason
+  cases allValid ps <;> cases anyFailDisav ps <;> simp
+
+theorem allValid_not_anyFailDisav : ∀ (ps : List PS), allValid ps = true → anyFailDisav ps = false
+  | [] => fun _ => rfl
+  | .unreadable :: tl => fun h => by
+    rw [allValid] at h; rw [anyFailDisav]; exact allValid_not_anyFailDisav tl h
+  | .read r :: tl => fun h => by
+    rw [allValid, Bool.and_eq_true] at h
+    rw [anyFailDisav, h.1, allValid_not_anyFailDisav tl h.2]; rfl
+
+/-- The recursion Rust runs computes the rule as it reads. -/
+theorem missingRec_eq : ∀ (ps : List PS), missingRec ps = missingReason ps
+  | [] => rfl
+  | .unreadable :: tl => by
+    rw [missingRec, missingRec_eq tl]; unfold missingReason; rw [allValid, anyFailDisav]
   | .read r :: tl => by
-    unfold firstMissing allValid
-    by_cases h1 : has .valid r = true
-    · simp [h1, firstMissing_no_iff tl]
-    · by_cases h2 : has .disav r = true <;> simp [h1, h2]
+    rw [missingRec, missingRec_eq tl]
+    unfold missingReason
+    rw [allValid, anyFailDisav]
+    cases h1 : has .valid r <;> cases h2 : has .disav r <;>
+      cases h3 : allValid tl <;> cases h4 : anyFailDisav tl <;> simp_all [allValid_not_anyFailDisav]
+
+/-- The reason does not depend on the order of the persons. -/
+theorem missingReason_perm {ps qs : List PS} (h : List.Perm ps qs) :
+    missingReason ps = missingReason qs := by
+  have hv : allValid ps = allValid qs := by
+    apply Bool.eq_iff_iff.2
+    rw [allValid_iff, allValid_iff]
+    exact ⟨fun a rs m => a rs (h.mem_iff.2 m), fun a rs m => a rs (h.mem_iff.1 m)⟩
+  have hd : ∀ (ps qs : List PS), List.Perm ps qs → anyFailDisav ps = anyFailDisav qs := by
+    intro ps qs h
+    induction h with
+    | nil => rfl
+    | cons x _ ih => cases x <;> simp only [anyFailDisav, ih]
+    | swap x y l =>
+      cases x <;> cases y <;> simp only [anyFailDisav] <;> cases anyFailDisav l <;> simp [Bool.or_comm]
+    | trans _ _ ih1 ih2 => exact ih1.trans ih2
+  unfold missingReason; rw [hv, hd ps qs h]
 
 /-- DENY absorbs: an inalienable action or any signed waiver of a readable person is DENY,
     whatever the freshness and whatever every other person's records are. -/
@@ -179,8 +222,8 @@ theorem gate_allow_iff (m nk ia cur : Bool) (ps : List PS) :
         anyStale ps = false ∧ allValid ps = true := by
   unfold gate
   cases m <;> cases nk <;> cases ia <;> cases cur <;>
-    cases h1 : anyInal ps <;> cases h2 : anyStale ps <;> cases h3 : firstMissing ps <;>
-    simp_all [(firstMissing_no_iff ps).symm]
+    cases h1 : anyInal ps <;> cases h2 : anyStale ps <;> cases h3 : missingReason ps <;>
+    simp_all [(missingReason_no_iff ps).symm]
 
 /-- Stale sources are DEFER unless a DENY applies first. -/
 theorem gate_stale_defers (cur : Bool) (ps : List PS) (h0 : anyInal ps = false)
@@ -373,51 +416,29 @@ theorem scanOf_anyStale (W : CWorld) (rd : Rd) (req : CReq) (n : NeedsV2) (t : I
   obtain ⟨c, _, he⟩ := List.mem_map.1 hm
   exact classify_ne_stale he
 
-/-- The first failing person of the Rust scan is a failing person of the Lean rule, and the
-    reason `disav` comes from a disavowal that Lean's `DisavowedReached` sees. -/
-theorem firstMissing_map_read (f : Nat × Bool → List RC) :
-    ∀ (l : List (Nat × Bool)),
-      (firstMissing (l.map (fun q => PS.read (f q))) = .disav →
-        ∃ q, q ∈ l ∧ RC.valid ∉ f q ∧ RC.disav ∈ f q) ∧
-      (firstMissing (l.map (fun q => PS.read (f q))) = .missing →
-        ∃ q, q ∈ l ∧ RC.valid ∉ f q ∧ RC.disav ∉ f q)
-  | [] => by simp [firstMissing]
-  | q :: tl => by
-    have ih := firstMissing_map_read f tl
-    simp only [List.map_cons, firstMissing]
-    by_cases h1 : has .valid (f q) = true
-    · rw [ite_eq_left h1]
-      exact ⟨fun h => let ⟨x, hx, h'⟩ := ih.1 h; ⟨x, List.mem_cons_of_mem _ hx, h'⟩,
-        fun h => let ⟨x, hx, h'⟩ := ih.2 h; ⟨x, List.mem_cons_of_mem _ hx, h'⟩⟩
-    · have hv : RC.valid ∉ f q := fun hm => h1 ((has_iff _ _).2 hm)
-      rw [ite_eq_right h1]
-      by_cases h2 : has .disav (f q) = true
-      · rw [ite_eq_left h2]
-        exact ⟨fun _ => ⟨q, List.mem_cons_self .., hv, (has_iff _ _).1 h2⟩, fun h => by cases h⟩
-      · rw [ite_eq_right h2]
-        exact ⟨(fun h => by cases h),
-          fun _ => ⟨q, List.mem_cons_self .., hv, fun hm => h2 ((has_iff _ _).2 hm)⟩⟩
+theorem scanOf_anyFailDisav (W : CWorld) (rd : Rd) (req : CReq) (n : NeedsV2) (t : Int) :
+    anyFailDisav (scanOf W rd req n t) = true ↔
+      ∃ q, q ∈ needed n ∧ ¬ PersonOK W rd req n q t ∧ DisavowedReached W rd req n q t := by
+  unfold scanOf
+  induction needed n with
+  | nil => simp [anyFailDisav]
+  | cons q tl ih =>
+    simp only [List.map_cons, anyFailDisav, Bool.or_eq_true, Bool.and_eq_true, Bool.not_eq_true',
+      ih, List.mem_cons]
+    have hv : has .valid (recsOf W rd req n t q) = false ↔ ¬ PersonOK W rd req n q t := by
+      rw [← mem_recsOf_valid, ← has_iff]; cases has .valid (recsOf W rd req n t q) <;> simp
+    have hd : has .disav (recsOf W rd req n t q) = true ↔ DisavowedReached W rd req n q t := by
+      rw [← mem_recsOf_disav, has_iff]
+    rw [hv, hd]
+    constructor
+    · rintro (h | ⟨x, hx, h⟩)
+      · exact ⟨q, Or.inl rfl, h⟩
+      · exact ⟨x, Or.inr hx, h⟩
+    · rintro ⟨x, (rfl | hx), h⟩
+      · exact Or.inl h
+      · exact Or.inr ⟨x, hx, h⟩
 
-/-- If NO failing person is disavowed, the first failing one is not either. -/
-theorem firstMissing_map_read_not_disav (f : Nat × Bool → List RC) :
-    ∀ (l : List (Nat × Bool)), (∀ q, q ∈ l → RC.valid ∉ f q → RC.disav ∉ f q) →
-      firstMissing (l.map (fun q => PS.read (f q))) ≠ .disav
-  | [] => by simp [firstMissing]
-  | q :: tl => by
-    intro h
-    have ih := firstMissing_map_read_not_disav f tl
-      (fun x hx => h x (List.mem_cons_of_mem _ hx))
-    simp only [List.map_cons, firstMissing]
-    by_cases h1 : has .valid (f q) = true
-    · rw [ite_eq_left h1]; exact ih
-    · have hv : RC.valid ∉ f q := fun hm => h1 ((has_iff _ _).2 hm)
-      have hd := h q (List.mem_cons_self ..) hv
-      have h2 : ¬ has .disav (f q) = true := fun e => hd ((has_iff _ _).1 e)
-      rw [ite_eq_right h1, ite_eq_right h2]
-      intro e; cases e
-
-/-- Lean's outcome type, with the two DEFER reasons that the Rust order may name differently
-    merged (`coarse`). -/
+/-- Lean's outcome type. -/
 def toCOut : GO → COut
   | .allow => .allow
   | .denyMalformed => .deny .needsUnknown  -- unreachable from the bridge (Lean has no malformed)
@@ -426,10 +447,6 @@ def toCOut : GO → COut
   | .deferStale => .defer .stale
   | .deferMissing => .defer .missing
   | .deferDisav => .defer .disavowed
-
-def coarse : COut → COut
-  | .defer .disavowed => .defer .missing
-  | o => o
 
 /-- The Rust gate's inputs in a Lean world. -/
 def gateN (W : CWorld) (rd : Rd) (req : CReq) (n : NeedsV2) (t : Int) : GO :=
@@ -442,12 +459,13 @@ theorem gateN_eq (W : CWorld) (rd : Rd) (req : CReq) (n : NeedsV2) (t : Int) :
       else if ∃ q, q ∈ needed n ∧ InalSigned W req q.1 then .denyInal
       else if W.current = false then .deferStale
       else if ∀ q, q ∈ needed n → PersonOK W rd req n q t then .allow
-      else if firstMissing (scanOf W rd req n t) = .disav then .deferDisav
+      else if ∃ q, q ∈ needed n ∧ ¬ PersonOK W rd req n q t ∧ DisavowedReached W rd req n q t
+        then .deferDisav
       else .deferMissing := by
   have hS := scanOf_anyStale W rd req n t
   have hI := scanOf_anyInal W rd req n t
   have hA := scanOf_allValid W rd req n t
-  have hF := firstMissing_no_iff (scanOf W rd req n t)
+  have hD := scanOf_anyFailDisav W rd req n t
   unfold gateN gate
   by_cases r : n.rclass = .inalienable
   · rw [ite_eq_left r]; simp [r]
@@ -460,19 +478,28 @@ theorem gateN_eq (W : CWorld) (rd : Rd) (req : CReq) (n : NeedsV2) (t : Int) :
   cases hc : W.current
   · simp
   simp only [Bool.not_true, Bool.false_eq_true, ite_false, Bool.true_eq_false]
+  unfold missingReason
   by_cases a : ∀ q, q ∈ needed n → PersonOK W rd req n q t
-  · rw [ite_eq_left a, hF.2 (hA.2 a)]
+  · rw [ite_eq_left a, hA.2 a]; rfl
   rw [ite_eq_right a]
-  have hno : firstMissing (scanOf W rd req n t) ≠ .no := fun e => a (hA.1 (hF.1 e))
-  cases e : firstMissing (scanOf W rd req n t)
-  · exact absurd e hno
-  · simp
-  · simp
+  have hav : allValid (scanOf W rd req n t) = false := by
+    cases e : allValid (scanOf W rd req n t)
+    · rfl
+    · exact absurd (hA.1 e) a
+  rw [hav]
+  by_cases d : ∃ q, q ∈ needed n ∧ ¬ PersonOK W rd req n q t ∧ DisavowedReached W rd req n q t
+  · rw [ite_eq_left d, hD.2 d]; rfl
+  · rw [ite_eq_right d]
+    have hfd : anyFailDisav (scanOf W rd req n t) = false := by
+      cases e : anyFailDisav (scanOf W rd req n t)
+      · rfl
+      · exact absurd (hD.1 e) d
+    rw [hfd]; rfl
 
-/-- THE BRIDGE: over the world's records the Rust decision table gives `CoreV2.decideN`'s outcome,
-    with the two DEFER reasons `missing` / `disavowed` merged. -/
+/-- THE BRIDGE: over the world's records the Rust decision table gives EXACTLY
+    `CoreV2.decideN`'s outcome, the DEFER reason included. -/
 theorem gate_bridge (W : CWorld) (rd : Rd) (req : CReq) (n : NeedsV2) (t : Int) :
-    coarse (toCOut (gateN W rd req n t)) = coarse (decideN W rd req n t) := by
+    toCOut (gateN W rd req n t) = decideN W rd req n t := by
   rw [gateN_eq]
   unfold decideN
   by_cases r : n.rclass = .inalienable
@@ -487,45 +514,13 @@ theorem gate_bridge (W : CWorld) (rd : Rd) (req : CReq) (n : NeedsV2) (t : Int) 
   by_cases a : ∀ q, q ∈ needed n → PersonOK W rd req n q t
   · rw [ite_eq_left a, ite_eq_left a]; rfl
   rw [ite_eq_right a, ite_eq_right a]
-  by_cases d : firstMissing (scanOf W rd req n t) = .disav <;>
-    by_cases d' : ∃ q, q ∈ needed n ∧ ¬ PersonOK W rd req n q t ∧ DisavowedReached W rd req n q t <;>
-    simp only [d, d', ite_true, ite_false] <;> rfl
+  by_cases d : ∃ q, q ∈ needed n ∧ ¬ PersonOK W rd req n q t ∧ DisavowedReached W rd req n q t
+  · rw [ite_eq_left d, ite_eq_left d]; rfl
+  · rw [ite_eq_right d, ite_eq_right d]; rfl
 
-/-- Exact for ALLOW, DENY and DEFER(stale); for the other DEFER reasons, Rust `disavowed` implies
-    Lean `disavowed`, and Lean `missing` implies Rust `missing`. -/
-theorem gate_bridge_exact (W : CWorld) (rd : Rd) (req : CReq) (n : NeedsV2) (t : Int) :
-    (gateN W rd req n t = .allow ↔ decideN W rd req n t = .allow) ∧
-    (gateN W rd req n t = .denyInal ↔ decideN W rd req n t = .deny .inalienable) ∧
-    (gateN W rd req n t = .deferStale ↔ decideN W rd req n t = .defer .stale) ∧
-    (gateN W rd req n t = .deferDisav → decideN W rd req n t = .defer .disavowed) ∧
-    (decideN W rd req n t = .defer .missing → gateN W rd req n t = .deferMissing) := by
-  have hFm := firstMissing_map_read (recsOf W rd req n t) (needed n)
-  have hD : firstMissing (scanOf W rd req n t) = .disav →
-      ∃ q, q ∈ needed n ∧ ¬ PersonOK W rd req n q t ∧ DisavowedReached W rd req n q t := by
-    intro e
-    obtain ⟨q, hq, hv, hd⟩ := hFm.1 e
-    exact ⟨q, hq, fun hp => hv (mem_recsOf_valid.2 hp), mem_recsOf_disav.1 hd⟩
-  rw [gateN_eq]
-  unfold decideN
-  by_cases r : n.rclass = .inalienable
-  · rw [ite_eq_left r, ite_eq_left r]; decide
-  rw [ite_eq_right r, ite_eq_right r]
-  by_cases i : ∃ q, q ∈ needed n ∧ InalSigned W req q.1
-  · rw [ite_eq_left i, ite_eq_left i]; decide
-  rw [ite_eq_right i, ite_eq_right i]
-  by_cases c : W.current = false
-  · rw [ite_eq_left c, ite_eq_left c]; decide
-  rw [ite_eq_right c, ite_eq_right c]
-  by_cases a : ∀ q, q ∈ needed n → PersonOK W rd req n q t
-  · rw [ite_eq_left a, ite_eq_left a]; decide
-  rw [ite_eq_right a, ite_eq_right a]
-  by_cases d : firstMissing (scanOf W rd req n t) = .disav
-  · have d' := hD d
-    rw [ite_eq_left d, ite_eq_left d']; decide
-  · rw [ite_eq_right d]
-    by_cases d' : ∃ q, q ∈ needed n ∧ ¬ PersonOK W rd req n q t ∧ DisavowedReached W rd req n q t
-    · rw [ite_eq_left d']; decide
-    · rw [ite_eq_right d']; decide
+/-- `toCOut` is injective, so the bridge also reads outcome by outcome. -/
+theorem toCOut_inj : ∀ {a b : GO}, a ≠ .denyMalformed → toCOut a = toCOut b → a = b := by
+  intro a b ha h; cases a <;> cases b <;> first | rfl | exact absurd rfl ha | cases h
 
 /-- The consent gate with unknown requirements (`decideC`): the Rust gate gets `needs_known =
     false` and no scan. -/
@@ -535,20 +530,20 @@ def gateC (W : CWorld) (rd : Rd) (req : CReq) (n : Option NeedsV2) (t : Int) : G
   | some n => gateN W rd req n t
 
 theorem gateC_bridge (W : CWorld) (rd : Rd) (req : CReq) (n : Option NeedsV2) (t : Int) :
-    coarse (toCOut (gateC W rd req n t)) = coarse (decideC W rd req n t) := by
+    toCOut (gateC W rd req n t) = decideC W rd req n t := by
   cases n with
   | none => rfl
   | some n => exact gate_bridge W rd req n t
 
-/-- The one place the Rust order and the Lean rule name a different DEFER reason: person 3
-    (first) has no record and person 2's consent is voided by a disavowal. Rust: the FIRST failing
-    person, `missing`; Lean: ANY failing person disavowed, `disavowed`. Both are DEFER. Escalated
-    (ESCALATION.md, E-F3-1); the bridge above is stated modulo exactly this. -/
-theorem reason_discrepancy_witness :
+/-- The case that differed before E-F3-1 now agrees: person 3 (first) has no record and person
+    2's consent is voided by a disavowal. Both say `disavowed`, in either person order. -/
+theorem reason_agreement_witness :
     gateN { worldW with disavs := [⟨2, true, 0, 40⟩] } rdW reqW { needsW with affected := [3, 2] } 50
-        = .deferMissing ∧
+        = .deferDisav ∧
       decideN { worldW with disavs := [⟨2, true, 0, 40⟩] } rdW reqW
-        { needsW with affected := [3, 2] } 50 = .defer .disavowed := by decide
+        { needsW with affected := [3, 2] } 50 = .defer .disavowed ∧
+      gateN { worldW with disavs := [⟨2, true, 0, 40⟩] } rdW reqW
+        { needsW with affected := [2, 3] } 50 = .deferDisav := by decide
 
 /-! Non-vacuity of the bridge: the hypotheses-free bridge is met by concrete worlds with each
     outcome (the CoreV2 vectors). -/
