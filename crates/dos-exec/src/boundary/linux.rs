@@ -1,17 +1,29 @@
 //! Linux implementation of the OS boundary. Before the thread: the plan (paths, uid range,
-//! gid) and, under the start lock, a uid of the range that owns no process. Order on the throwaway thread: network namespace, the
-//! inheritable-fd check, Landlock, seccomp, then the spawn with the uid/gid drop and the
-//! three PEP pipes at fds 0, 1, 2. Each step refuses; nothing is left behind on refusal.
+//! gid, the opened and checked launcher) and, under the start lock, a uid of the range that
+//! owns no process (reclaiming the uids of ended tools when the range is exhausted). Order on
+//! the throwaway thread: network namespace, the inheritable-fd check (defence in depth),
+//! Landlock, seccomp, then the spawn with the uid/gid drop and the three PEP pipes at fds 0,
+//! 1, 2, which execs the trusted launcher `dos-confine-launch` by descriptor. The launcher
+//! closes every fd >= 3, checks its uid, gid and groups, and execs the tool. Each step
+//! refuses; nothing is left behind on refusal.
 
 use super::{BoundaryError, Confined, OsBoundary, SPAWN_LOCK, free_uid, seccomp};
 use landlock::{
     ABI, Access, AccessFs, AccessNet, BitFlags, CompatLevel, Compatible, LandlockStatus,
     PathBeneath, PathFd, Ruleset, RulesetAttr, RulesetCreatedAttr, RulesetStatus, Scope,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+/// File name of the trusted launcher (src/bin/dos-confine-launch.rs).
+const LAUNCHER: &str = "dos-confine-launch";
 
 /// Read-only system roots, used when they exist. Secrets must not live here.
 const SYSTEM_READ: &[&str] = &["/usr", "/lib", "/lib64", "/lib32", "/bin", "/sbin", "/etc"];
@@ -58,6 +70,8 @@ fn canon_lenient(p: &Path) -> Result<PathBuf, BoundaryError> {
 /// What the ruleset grants, all canonical.
 pub(super) struct Plan {
     prog: PathBuf,
+    /// The launcher, opened (close-on-exec) and checked; executed as /proc/self/fd/N.
+    launcher: Arc<File>,
     workdir: PathBuf,
     read: Vec<PathBuf>,
     exec: Vec<PathBuf>,
@@ -91,6 +105,15 @@ pub(super) fn plan(b: &OsBoundary, prog: &Path) -> Result<Plan, BoundaryError> {
             )));
         }
     }
+    // RT37b-3: nor one of its supplementary groups.
+    let groups = nix::unistd::getgroups()
+        .map_err(|e| cfg_err(format!("cannot list the gateway's groups: {e}")))?;
+    if groups.iter().any(|g| g.as_raw() == b.gid) {
+        return Err(cfg_err(format!(
+            "the tool gid {} is a supplementary group of the gateway; use a separate gid",
+            b.gid
+        )));
+    }
     if !prog.is_absolute() {
         return Err(cfg_err(format!(
             "the tool program must be an absolute path: {}",
@@ -105,7 +128,8 @@ pub(super) fn plan(b: &OsBoundary, prog: &Path) -> Result<Plan, BoundaryError> {
         )));
     }
     let prog = canon(prog)?;
-    let mut exec = vec![prog.clone()];
+    let (launcher_path, launcher) = open_launcher(b.launcher.as_deref())?;
+    let mut exec = vec![prog.clone(), launcher_path];
     for p in &b.exec {
         exec.push(canon(p)?);
     }
@@ -132,6 +156,7 @@ pub(super) fn plan(b: &OsBoundary, prog: &Path) -> Result<Plan, BoundaryError> {
     };
     let plan = Plan {
         prog,
+        launcher: Arc::new(launcher),
         workdir,
         read,
         exec,
@@ -154,6 +179,219 @@ pub(super) fn plan(b: &OsBoundary, prog: &Path) -> Result<Plan, BoundaryError> {
         }
     }
     Ok(plan)
+}
+
+/// Finds, opens and checks the trusted launcher. The opened file is what runs (by descriptor),
+/// so the checks hold for the executed bytes: a regular file, owned by root or by the owner
+/// of the gateway executable, executable by others (the tool uid), writable by nobody else.
+fn open_launcher(explicit: Option<&Path>) -> Result<(PathBuf, File), BoundaryError> {
+    let lerr = |m: String| cfg_err(format!("launcher {LAUNCHER}: {m}"));
+    let exe = std::env::current_exe().map_err(|e| lerr(format!("no current executable: {e}")))?;
+    let exe_owner = std::fs::metadata(&exe)
+        .map_err(|e| lerr(format!("{}: {e}", exe.display())))?
+        .uid();
+    let candidates: Vec<PathBuf> = match explicit {
+        Some(p) => vec![p.to_path_buf()],
+        None => {
+            let dir = exe
+                .parent()
+                .ok_or_else(|| lerr("the gateway executable has no directory".into()))?;
+            let mut v = vec![dir.join(LAUNCHER)];
+            // cargo puts test binaries in target/<profile>/deps, binaries one level up.
+            if dir.file_name().is_some_and(|n| n == "deps")
+                && let Some(up) = dir.parent()
+            {
+                v.push(up.join(LAUNCHER));
+            }
+            v
+        }
+    };
+    let path = candidates.iter().find(|p| p.is_file()).ok_or_else(|| {
+        lerr(format!(
+            "not found (looked at {candidates:?}); install it beside the gateway or set \
+                 OsBoundary::launcher"
+        ))
+    })?;
+    if !path.is_absolute() {
+        return Err(lerr(format!("{} is not an absolute path", path.display())));
+    }
+    let path = canon(path)?;
+    let f = File::open(&path).map_err(|e| lerr(format!("{}: {e}", path.display())))?;
+    let m = f
+        .metadata()
+        .map_err(|e| lerr(format!("{}: {e}", path.display())))?;
+    if !m.is_file() {
+        return Err(lerr(format!("{} is not a regular file", path.display())));
+    }
+    if m.uid() != 0 && m.uid() != exe_owner {
+        return Err(lerr(format!(
+            "{} is owned by uid {}, neither root nor the gateway executable's owner {exe_owner}",
+            path.display(),
+            m.uid()
+        )));
+    }
+    if m.mode() & 0o022 != 0 {
+        return Err(lerr(format!(
+            "{} is writable by group or others (mode {:o})",
+            path.display(),
+            m.mode() & 0o7777
+        )));
+    }
+    if m.mode() & 0o001 == 0 {
+        return Err(lerr(format!(
+            "{} is not executable by others (mode {:o})",
+            path.display(),
+            m.mode() & 0o7777
+        )));
+    }
+    Ok((path, f))
+}
+
+/// The tools this gateway started, by uid: the tool's pid and start time (so a reused pid is
+/// not mistaken for it), its gid and the launcher (which also reaps).
+struct ToolRecord {
+    pid: u32,
+    start: u64,
+    gid: u32,
+    launcher: Arc<File>,
+}
+
+static TOOLS: Mutex<BTreeMap<u32, ToolRecord>> = Mutex::new(BTreeMap::new());
+
+/// `(start time, is a zombie)` of `pid` from `/proc/<pid>/stat`, or `None` if it is gone.
+fn proc_stat(pid: u32) -> Option<(u64, bool)> {
+    let st = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // Fields after the command name, which ends at the last ')': state is field 3, the start
+    // time field 22.
+    let rest = st.get(st.rfind(')')? + 1..)?;
+    let mut f = rest.split_whitespace();
+    let state = f.next()?;
+    let start = f.nth(18)?.parse().ok()?;
+    Some((start, state == "Z"))
+}
+
+/// The tool itself has ended (exited, whether or not it has been waited for).
+fn ended(r: &ToolRecord) -> bool {
+    proc_stat(r.pid).is_none_or(|(start, zombie)| start != r.start || zombie)
+}
+
+/// Runs the launcher's `reap` mode as `uid`: `kill(-1, SIGKILL)` from inside the uid, which
+/// reaches exactly that uid's processes with no pid race. If it does not succeed (a leftover
+/// could kill the reaper, it runs as the same uid), the gateway kills each process of the uid
+/// it finds in /proc itself. True if no live process of the uid is left.
+fn reap_uid(uid: u32, r: &ToolRecord) -> bool {
+    let fd = format!("/proc/self/fd/{}", r.launcher.as_raw_fd());
+    let ok = match Command::new(&fd)
+        .arg("reap")
+        .arg(uid.to_string())
+        .env_clear()
+        .current_dir("/")
+        .uid(uid)
+        .gid(r.gid)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .spawn()
+    {
+        Ok(mut c) => {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                match c.try_wait() {
+                    Ok(Some(st)) => break st.success(),
+                    Ok(None) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    _ => {
+                        let _ = c.kill();
+                        let _ = c.wait();
+                        break false;
+                    }
+                }
+            }
+        }
+        Err(e) => {
+            eprintln!("decision-os: cannot start the reaper for uid {uid}: {e}");
+            false
+        }
+    };
+    if ok {
+        return true;
+    }
+    for _ in 0..50 {
+        let pids = live_pids_of(uid);
+        if pids.is_empty() {
+            return true;
+        }
+        for p in pids {
+            if let Ok(p) = i32::try_from(p) {
+                let _ = nix::sys::signal::kill(
+                    nix::unistd::Pid::from_raw(p),
+                    nix::sys::signal::Signal::SIGKILL,
+                );
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    live_pids_of(uid).is_empty()
+}
+
+/// Pids of live (non-zombie) processes that have `uid` as one of their uids.
+fn live_pids_of(uid: u32) -> Vec<u32> {
+    let mut v = Vec::new();
+    let Ok(rd) = std::fs::read_dir("/proc") else {
+        return v;
+    };
+    let want = uid.to_string();
+    for e in rd.flatten() {
+        let Some(pid) = e.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else {
+            continue;
+        };
+        let Ok(st) = std::fs::read_to_string(e.path().join("status")) else {
+            continue;
+        };
+        let zombie = st
+            .lines()
+            .find_map(|l| l.strip_prefix("State:"))
+            .is_some_and(|s| s.trim_start().starts_with('Z'));
+        let owns = st
+            .lines()
+            .find_map(|l| l.strip_prefix("Uid:"))
+            .is_some_and(|l| l.split_whitespace().any(|u| u == want));
+        if owns && !zombie {
+            v.push(pid);
+        }
+    }
+    v
+}
+
+/// Reaps every uid in `lo..=hi` whose tool has ended; returns how many were released. A uid
+/// whose leftovers could not be killed stays recorded (and busy) and is tried again later.
+pub(super) fn reap_ended(lo: u32, hi: u32) -> usize {
+    let done: Vec<(u32, ToolRecord)> = {
+        let mut t = TOOLS.lock().unwrap_or_else(PoisonError::into_inner);
+        let uids: Vec<u32> = t
+            .iter()
+            .filter(|(u, r)| (lo..=hi).contains(*u) && ended(r))
+            .map(|(u, _)| *u)
+            .collect();
+        uids.into_iter()
+            .filter_map(|u| t.remove(&u).map(|r| (u, r)))
+            .collect()
+    };
+    let mut n = 0;
+    for (uid, r) in done {
+        if reap_uid(uid, &r) {
+            n += 1;
+        } else {
+            eprintln!("decision-os: processes of tool uid {uid} survive; the uid stays in use");
+            TOOLS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(uid)
+                .or_insert(r);
+        }
+    }
+    n
 }
 
 /// Every uid that owns a process right now (real, effective, saved or filesystem uid), read
@@ -195,16 +433,32 @@ fn busy_uids() -> Result<BTreeSet<u32>, BoundaryError> {
 /// `SPAWN_LOCK` held.
 fn pick_uid(b: &OsBoundary) -> Result<u32, BoundaryError> {
     let (lo, hi) = b.uids;
-    free_uid(lo, hi, &busy_uids()?).ok_or_else(|| {
-        cfg_err(format!(
-            "no free tool uid in {lo}..={hi}: every uid owns a process (a running tool, a \
-             descendant or a zombie); refusing to share a uid between tools"
-        ))
-    })
+    if let Some(u) = free_uid(lo, hi, &busy_uids()?) {
+        return Ok(u);
+    }
+    // Exhausted: release the uids of tools that have ended (RT37b-4), then wait briefly for
+    // the killed leftovers to be reaped by their new parent; a uid is never handed out while
+    // any process, zombie included, owns it.
+    if reap_ended(lo, hi) > 0 {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if let Some(u) = free_uid(lo, hi, &busy_uids()?) {
+                return Ok(u);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    Err(cfg_err(format!(
+        "no free tool uid in {lo}..={hi}: every uid owns a process (a running tool, or a \
+         descendant or zombie that could not be reclaimed); refusing to share a uid between \
+         tools"
+    )))
 }
 
 /// Refuses if any descriptor >= 3 of the gateway would be inherited by the tool: an open
-/// writable descriptor would bypass Landlock, which checks at open time.
+/// writable descriptor would bypass Landlock, which checks at open time. Defence in depth
+/// only: it is a snapshot, and a descriptor another thread opens after it (RT37b-1) is closed
+/// by the launcher in the child, after the fork, before the tool runs.
 fn check_fds() -> Result<(), BoundaryError> {
     let dir = std::fs::read_dir("/proc/self/fd")
         .map_err(|e| BoundaryError::InheritableFd(format!("cannot list /proc/self/fd: {e}")))?;
@@ -339,14 +593,21 @@ fn confine_and_spawn(
     check_fds()?;
     let abi = landlock(plan)?;
     seccomp::install().map_err(BoundaryError::Seccomp)?;
-    // std drops supplementary groups (setgroups(0)) only when the real uid is 0.
+    // std drops supplementary groups (setgroups(0)) only when the real uid is 0; the launcher
+    // checks that none is left before the tool runs (RT37b-3).
     if !nix::unistd::getuid().is_root() {
         return Err(cfg_err(
             "strict mode needs a gateway started as root (real uid 0) to drop to the tool uid",
         ));
     }
-    let mut cmd = Command::new(&plan.prog);
-    cmd.args(args)
+    // The launcher runs by descriptor: no path lookup as the tool uid (its directory need not
+    // be searchable by it) and no swap between the check and the exec.
+    let mut cmd = Command::new(format!("/proc/self/fd/{}", plan.launcher.as_raw_fd()));
+    cmd.arg("exec")
+        .arg(uid.to_string())
+        .arg(b.gid.to_string())
+        .arg(&plan.prog)
+        .args(args)
         .env_clear()
         .env("PATH", "/usr/local/bin:/usr/bin:/bin")
         .env("HOME", &plan.workdir)
@@ -376,18 +637,34 @@ pub(super) fn spawn(
     let plan = plan(b, prog)?;
     // Held until the tool runs as its uid (std's spawn returns after execve), so the next
     // start sees that uid in use.
-    let _start = SPAWN_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _start = SPAWN_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let uid = pick_uid(b)?;
+    let launcher = Arc::clone(&plan.launcher);
+    let gid = b.gid;
     let b = b.clone();
     let args = args.to_vec();
     let t = std::thread::Builder::new()
         .name("dos-confine".into())
         .spawn(move || confine_and_spawn(&plan, &b, uid, &args))
         .map_err(|e| BoundaryError::Spawn(format!("cannot start the confinement thread: {e}")))?;
-    t.join()
-        .map_err(|_| BoundaryError::Spawn("the confinement thread failed".into()))?
+    let c = t
+        .join()
+        .map_err(|_| BoundaryError::Spawn("the confinement thread failed".into()))??;
+    // Recorded so its uid can be reclaimed once it has ended. Without a readable start time
+    // it is not recorded: its uid is then never reclaimed (fail closed), never wrongly so.
+    let pid = c.child.id();
+    if let Some((start, _)) = proc_stat(pid) {
+        TOOLS.lock().unwrap_or_else(PoisonError::into_inner).insert(
+            uid,
+            ToolRecord {
+                pid,
+                start,
+                gid,
+                launcher,
+            },
+        );
+    }
+    Ok(c)
 }
 
 #[cfg(test)]

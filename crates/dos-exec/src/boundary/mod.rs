@@ -89,6 +89,8 @@ pub struct OsBoundary {
     pub(crate) uids: (u32, u32),
     pub(crate) gid: u32,
     pub(crate) env: Vec<(String, String)>,
+    /// The trusted launcher (`dos-confine-launch`); default: beside the gateway executable.
+    pub(crate) launcher: Option<PathBuf>,
 }
 
 impl OsBoundary {
@@ -104,6 +106,7 @@ impl OsBoundary {
             uids: (uid, uid),
             gid,
             env: Vec::new(),
+            launcher: None,
         }
     }
 
@@ -115,6 +118,15 @@ impl OsBoundary {
     /// allowed by seccomp for a tool's own children; the kernel refuses it across uids).
     pub fn uid_range(mut self, lo: u32, hi: u32) -> Self {
         self.uids = (lo, hi);
+        self
+    }
+
+    /// The trusted launcher binary (`dos-confine-launch`). Default: the file of that name in
+    /// the gateway executable's directory (or, for a cargo test binary in `deps/`, its parent).
+    /// It must be owned by root or by the gateway executable's owner, executable by others
+    /// and not writable by group or others; `spawn` refuses otherwise.
+    pub fn launcher(mut self, p: impl Into<PathBuf>) -> Self {
+        self.launcher = Some(p.into());
         self
     }
 
@@ -151,7 +163,14 @@ impl OsBoundary {
         }
         #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
         {
-            let _ = (prog, args, &self.workdir, self.uids, self.gid);
+            let _ = (
+                prog,
+                args,
+                &self.workdir,
+                self.uids,
+                self.gid,
+                &self.launcher,
+            );
             Err(BoundaryError::Unsupported(format!(
                 "strict mode needs Linux on x86_64 (this is {} {}); \
                  no tool is started without the OS boundary",
@@ -159,6 +178,21 @@ impl OsBoundary {
                 std::env::consts::ARCH
             )))
         }
+    }
+}
+
+/// Kills what ended tools left behind (RT37b-4): for every tool this gateway started whose
+/// own process has ended, every process still owning its uid is killed (the uid is exclusive
+/// to that tool), and the uid is released. The proxy calls this when its tool ends; `spawn`
+/// calls it when the uid range is exhausted. A no-op where the boundary is unsupported.
+pub fn reap_ended_tools() {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        // Under the start lock: no start can hand out a uid while it is being reaped.
+        let _start = SPAWN_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        linux::reap_ended(0, u32::MAX);
     }
 }
 

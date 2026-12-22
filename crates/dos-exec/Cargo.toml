@@ -27,6 +27,14 @@ path = "src/bin/dos-exec-probe.rs"
 test = false
 doc = false
 
+# The trusted launcher of the OS boundary: closes every fd >= 3 after the fork, checks the
+# tool's ids and groups, then execs the tool; also reaps a tool uid (design/os-boundary.md).
+[[bin]]
+name = "dos-confine-launch"
+path = "src/bin/dos-confine-launch.rs"
+test = false
+doc = false
+
 [dependencies]
 dos-core = { path = "../dos-core" }
 serde = "1"
@@ -39,7 +47,7 @@ dos-audit = { path = "../dos-audit" }
 [target.'cfg(target_os = "linux")'.dependencies]
 landlock = "=0.4.8"
 seccompiler = "=0.5.0"
-nix = { version = "=0.32.0", features = ["sched", "fs", "user", "ptrace", "process", "signal", "inotify", "fanotify"] }
+nix = { version = "=0.32.0", features = ["sched", "fs", "user", "ptrace", "process", "signal", "inotify", "fanotify", "resource"] }
 libc = "0.2.186"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]

@@ -44,6 +44,26 @@ jobs:
       - name: Refusals of tool uids and gids, unprivileged
         if: ${{ !cancelled() }}
         run: cargo test -p dos-exec --locked --test os_boundary_refuse_ids -- --nocapture
+      - name: Trusted launcher (dos-confine-launch), unprivileged and as root
+        if: ${{ !cancelled() }}
+        run: |
+          set -e
+          echo "RLIMIT_NOFILE soft/hard: $(ulimit -Sn)/$(ulimit -Hn); as root: $(sudo sh -c 'ulimit -Sn; ulimit -Hn' | tr '\n' '/')"
+          cargo test -p dos-exec --locked --test confine_launch -- --nocapture
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo -E" cargo test -p dos-exec --locked --test confine_launch -- --nocapture
+      - name: Stderr bound and sanitiser, checked against the runner's Unicode database
+        if: ${{ !cancelled() }}
+        run: |
+          python3 -I -c 'import unicodedata; print("unicodedata", unicodedata.unidata_version)'
+          python3 -I -c '
+          import unicodedata as u
+          for c in range(0x110000):
+              k = u.category(chr(c))
+              if k in ("Cc", "Cf", "Zl", "Zp", "Co") or (k == "Zs" and c != 0x20):
+                  print("%x" % c)
+          ' > "$RUNNER_TEMP/ucd-escape.txt"
+          wc -l "$RUNNER_TEMP/ucd-escape.txt"
+          DOS_UCD_ESCAPE="$RUNNER_TEMP/ucd-escape.txt" cargo test -p dos-exec --locked --test stderr_unicode_cf --test stderr_relay_bound --test tool_stderr -- --nocapture
       - name: Boundary, as root (one real child per attack, with unconfined controls)
         if: ${{ !cancelled() }}
         env:

@@ -64,9 +64,22 @@ Results:
     `witness_rt37_refused`: the hypotheses are satisfiable, a confined tool still talks to
     the PEP, without the boundary the RT37-1 effect is reachable, and with it it is not.
 
+Round 3 (RT37b-1): `inherited_only_pep` is no longer needed as a hypothesis.
+  * `close_step_inherited_only_pep`, `inherited_only_pep_by_construction`: the launcher's close
+    of every fd >= 3 in the child, after the fork, leaves only PEP descriptors, from any table
+    the fork copies (no assumption on the gateway's other threads);
+  * `EnforcesR3`, `EnforcesR3.toEnforces`, `confined_external_effects_via_pep_r3`: the main
+    result with the close step in place of that hypothesis;
+  * `snapshot_check_passes_yet_rt37b_inherits`, `snapshot_spawn_refutes_inherited_only_pep`:
+    the round-2 snapshot check passes on the RT37b-1 race, yet the snapshot-only spawn
+    inherits fd 6, so round 2's `Enforces` is false of it (counterexample);
+  * `rt37b_race_closed`, `demoR3_enforces`, `witness_r3_pep_inherited`,
+    `witness_r3_pep_reachable`: the race is closed, and the round-3 hypotheses are
+    satisfiable with the PEP channel still working.
+
 Not modelled: kernel bugs, side channels, denial of service, the gateway's own correctness,
 and the refinement from the Rust code to this model: the hypotheses are tested against the
-code (crates/dos-exec/tests/os_boundary_*.rs, rt37_unix_socket.rs), not proved.
+code (crates/dos-exec/tests/os_boundary_*.rs, rt37*_*.rs, confine_launch.rs), not proved.
 -/
 
 namespace OsBoundary
@@ -363,5 +376,137 @@ theorem witness_unconfined_escapes :
 
 theorem witness_rt37_refused : ¬ demo.permits .confined rt37Connect :=
   rt37_connect_not_permitted demo demo_enforces rt37Connect rfl
+
+/-! ## Round 3: descriptors are closed in the child, after the fork (RT37b-1)
+
+Round 2 took `inherited_only_pep` as a hypothesis, justified by a check of the gateway's
+descriptor table before the fork. RT37b-1 showed the check is a snapshot: another gateway
+thread can open a descriptor without close-on-exec after the check and before the fork, and
+the tool inherits it. Round 3 adds the step the code now has: the trusted launcher, which the
+child execs first, closes every descriptor >= 3 before it execs the tool. The property then
+holds for every table the fork may copy, so it is a theorem, not a hypothesis. -/
+
+/-- The gateway's descriptor table at one instant: which numbers are open, and which carry
+close-on-exec. -/
+structure FdTable where
+  isOpen : Nat → Prop
+  cloexec : Nat → Prop
+
+/-- The PEP channel: the pipes the spawn installs at fds 0, 1 and 2. -/
+def PepFd (n : Nat) : Prop := n < 3
+
+/-- Round 3: what the tool inherits from the table `t` the fork copied (whatever other
+threads did before the fork): an fd survives the launcher's close step only below 3, and
+exec only without close-on-exec. -/
+def inheritedClosed (t : FdTable) (n : Nat) : Prop := t.isOpen n ∧ ¬ t.cloexec n ∧ n < 3
+
+/-- Round 2: what the tool inherits from the table the fork copied, with no step in the
+child: every open descriptor without close-on-exec. -/
+def inheritedSnapshot (t : FdTable) (n : Nat) : Prop := t.isOpen n ∧ ¬ t.cloexec n
+
+/-- Round 2's check, on the table at the time of the check. -/
+def snapshotCheck (t : FdTable) : Prop := ∀ n, 3 ≤ n → t.isOpen n → t.cloexec n
+
+/-- With the close step, only PEP descriptors are inherited, from ANY table the fork copies:
+no assumption on the gateway's other threads. -/
+theorem close_step_inherited_only_pep (t : FdTable) : ∀ n, inheritedClosed t n → PepFd n :=
+  fun _ h => h.2.2
+
+/-- Round 3 hypotheses: round 2 without `inherited_only_pep`, plus the spawn's shape: the
+inherited descriptors are those of the close step on some fork table, and fds 0-2 are the
+PEP channel. -/
+structure EnforcesR3 {Op : Type} (K : Kernel Op) : Prop where
+  reach : ∀ op r, K.effect op = .world r → Reaches (K.via op) r
+  seccomp_no_sockaddr : ∀ op, K.seccomp op → K.via op ≠ .sockAddr
+  seccomp_no_sysv : ∀ op, K.seccomp op → K.via op ≠ .sysv
+  seccomp_no_watch : ∀ op, K.seccomp op → K.via op ≠ .watch
+  landlock_path : ∀ op p, K.landlock op → K.via op = .path → K.effect op ≠ .world (.file p)
+  creds_pid : ∀ op q, K.seccomp op → K.creds op → K.via op = .pid →
+    K.effect op ≠ .world (.proc q)
+  fd_world_inherited : ∀ op n, K.via op = .fd n → K.effect op = .world (.inheritedFd n) →
+    K.inherited n ∧ ¬ K.pepFd n
+  spawn_closes : ∃ t : FdTable, ∀ n, K.inherited n → inheritedClosed t n
+  pep_low : ∀ n, PepFd n → K.pepFd n
+  inherit : K.childLabel .confined = .confined
+
+/-- `inherited_only_pep` by construction from the close step. -/
+theorem inherited_only_pep_by_construction {Op : Type} (K : Kernel Op) (h : EnforcesR3 K) :
+    ∀ n, K.inherited n → K.pepFd n := by
+  intro n hn
+  obtain ⟨t, ht⟩ := h.spawn_closes
+  exact h.pep_low n (close_step_inherited_only_pep t n (ht n hn))
+
+theorem EnforcesR3.toEnforces {Op : Type} {K : Kernel Op} (h : EnforcesR3 K) : Enforces K where
+  reach := h.reach
+  seccomp_no_sockaddr := h.seccomp_no_sockaddr
+  seccomp_no_sysv := h.seccomp_no_sysv
+  seccomp_no_watch := h.seccomp_no_watch
+  landlock_path := h.landlock_path
+  creds_pid := h.creds_pid
+  fd_world_inherited := h.fd_world_inherited
+  inherited_only_pep := inherited_only_pep_by_construction K h
+  inherit := h.inherit
+
+/-- The main result under round 3: on every reachable trace, every external effect was
+issued via the PEP channel, with `inherited_only_pep` proved rather than assumed. -/
+theorem confined_external_effects_via_pep_r3 {Op : Type} (K : Kernel Op) (h : EnforcesR3 K)
+    {ps : List Label} {es : List Effect} (hr : Reach K .confined ps es) :
+    ∀ e, e ∈ es → External e → ViaPep e :=
+  confined_external_effects_via_pep K h.toEnforces hr
+
+/-- RT37b-1: the table at the check (only the PEP pipes open) and at the fork (another thread
+has opened fd 6 without close-on-exec in between). -/
+def rt37bAtCheck : FdTable := { isOpen := fun n => n < 3, cloexec := fun _ => False }
+def rt37bAtFork : FdTable := { isOpen := fun n => n < 3 ∨ n = 6, cloexec := fun _ => False }
+
+/-- Counterexample to the round-2 justification: the snapshot check passes, yet the
+snapshot-only spawn hands fd 6, which is not a PEP descriptor, to the tool. -/
+theorem snapshot_check_passes_yet_rt37b_inherits :
+    snapshotCheck rt37bAtCheck ∧ inheritedSnapshot rt37bAtFork 6 ∧ ¬ PepFd 6 := by
+  refine ⟨?_, ⟨Or.inr rfl, fun hx => hx⟩, ?_⟩
+  · intro n h3 ho
+    exact absurd ho (Nat.not_lt.mpr h3)
+  · intro hx
+    exact absurd (show 6 < 3 from hx) (by decide)
+
+/-- The round-2 kernel under RT37b-1 (the demo layers, the snapshot-only spawn): its
+`inherited_only_pep` is false, so round 2's `Enforces` does not hold of the real spawn. -/
+def snapshotRace : Kernel DemoOp :=
+  { demo with inherited := inheritedSnapshot rt37bAtFork, pepFd := PepFd }
+
+theorem snapshot_spawn_refutes_inherited_only_pep :
+    ¬ (∀ n, snapshotRace.inherited n → snapshotRace.pepFd n) ∧ ¬ Enforces snapshotRace := by
+  have hbad : ¬ (∀ n, snapshotRace.inherited n → snapshotRace.pepFd n) := fun hall =>
+    snapshot_check_passes_yet_rt37b_inherits.2.2
+      (hall 6 snapshot_check_passes_yet_rt37b_inherits.2.1)
+  exact ⟨hbad, fun he => hbad he.inherited_only_pep⟩
+
+/-- The same race with the close step: fd 6 is not inherited. -/
+theorem rt37b_race_closed : ¬ inheritedClosed rt37bAtFork 6 :=
+  fun h => absurd (show 6 < 3 from h.2.2) (by decide)
+
+/-- Non-vacuity of round 3: the demo layers with the close-step spawn on the race table. -/
+def demoR3 : Kernel DemoOp :=
+  { demo with inherited := inheritedClosed rt37bAtFork, pepFd := PepFd }
+
+theorem demoR3_enforces : EnforcesR3 demoR3 where
+  reach := fun o r he => o.2.1 r he
+  seccomp_no_sockaddr := fun _ hs => hs.1
+  seccomp_no_sysv := fun _ hs => hs.2.1
+  seccomp_no_watch := fun _ hs => hs.2.2.1
+  landlock_path := fun _ p hl hv => hl hv p
+  creds_pid := fun _ q hs _ hv => hs.2.2.2 hv q
+  fd_world_inherited := fun o n hv he => absurd he (o.2.2 n _ hv)
+  spawn_closes := ⟨rt37bAtFork, fun _ h => h⟩
+  pep_low := fun _ h => h
+  inherit := rfl
+
+/-- A PEP descriptor is still inherited under the close step (the channel is not closed). -/
+theorem witness_r3_pep_inherited : demoR3.inherited 1 :=
+  ⟨Or.inl (by decide), fun hx => hx, by decide⟩
+
+theorem witness_r3_pep_reachable : Reach demoR3 .confined [.confined] [.pep 7] := by
+  refine Reach.act (K := demoR3) (l := .confined) pepWrite Reach.init (List.Mem.head _) ?_
+  refine ⟨?_, ⟨?_, ?_, ?_, ?_⟩, trivial, trivial⟩ <;> intro hx <;> cases hx
 
 end OsBoundary

@@ -271,37 +271,123 @@ fn relay_stderr(server: &str, err: std::process::ChildStderr) {
     let _ = thread::Builder::new()
         .name("dos-tool-stderr".into())
         .spawn(move || {
-            for line in BufReader::new(err).split(b'\n').map_while(Result::ok) {
-                eprintln!("{}", tool_stderr_line(&server, &line));
-            }
+            relay_tool_lines(err, |line, dropped| {
+                let mut out = tool_stderr_line(&server, line);
+                if dropped > 0 {
+                    out.push_str(&format!(
+                        " [decision-os: line truncated, {dropped} bytes dropped]"
+                    ));
+                }
+                eprintln!("{out}");
+            });
         });
 }
 
+/// Longest stderr line of a tool the gateway keeps (64 KiB). The rest of a longer line is
+/// read and dropped, counted, and the line is emitted with a truncation marker (RT37b-2).
+pub const MAX_TOOL_STDERR_LINE: usize = 64 * 1024;
+
+/// Splits `r` into lines and calls `emit(line, dropped)` for each (without the newline; a
+/// last line without one is emitted at EOF). Memory is bounded by construction: a fixed 8 KiB
+/// read buffer plus at most [`MAX_TOOL_STDERR_LINE`] bytes of the current line; `dropped`
+/// counts the bytes of the line beyond that cap. A read error ends the relay.
+pub fn relay_tool_lines(mut r: impl Read, mut emit: impl FnMut(&[u8], u64)) {
+    let mut line: Vec<u8> = Vec::with_capacity(1024);
+    let mut dropped: u64 = 0;
+    let mut buf = [0u8; 8192];
+    loop {
+        let n = match r.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
+        for &byte in buf.iter().take(n) {
+            if byte == b'\n' {
+                emit(&line, dropped);
+                line.clear();
+                line.shrink_to(MAX_TOOL_STDERR_LINE.min(4096));
+                dropped = 0;
+            } else if line.len() < MAX_TOOL_STDERR_LINE {
+                line.push(byte);
+            } else {
+                dropped = dropped.saturating_add(1);
+            }
+        }
+    }
+    if !line.is_empty() || dropped > 0 {
+        emit(&line, dropped);
+    }
+}
+
 /// One line of a confined tool's stderr as the gateway re-emits it: the `[tool <server>]`
-/// prefix, then the line with every control character (C0 incl. CR, TAB and ESC, DEL, C1),
-/// bidi override or isolate, and line or paragraph separator replaced by a visible
-/// `\u{..}` escape. So a tool can neither move the cursor over the prefix nor start what
-/// looks like a new gateway line.
+/// prefix, then the line where every character not on the allow-list ([`shown_as_is`]) is
+/// replaced by a visible `\u{..}` escape: C0 (incl. CR, TAB, ESC), DEL, C1, every format
+/// character (general category Cf: bidi marks, overrides and isolates incl. U+061C, zero-width
+/// characters, tag characters), line and paragraph separators, other non-ASCII whitespace,
+/// private use and noncharacters. So a tool can neither move the cursor over the prefix,
+/// reorder it, hide text, nor start what looks like a new gateway line (RT37b-5).
 pub fn tool_stderr_line(server: &str, line: &[u8]) -> String {
     let mut out = format!("[tool {server}] ");
     for c in String::from_utf8_lossy(line).chars() {
-        let dangerous = c.is_control()
-            || matches!(
-                c,
-                '\u{200e}'
-                    | '\u{200f}'
-                    | '\u{2028}'
-                    | '\u{2029}'
-                    | '\u{202a}'..='\u{202e}'
-                    | '\u{2066}'..='\u{2069}'
-            );
-        if dangerous {
-            out.push_str(&format!("\\u{{{:x}}}", u32::from(c)));
-        } else {
+        if shown_as_is(c) {
             out.push(c);
+        } else {
+            out.push_str(&format!("\\u{{{:x}}}", u32::from(c)));
         }
     }
     out
+}
+
+/// The allow-list of the stderr sanitiser: printable ASCII (space to `~`), and any other
+/// character that is not a control, not whitespace, not a format character ([`is_format`]),
+/// not invisible filler, not private use and not a noncharacter. Everything else is escaped.
+pub fn shown_as_is(c: char) -> bool {
+    if c.is_ascii() {
+        return matches!(c, ' '..='~');
+    }
+    !(c.is_control()
+        || c.is_whitespace()
+        || is_format(c)
+        || matches!(
+            c,
+            // invisible fillers (Lo) and variation selectors (Mn): render as nothing
+            '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}' | '\u{fe00}'..='\u{fe0f}'
+                // private use
+                | '\u{e000}'..='\u{f8ff}' | '\u{f0000}'..='\u{10ffff}'
+                // noncharacters in the BMP
+                | '\u{fdd0}'..='\u{fdef}' | '\u{fffe}' | '\u{ffff}'
+        )
+        || (u32::from(c) & 0xfffe) == 0xfffe)
+}
+
+/// General category Cf (Unicode 15.1, DerivedGeneralCategory), widened to whole blocks where
+/// the block is format-only (Egyptian hieroglyph format controls U+13430..U+1345F, the tags
+/// and variation selectors supplement U+E0000..U+E0FFF) so a later Unicode version adding
+/// a character there is escaped too. CI checks every Cf code point of the runner's Python
+/// `unicodedata` against [`shown_as_is`] (tests/stderr_unicode_cf.rs).
+pub fn is_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{ad}'
+            | '\u{600}'..='\u{605}'
+            | '\u{61c}'
+            | '\u{6dd}'
+            | '\u{70f}'
+            | '\u{890}'..='\u{891}'
+            | '\u{8e2}'
+            | '\u{180e}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206f}'
+            | '\u{feff}'
+            | '\u{fff9}'..='\u{fffb}'
+            | '\u{110bd}'
+            | '\u{110cd}'
+            | '\u{13430}'..='\u{1345f}'
+            | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0000}'..='\u{e0fff}'
+    )
 }
 
 fn finish(inner: &Inner, mut child: Child) -> i32 {
@@ -309,6 +395,14 @@ fn finish(inner: &Inner, mut child: Child) -> i32 {
     inner.wait_workers();
     let _ = lock(&inner.out).flush();
     inner.close_upstream();
+    let code = wait_tool(&mut child);
+    // The tool has ended: nothing it started outlives it (RT37b-4). Its uid is exclusive to
+    // it, so every process still owning that uid is killed and the uid released.
+    crate::boundary::reap_ended_tools();
+    code
+}
+
+fn wait_tool(child: &mut Child) -> i32 {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         match child.try_wait() {
