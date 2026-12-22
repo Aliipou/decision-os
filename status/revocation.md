@@ -77,7 +77,57 @@ lead runs an independent bug-hunter round first. Design: `design/revocation.md`.
     `disqualified_no_allow_after_bound_clocked`, `runB_bounded`, `never_immune_no_allow`).
     It is tied to the Rust gate by reading only, not by a mechanical refinement.
 
+- Review round 4 (RV4-1, S1), fixed locally. Red-team test
+  `crates/dos-kernel/tests/rv4_ratchet.rs` committed unchanged in cca15c4 (sha256
+  74b51f6f...3c96, identical to rt4A 2fcb6c5); the round-3 mutant-survivor test
+  `revocation_r3.rs` in f83f315; fix, tests and Lean in b9480af.
+  - Finding: `revoke_holder`/`revoke_anchor` raised the clock on any `Ok`, including
+    `AlreadyInEffect`, and the E13.3 bound was relative to that mark. 120 replays of one
+    valid revocation walked the clock about 10 h ahead; `attest` then took a far-future
+    `at_ms`.
+  - Fix, part 1: `raise` only after `Accepted::Appended`.
+  - Fix, part 2 (absolute anchor): `judge_time` refuses a `now` past
+    `min(high-water + monotonic elapsed, host wall clock) + 5 min`. No sequence of accepted
+    calls, distinct or replayed, can move the clock past wall + 5 min (E-A8, E-B9). An
+    unreadable wall clock refuses (`store_unavailable`), audited as `revocation_refused`;
+    a failed audit poisons. A `cfg(test)`-only seam fixes the wall clock and elapsed time
+    for the unit tests; production has no test path.
+  - New tests: `tests/revocation_r4.rs` (120 distinct revocations cannot walk past wall +
+    skew, with and without `observe_now`; an `AlreadyInEffect` replay does not move the
+    mark; an appended one does) and six unit tests in `revocation.rs` (exact `>` boundary
+    of the wall bound and of the relative bound, the lower bound wins, unreadable wall clock
+    refuses and audits, poisons on a failed audit, refuses with no sink).
+  - Lean (`formal/core-v2/Revocation.lean`): `raiseR`/`runR` model the clock rule;
+    `raiseR_replay_noop`, `raiseR_le`, `runR_bounded` (the mark stays within `W + skew`
+    for any tick sequence whose wall readings are at most `W`, which is the hypothesis
+    `runB_bounded` needs) and `witness_relative_walks` (the relative-only rule walks).
+    Tied to Rust by reading only. A cargo-mutants survivor (`<` to `<=` in `raise`) is
+    killed by `tests/revocation_r4_mutants.rs` (e6aed3c).
+
 ## Evidence
+
+Review round 4 (2026-12-22), toolchain 1.96.0-gnu, target `D:\dos-target-shared\revocation`:
+
+- Before the fix (f83f315): `test -p dos-kernel --test rv4_ratchet` exit 101 ("determination
+  10h ahead accepted after walking the clock: Ok(Appended(2))"); `--test revocation_r4`
+  exit 101, 3 of 4 failed (the two walks and the replay test).
+- After (b9480af): `cargo +1.96.0-x86_64-pc-windows-gnu test -p dos-kernel -p dos-authority
+  --no-fail-fast` exit 0, 229 passed, 0 failed (sum of the 24 `test result` lines);
+  `clippy -p dos-kernel -p dos-authority --all-targets -- -D warnings` exit 0;
+  `fmt --all -- --check` exit 0; `lean +leanprover/lean4:v4.37.0 Revocation.lean` exit 0,
+  no warnings, no `sorryAx` in any `#print axioms`.
+- Revert check: `revocation.rs` from f83f315 with the tests of b9480af: `test -p dos-kernel
+  --test rv4_ratchet --test revocation_r4 --no-fail-fast` exit 101 (rv4 1 of 1, r4 3 of 4
+  failed); restored with `git checkout HEAD`, `git status` clean.
+- cargo-mutants 27.1.0 (`D:\dos-tools\cargo-mutants\cm2.exe`, `--in-place`,
+  `RUSTUP_TOOLCHAIN=1.96.0-x86_64-pc-windows-gnu`; the first attempt without it picked the
+  MSVC toolchain and failed the baseline) on `judge_time`, `refuse_without_wall_clock`,
+  `raise`, `monotonic_clock`, `revoke_holder`, `revoke_anchor`, `wall_clock`,
+  `read_wall_clock`, `elapsed_ms`, `read_elapsed_ms`, tests `--lib` and the 7 revocation
+  test targets: 35 mutants, 27 caught, 1 missed, 7 unviable, exit 2. The missed one
+  (`replace < with <= in raise`) is killed by `revocation_r4_mutants.rs`: exit 101 with the
+  mutant applied by hand, exit 0 on e6aed3c. The `>` to `>=` mutant in `judge_time` (the
+  round-3 survivor) is caught.
 
 Review round 3 (2026-12-22), toolchain 1.96.0-gnu (1.97.0-gnu is broken), target
 `D:\dos-target-shared\revocation`:
@@ -238,4 +288,10 @@ with `Recheck = FALSE` fails as intended.
   new record kind, an owner key in the log and registry, an audit entry and tests.
 - E-A7 is approved (2026-12-17): the INVARIANT_MAP edits to U-REVOKE-CASCADE and
   U-REVOKE-FRESH and the stronger `revocation_future_only` stay.
-- No new bug-hunter or verifier round has run on the fixes yet.
+- No new bug-hunter or verifier round has run on the fixes yet (round 4 included).
+- Round 4: `observe_now` is not capped by the wall clock (it is the deployment's trusted
+  clock by contract); a `now` past wall + 5 min is refused even when the mark is ahead of
+  the wall clock. Consent's side of the shared rule (E-B9) is not touched here. See the
+  RV4-1 entry in ESCALATION.md.
+- cargo-mutants was not re-run as a whole after e6aed3c; the one survivor was checked by
+  hand.

@@ -458,3 +458,29 @@ but are proposals until you approve them; revert them if you do not.
    refused everywhere; `witness_future_only` shows it is not vacuous. It adds the
    hypothesis `AppendOnly L`. Seven new theorems/witnesses for sequenced determinations
    were added (no existing statement weakened apart from this one).
+
+## RV4-1 (ws/revocation, review round 4, S1): the clock ratchet. FIXED, for review
+
+Finding (red team, `crates/dos-kernel/tests/rv4_ratchet.rs`, added unchanged): the
+registry's `revoke_holder`/`revoke_anchor` raised the high-water clock on any `Ok`,
+including `AlreadyInEffect`, and the E13.3 bound on a caller's `now` was relative to that
+same mark. Replaying one valid revocation 120 times walked the trusted clock about 10 h
+ahead, and `attest` then took a determination 10 h in the future.
+
+Fix (both parts): (1) the clock moves only when a record was appended; (2) an absolute
+anchor: a caller's `now` is refused past `min(high-water + monotonic elapsed, host wall
+clock) + 5 min`, so no sequence of accepted calls, distinct or replayed, moves the clock
+past wall + 5 min. An unreadable wall clock refuses the revocation (`store_unavailable`,
+audited; a failed audit poisons). This rests on E-A8 (the host wall clock is trusted) and
+on E-B9 (one clock rule for consent and revocation).
+
+For the owner:
+1. A deployment whose `observe_now` clock runs more than 5 minutes ahead of the host wall
+   clock can no longer revoke at its own `now`; the revocation is judged at the high-water
+   mark, but a `now` past wall + 5 min is refused. Confirm that the host wall clock is the
+   ceiling (it follows from E-A8).
+2. `observe_now` itself is not capped by the wall clock (it is the deployment's trusted
+   clock by contract). If it must be, that is a change to the clock contract shared with
+   consent (E-B9): decide, and it will be done in both places.
+3. A holder or anchor revocation now needs a readable host clock. Fail closed was the
+   instruction; the cost is that a host with a broken clock cannot revoke until it is fixed.
