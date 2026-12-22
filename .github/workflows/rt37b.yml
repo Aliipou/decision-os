@@ -1,0 +1,58 @@
+name: rt37b
+# Red-team round 2 for PR #37 (OS boundary). rt37_unix_socket_v2 and the probe must PASS on
+# the current code; every rt37b_* finding test must FAIL on it.
+on:
+  push:
+    branches: [rt/os-boundary-37b]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@9bdad043e88c75890e36ad3bbc8d27f0090dd609
+      - run: uname -a
+      - name: build
+        run: cargo test -p dos-exec --locked --no-run
+      - name: v2 deflaked round-1 test (expect PASS)
+        if: ${{ !cancelled() }}
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo -E
+        run: cargo test -p dos-exec --locked --test rt37_unix_socket_v2 -- --ignored --test-threads=1 --nocapture
+      - name: v2 repeated 20x (flake check, expect PASS)
+        if: ${{ !cancelled() }}
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo -E
+        run: for i in $(seq 20); do cargo test -p dos-exec --locked --test rt37_unix_socket_v2 -- --ignored --test-threads=1 || exit 1; done
+      - name: probe socketpair and /proc (expect PASS, documents attacks tried)
+        if: ${{ !cancelled() }}
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo -E
+        run: cargo test -p dos-exec --locked --test rt37b_socketpair_and_proc_probe -- --ignored --test-threads=1 --nocapture
+      - name: RT37b-1 fd check TOCTOU (expect FAIL)
+        if: ${{ !cancelled() }}
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo -E
+        run: cargo test -p dos-exec --locked --test rt37b_fd_check_toctou -- --ignored --test-threads=1 --nocapture
+      - name: RT37b-2 stderr line unbounded (expect FAIL)
+        if: ${{ !cancelled() }}
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo -E
+        run: cargo test -p dos-exec --locked --test rt37b_stderr_unbounded_line -- --ignored --test-threads=1 --nocapture
+      - name: RT37b-3 supplementary gid (expect FAIL)
+        if: ${{ !cancelled() }}
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo -E
+        run: cargo test -p dos-exec --locked --test rt37b_gid_supplementary -- --ignored --test-threads=1 --nocapture
+      - name: RT37b-4 uid lockout (expect FAIL)
+        if: ${{ !cancelled() }}
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo -E
+        run: cargo test -p dos-exec --locked --test rt37b_uid_lockout -- --ignored --test-threads=1 --nocapture
+      - name: RT37b-5 stderr bidi/tag characters (expect FAIL)
+        if: ${{ !cancelled() }}
+        run: cargo test -p dos-exec --locked --test rt37b_stderr_bidi_alm -- --nocapture
