@@ -1,4 +1,4 @@
-# Status: F1/F2 stack spec (`formal/f1-stack`), revision 3
+# Status: F1/F2 stack spec (`formal/f1-stack`), revision 4
 
 Branch `formal/f1-stack`, based on `origin/rust/integrate` @ 4b6f03a (local, unpushed).
 Design, obligation table and assumption ledger: `design/f1-stack.md`. **A proof is valid only
@@ -7,7 +7,8 @@ proof at the cited commit and file. It is never an implementation proof.
 
 Revision 2 answers the red-team `rt/f1-stack` b1ed8a5 (RT-1..RT-4 and eight arguments).
 Revision 3 answers red-team round 2, `rt/f1-stack` 3bf213c (RT2-1, RT2-2, A-FAIR, chain at
-grant time, Mediation, the mutation claim).
+grant time, Mediation, the mutation claim). Revision 4 answers round 3, `rt/f1-stack` 4dd8a69
+(RT3-1 refuted; scope, log shape, alarm durability in the ledger).
 
 ## The theorem
 
@@ -48,11 +49,12 @@ Alarm reading (E-F1-1 revised): `Stack.audited_or_alarm`, `Stack.alarm_survives_
 | `lean formal/pep/PepDurable.lean` (4.37.0 / 4.36.0) | 0 / 0 | 0 errors |
 | `python formal/stack/assemble.py` then `lean formal/stack/Discharge.lean` (4.37.0 / 4.36.0) | 0 / 0 | 0 errors |
 | `python formal/stack/assemble.py --check` | 0 | `Discharge.lean is up to date` |
-| CI-equivalent axiom loop, Stack.lean (4.37.0 / 4.36.0) | 0 / 0 | 70 theorems, 70 printed, no non-standard axiom, 0 `sorryAx` |
+| CI-equivalent axiom loop, Stack.lean (4.37.0 / 4.36.0) | 0 / 0 | 72 theorems, 72 printed, no non-standard axiom, 0 `sorryAx` |
 | CI-equivalent axiom loop, PepDurable.lean (4.37.0) | 0 | 20 theorems, 20 printed, no non-standard axiom, 0 `sorryAx` |
 | `#print axioms Stack.no_unauthorized_effect` | 0 | 4.37.0: `[propext, Classical.choice]`; 4.36.0: `[propext]` |
 | `#print axioms` of `resolution_possible`, `without_*` (6), `rt1_*`, `rt2_*`, `rt3_*` | 0 | `[propext, Classical.choice, Quot.sound]`; `audited_or_alarm`, `rt2_1_grant_before_expiry_at_caller_time`: `[propext, Classical.choice]`; `rt2_2_crash_kills_permit`: no axioms |
-| `#print axioms StackDischarge.rust_clock_admissible` | 0 | `[propext]` |
+| `#print axioms StackDischarge.rust_clock_admissible` (now the `clock` field of `pep_oblig`) | 0 | `[propext]` |
+| `#print axioms Stack.rt3_1_te_below_mark_refuted` / `rt3_1_clock_above_mark` | 0 | `[propext, Classical.choice, Quot.sound]` / no axioms |
 | `#print axioms PepDurable.rt4_restart_double_grant_refused`, `rt4_purge_crash_window_refused` | 0 | `does not depend on any axioms` |
 | Discharge.lean trailing `#print axioms` (model_no_unauthorized_effect, fdk_core_oblig, auth_dos_oblig, auth_revoked_refuses, pep_oblig, persist_model, audit_oblig, pep_nonvacuous) | 0 | each `[propext, Classical.choice, Quot.sound]` |
 | `python formal/stack/assemble.py --sg D:/sg-wt/refine-aeneas/formal/lean4/FreedomKernel --lean14 <lean 4.14.0> --out <scratch>` (sluicegate 87b219a; revision 3: the two FreedomKernel files extracted with `git show 87b219a:…`, because the `refine-aeneas` worktree has moved to 80b28ed plus uncommitted edits, where `chainOk_sound`'s shape changed and the bridge no longer builds) | 0 | `'StackSg.sg_auth_oblig' depends on axioms: [propext, Classical.choice, Quot.sound]`, `'StackSg.sg_nonvacuous' depends on axioms: [propext, Quot.sound]`, `lean14 exit=0` |
@@ -113,6 +115,7 @@ Round 2 (RedTeam2.lean, 3bf213c):
 | RedTeam2.lean | Now |
 |---|---|
 | `rt2_1_stale_clock_grants_expired` | REFUTED: `Stack.rt2_1_stale_clock_refuted` (no reachable grant of `dOk` to a call at caller time 10^9), `rt2_1_grant_before_expiry_at_caller_time` (general); the stale store fails `PepOblig` (`without_pep_clock`) |
+| RedTeam3 `rt3_1_te_below_mark` | REFUTED: `Stack.rt3_1_te_below_mark_refuted` (the call at caller time 0 on a store with mark 60 runs at clock 60; once the mark passes the chain's expiry every spend is refused), `rt3_1_clock_above_mark` |
 | `rt2_2_effect_after_expiry` | DECIDED, not refuted (A-SYNC): `Stack.rt2_2_effect_after_mark_raise_in_semantics` (the trace is reachable and satisfies the property, with Authorized at the grant instant, clock 5 < 100); the permit cannot cross a crash (`Ev.crash ∉ s`, `rt2_2_crash_kills_permit`) |
 
 ## Per-obligation status
@@ -145,7 +148,7 @@ theorem.
 
 ```yaml
 f1_stack:
-  revision: 3
+  revision: 4
   base: decision-os rust/integrate@4b6f03a
   top_theorem: Stack.no_unauthorized_effect
   layers:
@@ -176,7 +179,10 @@ into `no_unauthorized_effect` yet (bar item 9), and the refinements named above 
 - Liveness of Audited: dropped; task T-RECON (Rust reconciler for `unknown_outcomes`).
 - G-CHAIN-RACE (S3): the chain is valid at the PEP clock read `te`, not re-checked at the
   store's mark at the spend (cross-process race only, per #42's verifier).
-- RedTeam2.lean itself is not added (it imports compiled modules).
+- RedTeam2.lean and RedTeam3.lean are not added (they import compiled modules).
+- Scope: `dos_pep::execute` path only; the shipped proxy applies after #17 + the E33 flip (A-SYNC).
+- Not modelled: effect-closure timeout with the remote side running (A-TIMEOUT); intents as
+  log entries (A-LOGSHAPE); log truncation (A-ANCHOR, dos-audit anchoring).
 - The red-team's `RedTeam.lean` itself is not added (it imports compiled modules); its theorems
   are re-proved as above.
 
