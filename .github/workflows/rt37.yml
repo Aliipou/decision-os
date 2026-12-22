@@ -1,0 +1,21 @@
+name: rt37
+# Red-team tests for PR #37 (OS boundary). Each must FAIL on the current code.
+on:
+  push:
+    branches: [rt/os-boundary-37]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@9bdad043e88c75890e36ad3bbc8d27f0090dd609
+      - run: uname -a
+      - name: rt37_unix_socket
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo -E
+        run: cargo test -p dos-exec --locked --test rt37_unix_socket -- --ignored --test-threads=1 --nocapture
