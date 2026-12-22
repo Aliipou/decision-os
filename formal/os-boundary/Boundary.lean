@@ -14,8 +14,9 @@ Each operation also names what it acts through (`Via`): a filesystem path, a soc
 key, a file watch, or nothing outside itself.
 
 Round 1 stated over-strong hypotheses (`landlock_fs`: Landlock refuses every file effect;
-`seccomp_netns_net`, `seccomp_netns_ipc`: the AF_UNIX-only socket filter plus a network
-namespace leave no route out) over a resource type with no class for pathname sockets.
+`seccomp_netns_net`, `seccomp_netns_ipc`: the AF_UNIX-only socket filter plus a new
+network namespace leave no route out) over a resource type with no class for pathname
+sockets.
 RT37-1 showed them wrong on a real kernel: `connect()` to a pathname socket is not a Landlock
 access right before ABI 9, a network namespace scopes only abstract names, and the filter
 allowed AF_UNIX. `old_hyps_hold_yet_rt37_escapes` and `old_landlock_fs_refuted_by_rt37`
@@ -270,9 +271,9 @@ structure OldEnforces {Op : Type} (K : OldKernel Op) : Prop where
 
 /-- The RT37-1 scenario on the round-1 configuration at Landlock ABI 3..8: the one operation
 is `connect()` to the gateway's 0666 pathname socket. Landlock does not check it (no access
-right before ABI 9), the seccomp filter allowed AF_UNIX `socket` + `connect`, the network
-namespace does not scope pathname sockets, and DAC allows it. Its effect is on a pathname IPC
-endpoint of the gateway. -/
+right before ABI 9), the seccomp filter allowed AF_UNIX `socket` + `connect`, a
+network namespace scopes only abstract names, not pathname sockets, and DAC allows it. Its
+effect is on a pathname IPC endpoint of the gateway. -/
 def rt37Old : OldKernel Unit where
   effect := fun _ => .world (.ipcPath 0)
   landlock := fun _ => True
