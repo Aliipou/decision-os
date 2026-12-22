@@ -225,26 +225,48 @@ impl RevocationRegistry {
     /// The time to judge a holder or anchor revocation at: the caller's `now` raised to
     /// the trusted clock, the way `Minter::clock` does it. An out-of-range `now` is ignored
     /// (the trusted clock is used, and without one the call is refused). A `now` more than
-    /// 5 minutes ahead of the trusted clock plus the monotonic time elapsed since it last
-    /// moved (or, before any reading, of the host wall clock) is refused (E13.3, RV3-2).
-    /// Nothing here moves the clock: [`RevocationRegistry::raise`] does, and only after
-    /// the record verified and was accepted.
-    fn judge_time(&self, now: i64) -> Result<i64, RegistryError> {
+    /// 5 minutes ahead of the trusted clock is refused (E13.3, RV3-2, RV4-1), where the
+    /// trusted clock is the LOWER of
+    /// * the high-water mark plus the monotonic time elapsed since it last moved (relative),
+    /// * the host wall clock (absolute anchor, E-A8: no sequence of accepted calls can move
+    ///   the clock past wall + 5 min, however each one stays within the relative bound).
+    ///
+    /// An unreadable or out-of-range wall clock refuses the call (`store_unavailable`,
+    /// audited; a failed audit poisons the registry). Nothing here moves the clock:
+    /// [`RevocationRegistry::raise`] does, and only after a record was appended.
+    fn judge_time(&self, now: i64, subject: &str) -> Result<i64, RegistryError> {
         let refuse = RegistryError::Refused(AuthorityError::BadValue);
+        let Some(wall) = wall_clock() else {
+            return Err(self.refuse_without_wall_clock(subject, now));
+        };
         if !valid_time(now) {
             return self.trusted().ok_or(refuse);
         }
-        let limit = self
-            .monotonic_clock()
-            .or_else(wall_clock)
-            .map(|c| c.saturating_add(MAX_DETERMINATION_SKEW_MS));
-        if limit.is_some_and(|l| now > l) {
+        let base = self.monotonic_clock().map_or(wall, |m| m.min(wall));
+        if now > base.saturating_add(MAX_DETERMINATION_SKEW_MS) {
             return Err(refuse);
         }
         Ok(self.trusted().map_or(now, |c| c.max(now)))
     }
 
-    /// Raises the high-water mark to a valid `now` and notes when it moved.
+    /// A holder or anchor revocation with no readable host wall clock: refused and audited
+    /// (`revocation_refused`, `store_unavailable`). If the audit fails, poisoned.
+    fn refuse_without_wall_clock(&self, subject: &str, now: i64) -> RegistryError {
+        let why = AuthorityError::StoreUnavailable;
+        if let Some(sink) = &self.audit
+            && audit_refusal(sink.as_ref(), why, subject, now, None).is_err()
+        {
+            if let Ok(mut st) = self.state.lock() {
+                st.poisoned = true;
+            }
+            return RegistryError::Audit;
+        }
+        RegistryError::Refused(why)
+    }
+
+    /// Raises the high-water mark to a valid `now` and notes when it moved. Called only by
+    /// `observe_now` and after an APPENDED holder or anchor record (RV4-1: a replay that is
+    /// `AlreadyInEffect` changes nothing, so it must not move the clock either).
     fn raise(&self, now: i64) {
         if valid_time(now)
             && self.clock.fetch_max(now, Ordering::SeqCst) < now
@@ -257,9 +279,12 @@ impl RevocationRegistry {
     /// The high-water mark plus the monotonic time elapsed since it last moved.
     fn monotonic_clock(&self) -> Option<i64> {
         let hw = self.trusted()?;
-        let elapsed = self.moved_at.lock().ok().and_then(|g| *g).map_or(0, |i| {
-            i64::try_from(i.elapsed().as_millis()).unwrap_or(i64::MAX)
-        });
+        let elapsed = self
+            .moved_at
+            .lock()
+            .ok()
+            .and_then(|g| *g)
+            .map_or(0, elapsed_ms);
         Some(hw.saturating_add(elapsed).min(crate::MAX_SAFE_MS))
     }
 
@@ -285,9 +310,9 @@ impl RevocationRegistry {
         keys: &K,
         now_unix_ms: i64,
     ) -> Result<Accepted, RegistryError> {
-        let now = self.judge_time(now_unix_ms)?;
+        let now = self.judge_time(now_unix_ms, &notice.notice().target.to_hex())?;
         let r = self.accept(None, |log| log.revoke_holder(notice, chain, keys, now));
-        if r.is_ok() {
+        if matches!(r, Ok(Accepted::Appended(_))) {
             self.raise(now_unix_ms);
         }
         r
@@ -304,14 +329,14 @@ impl RevocationRegistry {
         keys: &K,
         now_unix_ms: i64,
     ) -> Result<Accepted, RegistryError> {
-        let now = self.judge_time(now_unix_ms)?;
+        let now = self.judge_time(now_unix_ms, &notice.notice().target.to_hex())?;
         let anchors = self
             .keys
             .clone()
             .ok_or(RegistryError::Refused(AuthorityError::UntrustedRoot))?;
         notice.verify(keys, now).map_err(RegistryError::Refused)?;
         let r = self.accept(None, |log| log.revoke_anchor(notice, anchors.as_ref(), now));
-        if r.is_ok() {
+        if matches!(r, Ok(Accepted::Appended(_))) {
             self.raise(now_unix_ms);
         }
         r
@@ -435,12 +460,27 @@ fn attest_with(
 }
 
 /// The host wall clock in ms, if it is a valid time.
+#[cfg(not(test))]
 fn wall_clock() -> Option<i64> {
+    read_wall_clock()
+}
+
+fn read_wall_clock() -> Option<i64> {
     let ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()?
         .as_millis();
     i64::try_from(ms).ok().filter(|t| valid_time(*t))
+}
+
+/// Monotonic ms elapsed since `i`.
+#[cfg(not(test))]
+fn elapsed_ms(i: Instant) -> i64 {
+    read_elapsed_ms(i)
+}
+
+fn read_elapsed_ms(i: Instant) -> i64 {
+    i64::try_from(i.elapsed().as_millis()).unwrap_or(i64::MAX)
 }
 
 fn valid_time(t: i64) -> bool {
@@ -559,5 +599,156 @@ impl RevocationFreshness for RevocationRegistry {
     fn synced_at_ms(&self) -> Result<i64, StoreError> {
         let _poison_check = self.lock()?;
         Ok(self.synced_at.load(Ordering::SeqCst))
+    }
+}
+
+/// Test-only clock seam (per thread): a fixed wall clock (or none) and a fixed elapsed time.
+#[cfg(test)]
+mod seam {
+    use std::cell::Cell;
+    thread_local! {
+        pub static WALL: Cell<Option<Option<i64>>> = const { Cell::new(None) };
+        pub static ELAPSED: Cell<Option<i64>> = const { Cell::new(None) };
+    }
+}
+
+#[cfg(test)]
+fn wall_clock() -> Option<i64> {
+    seam::WALL.with(Cell::get).unwrap_or_else(read_wall_clock)
+}
+
+#[cfg(test)]
+fn elapsed_ms(i: Instant) -> i64 {
+    seam::ELAPSED
+        .with(Cell::get)
+        .unwrap_or_else(|| read_elapsed_ms(i))
+}
+
+#[cfg(test)]
+use std::cell::Cell;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dos_core::store::{AuditReceipt, AuditSink};
+
+    const SKEW: i64 = MAX_DETERMINATION_SKEW_MS;
+    const W: i64 = 1_800_000_000_000;
+
+    fn fixed(wall: Option<i64>, elapsed: i64) {
+        seam::WALL.with(|c| c.set(Some(wall)));
+        seam::ELAPSED.with(|c| c.set(Some(elapsed)));
+    }
+
+    struct Fails;
+    impl AuditSink for Fails {
+        fn append(&self, _: &[u8]) -> Result<AuditReceipt, StoreError> {
+            Err(StoreError::Unavailable)
+        }
+    }
+    #[derive(Default)]
+    struct Mem(Mutex<Vec<Vec<u8>>>);
+    impl AuditSink for Mem {
+        fn append(&self, b: &[u8]) -> Result<AuditReceipt, StoreError> {
+            let mut g = self.0.lock().map_err(|_| StoreError::Unavailable)?;
+            g.push(b.to_vec());
+            Ok(AuditReceipt {
+                seq: g.len() as u64,
+                entry_hash: String::new(),
+            })
+        }
+    }
+
+    /// The absolute anchor: exactly wall + skew is accepted, one more is refused.
+    #[test]
+    fn wall_bound_is_inclusive_at_the_edge() {
+        fixed(Some(W), 0);
+        let reg = RevocationRegistry::in_memory(None, None);
+        assert_eq!(reg.judge_time(W + SKEW, "s"), Ok(W + SKEW));
+        assert_eq!(
+            reg.judge_time(W + SKEW + 1, "s"),
+            Err(RegistryError::Refused(AuthorityError::BadValue))
+        );
+    }
+
+    /// The relative bound (high-water + elapsed + skew): inclusive at the edge, and elapsed
+    /// time counts.
+    #[test]
+    fn relative_bound_is_inclusive_at_the_edge() {
+        let hw = W - 3_600_000;
+        fixed(Some(W), 0);
+        let reg = RevocationRegistry::in_memory(None, None);
+        reg.observe_now(hw);
+        assert_eq!(reg.judge_time(hw + SKEW, "s"), Ok(hw + SKEW));
+        assert_eq!(
+            reg.judge_time(hw + SKEW + 1, "s"),
+            Err(RegistryError::Refused(AuthorityError::BadValue))
+        );
+        fixed(Some(W), 1_000);
+        assert_eq!(
+            reg.judge_time(hw + SKEW + 1_000, "s"),
+            Ok(hw + SKEW + 1_000)
+        );
+        assert!(reg.judge_time(hw + SKEW + 1_001, "s").is_err());
+        // A `now` below the mark is raised to it.
+        assert_eq!(reg.judge_time(hw - 5, "s"), Ok(hw));
+    }
+
+    /// The lower of the two bounds applies: a high-water mark ahead of the wall clock (an
+    /// `observe_now` reading) does not widen the bound past wall + skew.
+    #[test]
+    fn the_lower_bound_wins() {
+        fixed(Some(W), 0);
+        let reg = RevocationRegistry::in_memory(None, None);
+        reg.observe_now(W + 3_600_000);
+        assert!(reg.judge_time(W + SKEW + 1, "s").is_err());
+        assert_eq!(reg.judge_time(W + SKEW, "s"), Ok(W + 3_600_000));
+    }
+
+    /// No readable wall clock: refused as `store_unavailable`, and audited.
+    #[test]
+    fn an_unreadable_wall_clock_refuses_and_audits() {
+        fixed(None, 0);
+        let sink = Arc::new(Mem::default());
+        let reg = RevocationRegistry::in_memory(None, Some(sink.clone()));
+        reg.observe_now(W);
+        assert_eq!(
+            reg.judge_time(W, "subj"),
+            Err(RegistryError::Refused(AuthorityError::StoreUnavailable))
+        );
+        // An out-of-range `now` does not get around it.
+        assert!(reg.judge_time(-1, "subj").is_err());
+        let log = sink.0.lock().map(|g| g.clone()).unwrap_or_default();
+        assert_eq!(log.len(), 2);
+        let line = log
+            .first()
+            .map(|b| String::from_utf8_lossy(b).into_owned())
+            .unwrap_or_default();
+        assert!(line.contains("revocation_refused"), "{line}");
+        assert!(line.contains("store_unavailable"), "{line}");
+        assert!(line.contains("subj"), "{line}");
+        assert!(!reg.is_poisoned());
+    }
+
+    /// No readable wall clock and a failing audit sink: poisoned.
+    #[test]
+    fn an_unreadable_wall_clock_with_a_failing_audit_poisons() {
+        fixed(None, 0);
+        let reg = RevocationRegistry::in_memory(None, Some(Arc::new(Fails)));
+        reg.observe_now(W);
+        assert_eq!(reg.judge_time(W, "s"), Err(RegistryError::Audit));
+        assert!(reg.is_poisoned());
+    }
+
+    /// No audit sink configured: still refused.
+    #[test]
+    fn an_unreadable_wall_clock_refuses_without_a_sink() {
+        fixed(None, 0);
+        let reg = RevocationRegistry::in_memory(None, None);
+        reg.observe_now(W);
+        assert_eq!(
+            reg.judge_time(W, "s"),
+            Err(RegistryError::Refused(AuthorityError::StoreUnavailable))
+        );
     }
 }

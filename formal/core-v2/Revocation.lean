@@ -621,6 +621,65 @@ theorem witness_future_only :
   revocation_future_only wL wL_append_only 5 0 1 3 w ⟨2, 11, 12⟩ (by simp [w])
     witness_ok (by simp [wL, Revoked]) (by omega)
 
+/-! The trusted clock itself (review round 4, RV4-1). The theorems above take the clocks as
+given and need them bounded (`runB_bounded`: every clock at most `C`). `raiseR` is the rule
+`RevocationRegistry::{judge_time, raise}` applies to a holder or anchor revocation: a `now`
+is taken only if it is at most `min (hw + elapsed) wall + skew` (relative bound and absolute
+wall-clock anchor), and the high-water mark `hw` moves only when a record was APPENDED. -/
+
+structure Tick where
+  wall : Nat
+  elapsed : Nat
+  now : Nat
+  appended : Bool
+
+def raiseR (skew : Nat) (hw : Nat) (t : Tick) : Nat :=
+  if t.appended = true ∧ t.now ≤ min (hw + t.elapsed) t.wall + skew then max hw t.now else hw
+
+def runR (skew : Nat) (hw : Nat) (ts : List Tick) : Nat :=
+  ts.foldl (raiseR skew) hw
+
+/-- A replay (`AlreadyInEffect`, nothing appended) never moves the mark. -/
+theorem raiseR_replay_noop (skew hw : Nat) (t : Tick) (h : t.appended = false) :
+    raiseR skew hw t = hw := by
+  unfold raiseR
+  simp [h]
+
+/-- One step keeps the mark within `W + skew` when the wall clock read at most `W`. -/
+theorem raiseR_le (skew W hw : Nat) (t : Tick) (hb : hw ≤ W + skew) (hw' : t.wall ≤ W) :
+    raiseR skew hw t ≤ W + skew := by
+  unfold raiseR
+  by_cases h : t.appended = true ∧ t.now ≤ min (hw + t.elapsed) t.wall + skew
+  · simp only [h, and_self, ite_true]
+    have h2 := h.2
+    have : min (hw + t.elapsed) t.wall ≤ t.wall := Nat.min_le_right _ _
+    exact Nat.max_le.mpr ⟨hb, by omega⟩
+  · simp only [h, ite_false]
+    exact hb
+
+/-- No sequence of accepted calls, distinct or replayed, moves the trusted clock past the
+wall clock plus the skew (RV4-1). With `runB_bounded` at `C = W + skew`, every sequence the
+clocked gate takes under these clocks stays within `W + 2 * skew`. -/
+theorem runR_bounded (skew W : Nat) (ts : List Tick) :
+    ∀ hw, hw ≤ W + skew → (∀ t ∈ ts, t.wall ≤ W) → runR skew hw ts ≤ W + skew := by
+  induction ts with
+  | nil => intro hw hb _; exact hb
+  | cons t ts ih =>
+    intro hw hb hwall
+    exact ih (raiseR skew hw t) (raiseR_le skew W hw t hb (hwall t (List.mem_cons_self ..)))
+      (fun q hq => hwall q (List.mem_cons_of_mem _ hq))
+
+/-- Without the absolute anchor (the round-3 rule, relative bound only), replays walk the
+clock: the bound is not vacuous. Two appended ticks each within `hw + skew` move a mark of
+0 to `2 * skew`, past `wall + skew` for a wall clock of 0. -/
+def raiseRel (skew : Nat) (hw : Nat) (t : Tick) : Nat :=
+  if t.now ≤ hw + t.elapsed + skew then max hw t.now else hw
+
+theorem witness_relative_walks :
+    [⟨0, 0, 5, false⟩, ⟨0, 0, 10, false⟩].foldl (raiseRel 5) 0 = 10 ∧
+    runR 5 0 [⟨0, 0, 5, true⟩, ⟨0, 0, 10, true⟩] = 5 := by
+  decide
+
 end Revocation
 
 #print axioms Revocation.revoked_no_allow_after_bound
@@ -656,3 +715,7 @@ end Revocation
 #print axioms Revocation.disqualified_no_allow_after_bound_clocked
 #print axioms Revocation.runB_bounded
 #print axioms Revocation.never_immune_no_allow
+#print axioms Revocation.raiseR_replay_noop
+#print axioms Revocation.raiseR_le
+#print axioms Revocation.runR_bounded
+#print axioms Revocation.witness_relative_walks
