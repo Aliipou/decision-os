@@ -26,8 +26,34 @@ namespace FdkRefine
 macro "fdk_unfold" f:ident : tactic =>
   `(tactic| first | (rw [$f:ident]) | (unfold $f:ident) | (simp only [$f:ident]))
 
-@[simp] theorem bind_ok' {α β : Type} (x : α) (f : α → Result β) :
-    (Bind.bind (Result.ok x) f : Result β) = f x := rfl
+/-- Total correctness gives the equation form (as in the chain layer, refine-aeneas 87b219a). -/
+theorem eq_ok_of_spec {α} {m : Result α} {p : α → Prop} (h : WP.spec m p) : ∃ v, m = ok v ∧ p v := by
+  cases hm : m.match with
+  | ok a =>
+    have h' := Result.match.isOk.mp hm
+    subst h'
+    exact ⟨a, rfl, (WP.spec_ok a).mp h⟩
+  | vis e k =>
+    have h' := Result.match.isVis.mp hm
+    subst h'
+    simp at h
+  | div =>
+    have h' := Result.match.isDiv.mp hm
+    subst h'
+    simp at h
+
+/-- Leaf closer: a leaf is equal by computation, or its split hypotheses contradict. -/
+macro "fdk_leaf" : tactic =>
+  `(tactic| first
+    | rfl
+    | (simp [concRef]; done)
+    | (simp_all [concRef]; done)
+    | (simp only [gt_iff_lt, ge_iff_le] at *; exfalso; omega)
+    | (simp_all <;> omega))
+
+/-- Split every `if`/`match` on both sides, then close each leaf. -/
+macro "fdk_arith" : tactic =>
+  `(tactic| ((repeat' split) <;> fdk_leaf))
 
 /-! ### Abstraction of the generated types -/
 
@@ -152,7 +178,7 @@ theorem any_inalienable_spec : ∀ (ps : Persons),
     cases p with
     | Unreadable => simp [absPs, absPS, FdkSpec.anyInal, ih]
     | Read rs =>
-      simp only [absPs, absPS, FdkSpec.anyInal, has_inalienable_spec, has_valid_spec, bind_ok']
+      simp only [absPs, absPS, FdkSpec.anyInal, has_inalienable_spec, has_valid_spec, bind_ok, bind_tc_ok]
       cases FdkSpec.has .inal (absRecs rs) <;> simp [ih]
 
 theorem any_stale_spec : ∀ (ps : Persons),
@@ -164,7 +190,7 @@ theorem any_stale_spec : ∀ (ps : Persons),
     cases p with
     | Unreadable => simp [absPs, absPS, FdkSpec.anyStale]
     | Read rs =>
-      simp only [absPs, absPS, FdkSpec.anyStale, has_stale_spec, bind_ok']
+      simp only [absPs, absPS, FdkSpec.anyStale, has_stale_spec, bind_ok, bind_tc_ok]
       cases FdkSpec.has .stale (absRecs rs) <;> simp [ih]
 
 theorem missing_reason_spec : ∀ (ps : Persons),
@@ -177,7 +203,7 @@ theorem missing_reason_spec : ∀ (ps : Persons),
     cases p with
     | Unreadable => simp [absPs, absPS, FdkSpec.missingRec, ih]
     | Read rs =>
-      simp only [absPs, absPS, FdkSpec.missingRec, has_valid_spec, has_disavowed_spec, bind_ok', ih]
+      simp only [absPs, absPS, FdkSpec.missingRec, has_valid_spec, has_disavowed_spec, bind_ok, bind_tc_ok, ih]
       cases FdkSpec.has .valid (absRecs rs) <;> cases FdkSpec.has .disav (absRecs rs) <;>
         cases FdkSpec.missingRec (absPs tl) <;> simp [concMiss]
 
@@ -189,7 +215,7 @@ theorem gate_core_spec (m nk ia cur : Bool) (ps : Persons) :
       ok (concGO (FdkSpec.gate m nk ia cur (absPs ps))) := by
   fdk_unfold dos_consent.legit.gate_core
   simp only [any_inalienable_spec, any_stale_spec, missing_reason_spec, FdkSpec.missingRec_eq,
-    bind_ok']
+    bind_ok, bind_tc_ok]
   unfold FdkSpec.gate
   cases m <;> cases nk <;> cases ia <;> cases cur <;>
     cases FdkSpec.anyInal (absPs ps) <;> cases FdkSpec.anyStale (absPs ps) <;>
@@ -200,8 +226,11 @@ theorem gate_core_refines (m nk ia cur : Bool) (ps : Persons) (o : GateOutcome)
     (h : dos_consent.legit.gate_core m nk ia cur ps = ok o) :
     absGO o = FdkSpec.gate m nk ia cur (absPs ps) := by
   rw [gate_core_spec] at h
-  cases h
-  exact absGO_concGO _
+  first
+  | (cases h; exact absGO_concGO _)
+  | (simp only [ok.injEq] at h; rw [← h]; exact absGO_concGO _)
+  | (injection h with h; rw [← h]; exact absGO_concGO _)
+  | (simp at h; rw [← h]; exact absGO_concGO _)
 
 /-- Completeness: for every spec input (every list of persons, via `concPs`), `gate_core` returns
     the spec's outcome; it never fails and never diverges. -/
@@ -397,41 +426,77 @@ def absFacts (f : RecordFacts) : FdkJudge.Facts :=
     revocations := absRevsF f.revocations, uses := absUses f.uses, maxUses := f.max_uses.val,
     disavowals := absDissF f.disavowals }
 
-theorem len_within_spec (since upto cap : Std.I64) (hc : 0 < cap.val) :
-    dos_consent.legit.len_within since upto cap = ok (decide (upto.val - since.val ≤ cap.val)) := by
+/-! Field equations of the abstraction (cheap `rfl`s; the proofs below never destructure the
+    20-field structure, which is what made `whnf` time out in CI run 51104932955). -/
+@[simp] theorem af_personMatches (f : RecordFacts) : (absFacts f).personMatches = f.person_matches := rfl
+@[simp] theorem af_principal (f : RecordFacts) : (absFacts f).principal = absPrin f.principal := rfl
+@[simp] theorem af_bound (f : RecordFacts) : (absFacts f).bound = f.bound := rfl
+@[simp] theorem af_manifest (f : RecordFacts) : (absFacts f).manifest = absMFct f.manifest := rfl
+@[simp] theorem af_inalClass (f : RecordFacts) : (absFacts f).inalClass = f.inalienable_class := rfl
+@[simp] theorem af_atWill (f : RecordFacts) : (absFacts f).atWill = f.at_will := rfl
+@[simp] theorem af_isActor (f : RecordFacts) : (absFacts f).isActor = f.is_actor := rfl
+@[simp] theorem af_perActOnly (f : RecordFacts) : (absFacts f).perActOnly = f.per_act_only := rfl
+@[simp] theorem af_standing (f : RecordFacts) : (absFacts f).standing = f.standing := rfl
+@[simp] theorem af_issued (f : RecordFacts) : (absFacts f).issued = f.issued.val := rfl
+@[simp] theorem af_since (f : RecordFacts) : (absFacts f).since = f.since.val := rfl
+@[simp] theorem af_upto (f : RecordFacts) : (absFacts f).upto = f.upto.val := rfl
+@[simp] theorem af_now (f : RecordFacts) : (absFacts f).now = f.now.val := rfl
+@[simp] theorem af_caps (f : RecordFacts) : (absFacts f).caps = absCapsF f.caps := rfl
+@[simp] theorem af_id (f : RecordFacts) : (absFacts f).id = f.id.map absRef := rfl
+@[simp] theorem af_fraud (f : RecordFacts) : (absFacts f).fraud = absFraud f.fraud := rfl
+@[simp] theorem af_revocations (f : RecordFacts) : (absFacts f).revocations = absRevsF f.revocations := rfl
+@[simp] theorem af_uses (f : RecordFacts) : (absFacts f).uses = absUses f.uses := rfl
+@[simp] theorem af_maxUses (f : RecordFacts) : (absFacts f).maxUses = f.max_uses.val := rfl
+@[simp] theorem af_disavowals (f : RecordFacts) : (absFacts f).disavowals = absDissF f.disavowals := rfl
+
+/-- `len_within` in Aeneas's spec form: the two scalar operations cannot overflow. -/
+theorem len_within_wp (since upto cap : Std.I64) (hc : 0 < cap.val) :
+    WP.spec (dos_consent.legit.len_within since upto cap)
+      (fun b => b = decide (upto.val - since.val ≤ cap.val)) := by
   fdk_unfold dos_consent.legit.len_within
-  -- `i64::MAX - cap` cannot overflow (cap > 0); `since + cap` cannot either under the guard.
   first
   | (step as ⟨m, hm⟩
      split
-     · simp only [ok.injEq]; apply Bool.eq_iff_iff.2; simp only [decide_eq_true_eq]; scalar_tac
+     · simp only [WP.spec_ok]; rw [eq_comm, decide_eq_true_eq]; scalar_tac
      · step as ⟨s, hs⟩
-       simp only [ok.injEq, i64_le_iff]; apply Bool.eq_iff_iff.2; simp only [decide_eq_true_eq]
-       scalar_tac)
+       simp only [WP.spec_ok, decide_eq_decide]
+       constructor <;> intro <;> scalar_tac)
   | (progress as ⟨m, hm⟩
      split
-     · simp only [ok.injEq]; apply Bool.eq_iff_iff.2; simp only [decide_eq_true_eq]; scalar_tac
+     · simp only [WP.spec_ok]; rw [eq_comm, decide_eq_true_eq]; scalar_tac
      · progress as ⟨s, hs⟩
-       simp only [ok.injEq, i64_le_iff]; apply Bool.eq_iff_iff.2; simp only [decide_eq_true_eq]
-       scalar_tac)
+       simp only [WP.spec_ok, decide_eq_decide]
+       constructor <;> intro <;> scalar_tac)
+
+theorem len_within_spec (since upto cap : Std.I64) (hc : 0 < cap.val) :
+    dos_consent.legit.len_within since upto cap = ok (decide (upto.val - since.val ≤ cap.val)) := by
+  obtain ⟨v, hv, hp⟩ := eq_ok_of_spec (len_within_wp since upto cap hc)
+  rw [hv, hp]
 
 theorem term_rule_spec (standing : Bool) (issued since upto : Std.I64) (max_uses : Std.U64) :
     dos_consent.legit.term_rule standing issued since upto max_uses =
       ok (FdkJudge.termRule standing issued.val since.val upto.val max_uses.val) := by
   fdk_unfold dos_consent.legit.term_rule
   unfold FdkJudge.termRule
-  by_cases h1 : since.val < upto.val <;> by_cases h2 : issued.val ≤ since.val <;>
-    cases standing <;>
-    simp_all [i64_le_iff, i64_lt_iff, u64_le_iff, u64_eq_iff, len_within_spec, not_le, not_lt] <;>
-    first | rfl | scalar_tac | (split <;> simp_all) | omega
+  have hA : (86400000#i64).val = 86400000 := by first | rfl | simp | scalar_tac
+  have hS : (7776000000#i64).val = 7776000000 := by first | rfl | simp | scalar_tac
+  simp only [len_within_spec since upto 86400000#i64 (by rw [hA]; decide),
+    len_within_spec since upto 7776000000#i64 (by rw [hS]; decide), hA, hS, bind_ok, bind_tc_ok,
+    gt_iff_lt, ge_iff_le, i64_le_iff, i64_lt_iff, u64_le_iff, u64_eq_iff]
+  cases standing <;> fdk_arith
 
 theorem cap_holds_spec (c : dos_consent.legit.CapFact) (t : Std.I64) :
     dos_consent.legit.cap_holds c t = ok (FdkJudge.capHolds (absCap c) t.val) := by
   fdk_unfold dos_consent.legit.cap_holds
-  rcases c with ⟨idp, pe, hu, ad, gu, nb, ex⟩
   unfold FdkJudge.capHolds absCap
-  cases idp <;> simp [absIdp] <;> (try rename_i b; cases b) <;>
-    simp [i64_le_iff, i64_lt_iff] <;> (try split) <;> simp_all
+  simp only [i64_le_iff, i64_lt_iff]
+  cases hi : c.idp with
+  | Stale => rfl
+  | Unknown => rfl
+  | Known b =>
+    simp only [absIdp]
+    cases b <;> cases c.person_eq <;> cases c.human <;> cases c.adult <;> cases c.guardianship <;>
+      fdk_arith
 
 theorem caps_stale_spec : ∀ (l : dos_consent.legit.Caps),
     dos_consent.legit.caps_stale l = ok (FdkJudge.capsStale (absCaps l))
@@ -448,7 +513,7 @@ theorem caps_hold_spec : ∀ (l : dos_consent.legit.Caps) (t : Std.I64),
   | .Cons c tl, t => by
     have ih := caps_hold_spec tl t
     fdk_unfold dos_consent.legit.caps_hold
-    simp only [cap_holds_spec, bind_ok', absCaps, FdkJudge.capsHold]
+    simp only [cap_holds_spec, bind_ok, bind_tc_ok, absCaps, FdkJudge.capsHold]
     cases FdkJudge.capHolds (absCap c) t.val <;> simp [ih]
 
 theorem revocs_verdict_spec : ∀ (l : dos_consent.legit.Revocs) (now : Std.I64),
@@ -464,9 +529,13 @@ theorem revocs_verdict_spec : ∀ (l : dos_consent.legit.Revocs) (now : Std.I64)
     · simp [concRef]
     · by_cases hlt : st.val < rc.val
       · have hm : max st.val rc.val = rc.val := by omega
-        simp [i64_lt_iff, i64_le_iff, hlt, hm, ih, concRef]
+        simp only [i64_lt_iff, i64_le_iff, hlt, hm, ih, ↓reduceIte, Bool.not_true,
+          Bool.false_eq_true]
+        fdk_arith
       · have hm : max st.val rc.val = st.val := by omega
-        simp [i64_lt_iff, i64_le_iff, hlt, hm, ih, concRef]
+        simp only [i64_lt_iff, i64_le_iff, hlt, hm, ih, ↓reduceIte, Bool.not_true,
+          Bool.false_eq_true]
+        fdk_arith
 
 theorem disavs_verdict_spec : ∀ (l : dos_consent.legit.Disavs) (issued now : Std.I64),
     dos_consent.legit.disavs_verdict l issued now =
@@ -477,97 +546,174 @@ theorem disavs_verdict_spec : ∀ (l : dos_consent.legit.Disavs) (issued now : S
     have ih := disavs_verdict_spec tl issued now
     fdk_unfold dos_consent.legit.disavs_verdict
     rcases d with ⟨wf, rc, al, nt⟩
-    simp only [absDiss, absDis, FdkJudge.diss]
+    simp only [absDiss, absDis, FdkJudge.diss, i64_le_iff, ih]
     cases wf
     · simp [concRef]
-    · cases al <;> cases nt <;> simp [i64_le_iff, ih, concRef] <;> (try split) <;> simp_all [concRef]
+    · cases al <;> cases nt <;> simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+        ite_true, ite_false] <;> fdk_arith
 
-/-- Shared closing tactic for the judge steps: split every `if`/`match` on both sides and let the
-    step specs and the abstraction equations decide each branch. -/
-macro "fdk_judge_close" : tactic =>
-  `(tactic| (repeat' (first | split | simp_all [term_rule_spec, caps_stale_spec, caps_hold_spec, revocs_verdict_spec,
-          disavs_verdict_spec, i64_le_iff, i64_lt_iff, u64_le_iff, absReq, absRender, absMF,
-          absMFct, absCapsF, absFraud, absRevsF, absUses, absDissF, absPrin, concRef, not_le,
-          not_lt, bind_ok', Option.map])))
+/-! The judge, one generated step at a time; each step unfolds the Rust step and the model step,
+    case-splits only the fields that step reads, and uses the next step's spec. -/
 
 theorem judge_uses_spec (f : RecordFacts) :
-    dos_consent.legit.judge_uses f =
-      ok ((match (absFacts f).uses with
-        | .stale => some FdkJudge.Ref.SourcesStale
-        | .read u =>
-          if (absFacts f).maxUses ≤ u then some .UsesExhausted
-          else match (absFacts f).disavowals with
-            | .stale => some .SourcesStale
-            | .read dl => FdkJudge.diss dl (absFacts f).issued (absFacts f).now).map concRef) := by
+    dos_consent.legit.judge_uses f = ok ((FdkJudge.judgeUses (absFacts f)).map concRef) := by
   fdk_unfold dos_consent.legit.judge_uses
-  rcases f with ⟨pm, pr, bd, mf, ic, aw, ia, pao, st, iss, sin, upt, now, caps, id, fr, rv, us, mu, dv⟩
-  simp only [absFacts]
-  cases us <;> cases dv <;> fdk_judge_close
+  unfold FdkJudge.judgeUses
+  simp only [af_uses, af_maxUses, af_disavowals, af_issued, af_now]
+  cases hu : f.uses with
+  | Stale => rfl
+  | Read u =>
+    simp only [absUses]
+    by_cases hm : f.max_uses.val ≤ u.val
+    · have hm' : u ≥ f.max_uses := hm
+      simp only [hm, hm', ↓reduceIte]
+      fdk_leaf
+    · have hm' : ¬ (u ≥ f.max_uses) := hm
+      simp only [hm, hm', ↓reduceIte]
+      cases hd : f.disavowals with
+      | Stale => rfl
+      | Read l => simp only [absDissF]; exact disavs_verdict_spec l f.issued f.now
 
 theorem judge_sources_spec (f : RecordFacts) :
-    dos_consent.legit.judge_sources f =
-      ok ((match (absFacts f).id with
-        | some e => some e
-        | none => match (absFacts f).fraud with
-          | .stale => some FdkJudge.Ref.SourcesStale
-          | .read true => some .FraudVoided
-          | .read false => match (absFacts f).revocations with
-            | .stale => some .SourcesStale
-            | .read rl => match FdkJudge.revs rl (absFacts f).now with
-              | some e => some e
-              | none => match (absFacts f).uses with
-                | .stale => some .SourcesStale
-                | .read u =>
-                  if (absFacts f).maxUses ≤ u then some .UsesExhausted
-                  else match (absFacts f).disavowals with
-                    | .stale => some .SourcesStale
-                    | .read dl => FdkJudge.diss dl (absFacts f).issued (absFacts f).now).map
-        concRef) := by
+    dos_consent.legit.judge_sources f = ok ((FdkJudge.judgeSources (absFacts f)).map concRef) := by
   fdk_unfold dos_consent.legit.judge_sources
-  have hu := judge_uses_spec f
-  rcases f with ⟨pm, pr, bd, mf, ic, aw, ia, pao, st, iss, sin, upt, now, caps, id, fr, rv, us, mu, dv⟩
-  simp only [absFacts] at hu ⊢
-  cases id <;> cases fr <;> cases rv <;> fdk_judge_close
+  unfold FdkJudge.judgeSources
+  simp only [af_id, af_fraud, af_revocations, af_now]
+  cases hi : f.id with
+  | some e => simp [concRef_absRef]
+  | none =>
+    simp only [Option.map_none]
+    cases hf : f.fraud with
+    | Stale => rfl
+    | Read b =>
+      simp only [absFraud]
+      cases b
+      · simp only [Bool.false_eq_true, ↓reduceIte]
+        cases hr : f.revocations with
+        | Stale => rfl
+        | Read l =>
+          simp only [absRevsF, revocs_verdict_spec, bind_ok, bind_tc_ok]
+          cases hv : FdkJudge.revs (absRevs l) f.now.val with
+          | none => simp only [Option.map_none]; exact judge_uses_spec f
+          | some e => simp [concRef]
+      · fdk_leaf
 
 theorem judge_caps_spec (f : RecordFacts) :
     dos_consent.legit.judge_caps f = ok ((FdkJudge.judgeTail (absFacts f)).map concRef) := by
   fdk_unfold dos_consent.legit.judge_caps
-  have hs := judge_sources_spec f
   unfold FdkJudge.judgeTail
-  rcases f with ⟨pm, pr, bd, mf, ic, aw, ia, pao, st, iss, sin, upt, now, caps, id, fr, rv, us, mu, dv⟩
-  simp only [absFacts] at hs ⊢
-  cases caps <;> fdk_judge_close
+  simp only [af_caps, af_issued, af_now]
+  cases hc : f.caps with
+  | Stale => rfl
+  | Read l =>
+    simp only [absCapsF, caps_stale_spec, caps_hold_spec, bind_ok, bind_tc_ok]
+    cases hs : FdkJudge.capsStale (absCaps l)
+    · cases h1 : FdkJudge.capsHold (absCaps l) f.issued.val
+      · simp only [Bool.false_eq_true, ↓reduceIte, Bool.false_and, Bool.not_false]; fdk_leaf
+      · cases h2 : FdkJudge.capsHold (absCaps l) f.now.val
+        · simp only [Bool.false_eq_true, ↓reduceIte, Bool.and_false, Bool.not_false]; fdk_leaf
+        · simp only [Bool.false_eq_true, ↓reduceIte, Bool.and_self, Bool.not_true]
+          exact judge_sources_spec f
+    · simp only [↓reduceIte]; fdk_leaf
 
 theorem judge_manifest_spec (f : RecordFacts) (m : dos_consent.legit.ManifestFacts) :
     dos_consent.legit.judge_manifest f m =
       ok ((FdkJudge.judgeManifest (absFacts f) (absMF m)).map concRef) := by
   fdk_unfold dos_consent.legit.judge_manifest
-  have hc := judge_caps_spec f
   unfold FdkJudge.judgeManifest
-  rcases m with ⟨ma, wa, rq, co, di, re⟩
   simp only [absMF]
-  cases rq <;> cases re <;> fdk_judge_close
+  cases hm : m.matching
+  · fdk_leaf
+  · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    cases hr : m.requester with
+    | Stale => rfl
+    | Unknown => rfl
+    | NotHuman => rfl
+    | Human o =>
+      cases o with
+      | some e => simp [absReq, concRef_absRef]
+      | none =>
+        simp only [absReq, Option.map_none]
+        cases hc : m.complete
+        · fdk_leaf
+        · cases hd : m.discloses_all
+          · fdk_leaf
+          · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+            cases hR : m.render with
+            | Failed e => simp [absRender, concRef_absRef]
+            | Digest b =>
+              cases b
+              · fdk_leaf
+              · simp only [absRender, ↓reduceIte]; exact judge_caps_spec f
 
 theorem judge_terms_spec (f : RecordFacts) :
     dos_consent.legit.judge_terms f = ok ((FdkJudge.judgeTerms (absFacts f)).map concRef) := by
   fdk_unfold dos_consent.legit.judge_terms
   unfold FdkJudge.judgeTerms
-  rcases f with ⟨pm, pr, bd, mf, ic, aw, ia, pao, st, iss, sin, upt, now, caps, id, fr, rv, us, mu, dv⟩
-  have hm := fun m => judge_manifest_spec
-    ⟨pm, pr, bd, mf, ic, aw, ia, pao, st, iss, sin, upt, now, caps, id, fr, rv, us, mu, dv⟩ m
-  simp only [absFacts] at hm ⊢
-  cases mf <;> fdk_judge_close
+  simp only [af_isActor, af_perActOnly, af_standing, af_issued, af_since, af_upto, af_now,
+    af_maxUses, af_manifest, term_rule_spec, bind_ok, bind_tc_ok]
+  generalize FdkJudge.termRule f.standing f.issued.val f.since.val f.upto.val f.max_uses.val = tr
+  cases ha : f.is_actor
+  swap
+  · simp only [↓reduceIte]; fdk_leaf
+  simp only [Bool.false_eq_true, ↓reduceIte]
+  cases hp : f.per_act_only <;> cases hs : f.standing <;>
+    simp only [Bool.and_true, Bool.and_false, Bool.true_and, Bool.false_and, Bool.false_eq_true,
+      ↓reduceIte]
+  all_goals try (fdk_leaf; done)
+  all_goals
+    cases tr
+    · fdk_leaf
+    · simp only [↓reduceIte, Bool.not_true, Bool.false_or, gt_iff_lt, ge_iff_le, i64_lt_iff,
+        i64_le_iff]
+      by_cases h1 : f.now.val < f.issued.val
+      · simp only [h1, decide_true, ↓reduceIte]; fdk_leaf
+      · simp only [h1, decide_false, Bool.false_eq_true, ↓reduceIte]
+        by_cases h2 : f.now.val < f.since.val
+        · simp only [h2, ↓reduceIte]; fdk_leaf
+        · simp only [h2, ↓reduceIte]
+          by_cases h3 : f.upto.val ≤ f.now.val
+          · simp only [h3, ↓reduceIte]; fdk_leaf
+          · simp only [h3, ↓reduceIte]
+            cases hmf : f.manifest with
+            | Stale => rfl
+            | Absent => rfl
+            | Present m => simp only [absMFct]; exact judge_manifest_spec f m
 
 /-- `judge_record` returns (no panic, no divergence) exactly the model judge's answer, for every
     input. -/
 theorem judge_record_spec (f : RecordFacts) :
     dos_consent.legit.judge_record f = ok ((FdkJudge.judge (absFacts f)).map concRef) := by
   fdk_unfold dos_consent.legit.judge_record
-  have ht := judge_terms_spec f
   unfold FdkJudge.judge FdkJudge.waivesOf
-  rcases f with ⟨pm, pr, bd, mf, ic, aw, ia, pao, st, iss, sin, upt, now, caps, id, fr, rv, us, mu, dv⟩
-  simp only [absFacts] at ht ⊢
-  cases pm <;> cases pr <;> cases bd <;> cases mf <;> fdk_judge_close
+  simp only [af_personMatches, af_principal, af_bound, af_manifest, af_inalClass, af_atWill]
+  cases hpm : f.person_matches
+  · fdk_leaf
+  simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+  cases hpr : f.principal with
+  | Stale => rfl
+  | Unknown => rfl
+  | NotHuman => rfl
+  | Human b =>
+    simp only [absPrin]
+    cases b
+    · fdk_leaf
+    cases hb : f.bound
+    · fdk_leaf
+    simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    cases hmf : f.manifest with
+    | Stale => fdk_leaf
+    | Absent =>
+      cases hi : f.inalienable_class <;> cases hw : f.at_will <;>
+        first
+        | fdk_leaf
+        | (simp [absMFct]; exact judge_terms_spec f)
+    | Present m =>
+      cases hm : m.matching <;> cases hwv : m.waives <;> cases hi : f.inalienable_class <;>
+        cases hw : f.at_will <;>
+        first
+        | fdk_leaf
+        | (simp [absMFct, absMF, hm, hwv, bind_ok, bind_tc_ok]; exact judge_terms_spec f)
 
 /-- Soundness of the class: the class of what the extracted judge returns is the model's. -/
 theorem rust_judge_class (f : RecordFacts) :

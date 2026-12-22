@@ -58,6 +58,17 @@ pattern (`DisavsFact.Read` / `l2 =>`) onto the next line, which the indentation-
 syntax rejects. Fixed by splitting the judge into shallow steps `judge_terms`, `judge_manifest`,
 `judge_caps`, `judge_sources`, `judge_uses` (same checks, same order; Verus spec per step,
 `Refinement.lean` spec per step). Verus now 91 verified, 0 errors.
+CI run 51104932955 (8ab4fd4): the extraction PARSES, all 9 mutants apply; rust, verus, lean-model green.
+Refinement errors (round 4 fixes): `ok x >>= f` is not `rfl` at this Aeneas rev (Result is an
+interaction tree) -> Aeneas's `bind_ok`/`bind_tc_ok`; `cases` on `ok a = ok b` -> injectivity via
+simp; `step` needs a `WP.spec` goal -> `len_within_wp` + `eq_ok_of_spec` (chain layer's helper);
+`if c then ok a else ok b = ok (if c then ..)` leaves -> `fdk_arith` (split both sides, `omega`
+on contradictory scalar hypotheses); `whnf` timeouts from destructuring the 20-field
+`RecordFacts` -> per-field `rfl` lemmas `af_*` and `cases` only on the fields a step reads; the
+model's `judgeTail` split into `judgeSources`/`judgeUses` to mirror the Rust steps (FdkJudge
+re-checked: 70 theorems, standard axioms). Workflow: `defaults.run.shell: bash` (pipefail on
+every step) plus explicit `set -o pipefail` where exit codes matter; the erasure step's
+`cargo build | tail -3` had masked failures.
 
 ## Behaviour equivalence of the rewrite (owner-approved direction, E-F3-4)
 `gate::equiv` (`crates/dos-consent/src/gate_equiv.rs`) holds `decide_reference` and

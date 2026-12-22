@@ -160,28 +160,37 @@ def diss : List DisF → Int → Int → Option Ref
       some .ConsentDisavowed
     else diss tl issued now
 
+/-- Rust `legit::judge_uses`. -/
+def judgeUses (f : Facts) : Option Ref :=
+  match f.uses with
+  | .stale => some .SourcesStale
+  | .read u =>
+    if f.maxUses ≤ u then some .UsesExhausted
+    else match f.disavowals with
+      | .stale => some .SourcesStale
+      | .read dl => diss dl f.issued f.now
+
+/-- Rust `legit::judge_sources`. -/
+def judgeSources (f : Facts) : Option Ref :=
+  match f.id with
+  | some e => some e
+  | none => match f.fraud with
+    | .stale => some .SourcesStale
+    | .read true => some .FraudVoided
+    | .read false => match f.revocations with
+      | .stale => some .SourcesStale
+      | .read rl => match revs rl f.now with
+        | some e => some e
+        | none => judgeUses f
+
+/-- Rust `legit::judge_caps`. -/
 def judgeTail (f : Facts) : Option Ref :=
   match f.caps with
   | .stale => some .SourcesStale
   | .read l =>
     if capsStale l then some .SourcesStale
     else if !(capsHold l f.issued && capsHold l f.now) then some .NoCapacity
-    else match f.id with
-    | some e => some e
-    | none => match f.fraud with
-      | .stale => some .SourcesStale
-      | .read true => some .FraudVoided
-      | .read false => match f.revocations with
-        | .stale => some .SourcesStale
-        | .read rl => match revs rl f.now with
-          | some e => some e
-          | none => match f.uses with
-            | .stale => some .SourcesStale
-            | .read u =>
-              if f.maxUses ≤ u then some .UsesExhausted
-              else match f.disavowals with
-                | .stale => some .SourcesStale
-                | .read dl => diss dl f.issued f.now
+    else judgeSources f
 
 def judgeManifest (f : Facts) (m : ManifestF) : Option Ref :=
   if !m.matching then some .ManifestMismatch
@@ -340,7 +349,7 @@ theorem judgeTail_class (f : Facts) (hn : Nice f) :
   obtain ⟨l, hl, hls⟩ := hn.caps
   obtain ⟨rl, hrl, hrw⟩ := hn.revocations
   obtain ⟨dl, hdl, hdw⟩ := hn.disavowals
-  unfold judgeTail disF
+  unfold judgeTail judgeSources judgeUses disF
   rw [hl, hrl, hdl, hn.id]
   simp only [hls, Bool.false_eq_true, ite_false]
   cases hc : (capsHold l f.issued && capsHold l f.now)

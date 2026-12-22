@@ -33,6 +33,13 @@ on:
 permissions:
   contents: read
 
+# Every `run:` gets `bash --noprofile --norc -eo pipefail {0}` (GitHub adds pipefail only when the
+# shell is named). Without it, `cmd | tail`/`| tee` hides cmd's exit code under the default
+# `bash -e`; the steps below also set it explicitly where an exit code is the check.
+defaults:
+  run:
+    shell: bash
+
 env:
   LEAN_MODEL_TOOLCHAIN: leanprover/lean4:v4.36.0
   VERUS_VERSION: 0.2026.12.20.7c69201
@@ -107,6 +114,7 @@ jobs:
             grep -oE "^theorem [A-Za-z_0-9']+" formal/fdk-aeneas/FdkSpec.lean | awk '{print "#print axioms FdkSpec." $2}'
             grep -oE "^theorem [A-Za-z_0-9']+" formal/fdk-aeneas/FdkJudge.lean | awk '{print "#print axioms FdkJudge." $2}'
           } > "$RUNNER_TEMP/AxSpec.lean"
+          set -o pipefail
           lean "$RUNNER_TEMP/AxSpec.lean" 2>&1 | tee "$RUNNER_TEMP/ax.log" | tee -a "$GITHUB_STEP_SUMMARY"
           python3 verif-inputs/fdk/check_axioms.py "$RUNNER_TEMP/ax.log" "$(cat formal/fdk-aeneas/FdkSpec.lean formal/fdk-aeneas/FdkJudge.lean | grep -cE '^theorem ')"
 
@@ -158,6 +166,7 @@ jobs:
         if: always()
         run: |
           rustup show active-toolchain || rustup toolchain install
+          set -o pipefail
           cargo build -p dos-consent --locked 2>&1 | tail -3
           ! RUSTFLAGS="--cfg verus_keep_ghost" cargo check -p dos-core --locked > "$RUNNER_TEMP/erase.log" 2>&1
           echo "with --cfg verus_keep_ghost a plain rustc build FAILS (vstd missing), without it it builds: the annotations exist only for Verus" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -246,7 +255,8 @@ jobs:
         run: |
           cd "$HOME/aeneas/backends/lean"
           sed 's/^import V\./import V_original./' "$GITHUB_WORKSPACE/formal/fdk-aeneas/Probe.lean" > ProbeFdk.lean
-          lake env lean ProbeFdk.lean > "$HOME/out/probe.log" 2>&1; echo "probe exit: $?" | tee -a "$GITHUB_STEP_SUMMARY"
+          rc=0; lake env lean ProbeFdk.lean > "$HOME/out/probe.log" 2>&1 || rc=$?
+          echo "probe exit: $rc (informative)" | tee -a "$GITHUB_STEP_SUMMARY"
           head -c 30000 "$HOME/out/probe.log"
       - name: Typecheck the original extraction + the model
         if: always()
@@ -267,6 +277,7 @@ jobs:
         run: |
           cd "$HOME/aeneas/backends/lean"
           { echo "import V_original.Refinement"; grep -oE "^theorem [A-Za-z_0-9']+" V_original/Refinement.lean | awk '{print "#print axioms FdkRefine." $2}'; } > AxFdk.lean
+          set -o pipefail
           lake env lean AxFdk.lean 2>&1 | tee "$HOME/out/axioms.log" | tee -a "$GITHUB_STEP_SUMMARY"
           python3 "$GITHUB_WORKSPACE/verif-inputs/fdk/check_axioms.py" "$HOME/out/axioms.log" "$(grep -cE '^theorem ' V_original/Refinement.lean)"
       - name: lean4checker re-checks the kernel terms (model, extraction, refinement)
