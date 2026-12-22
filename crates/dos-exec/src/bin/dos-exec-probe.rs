@@ -4,7 +4,8 @@
 //!
 //! Actions: `write P`, `read P`, `open P`, `truncate P`, `env NAME`, `tcp ADDR`,
 //! `abstract NAME`, `exec PROG [ARGS..]`, `copyexec SRC DST`, `ptrace PID`, `symlink TARGET LINK`,
-//! `hardlink SRC DST`, `rename SRC DST`, `ids`.
+//! `hardlink SRC DST`, `rename SRC DST`, `ids`, `unixconnect P`, `unixbind P`, `unixpair`,
+//! `udp`, `inotify`, `fanotify`, `sleep SECS`, `kill PID`.
 
 #[cfg(target_os = "linux")]
 mod imp {
@@ -114,6 +115,50 @@ mod imp {
             "rename" => match std::fs::rename(a(1), a(2)) {
                 Ok(()) => "OK".into(),
                 Err(e) => err(&e),
+            },
+            "unixconnect" => match std::os::unix::net::UnixStream::connect(a(1)) {
+                Ok(_) => "OK".into(),
+                Err(e) => err(&e),
+            },
+            "unixbind" => match std::os::unix::net::UnixListener::bind(a(1)) {
+                Ok(_) => "OK".into(),
+                Err(e) => err(&e),
+            },
+            "unixpair" => match std::os::unix::net::UnixStream::pair() {
+                Ok(_) => "OK".into(),
+                Err(e) => err(&e),
+            },
+            "udp" => match std::net::UdpSocket::bind("127.0.0.1:0") {
+                Ok(_) => "OK".into(),
+                Err(e) => err(&e),
+            },
+            "inotify" => {
+                use nix::sys::inotify::{InitFlags, Inotify};
+                match Inotify::init(InitFlags::IN_CLOEXEC) {
+                    Ok(_) => "OK".into(),
+                    Err(e) => nix_err(e),
+                }
+            }
+            "fanotify" => {
+                use nix::sys::fanotify::{EventFFlags, Fanotify, InitFlags};
+                match Fanotify::init(InitFlags::FAN_CLASS_NOTIF, EventFFlags::O_RDONLY) {
+                    Ok(_) => "OK".into(),
+                    Err(e) => nix_err(e),
+                }
+            }
+            "sleep" => {
+                std::thread::sleep(Duration::from_secs(a(1).parse().unwrap_or(1)));
+                "OK".into()
+            }
+            "kill" => match a(1).parse::<i32>() {
+                Ok(pid) => match nix::sys::signal::kill(
+                    nix::unistd::Pid::from_raw(pid),
+                    nix::sys::signal::Signal::SIGTERM,
+                ) {
+                    Ok(()) => "OK".into(),
+                    Err(e) => nix_err(e),
+                },
+                Err(_) => "ERR -1".into(),
             },
             "ids" => {
                 let groups = nix::unistd::getgroups()

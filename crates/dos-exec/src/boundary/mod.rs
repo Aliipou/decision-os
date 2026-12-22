@@ -47,6 +47,8 @@ pub struct Confined {
     pub child: Child,
     /// The Landlock ABI the kernel enforced.
     pub landlock_abi: i32,
+    /// The uid the tool runs as.
+    pub uid: u32,
 }
 
 /// What a confined tool may touch. Everything else is refused by the kernel.
@@ -73,6 +75,13 @@ impl OsBoundary {
             gid,
             env: Vec::new(),
         }
+    }
+
+    /// Run each tool as a uid from `lo..=hi`, distinct per concurrent tool (stub).
+    pub fn uid_range(mut self, lo: u32, hi: u32) -> Self {
+        let _ = hi;
+        self.uid = lo;
+        self
     }
 
     /// A path no allowed root may contain or lie within (refused at spawn otherwise).

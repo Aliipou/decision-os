@@ -39,7 +39,7 @@ dos-audit = { path = "../dos-audit" }
 [target.'cfg(target_os = "linux")'.dependencies]
 landlock = "=0.4.8"
 seccompiler = "=0.5.0"
-nix = { version = "=0.32.0", features = ["sched", "fs", "user", "ptrace", "process", "signal"] }
+nix = { version = "=0.32.0", features = ["sched", "fs", "user", "ptrace", "process", "signal", "inotify", "fanotify"] }
 libc = "0.2.186"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]

@@ -39,12 +39,21 @@ jobs:
       - name: Unit tests of the boundary
         run: cargo test -p dos-exec --locked --lib boundary -- --nocapture
       - name: Refusals, unprivileged (no tool process may run)
+        if: ${{ !cancelled() }}
         run: cargo test -p dos-exec --locked --test os_boundary_refuse -- --nocapture
+      - name: Refusals of tool uids and gids, unprivileged
+        if: ${{ !cancelled() }}
+        run: cargo test -p dos-exec --locked --test os_boundary_refuse_ids -- --nocapture
       - name: Boundary, as root (one real child per attack, with unconfined controls)
         if: ${{ !cancelled() }}
         env:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo -E
         run: cargo test -p dos-exec --locked --test os_boundary_linux -- --ignored --test-threads=1 --nocapture
+      - name: Capability channel (RT37 round 2), as root
+        if: ${{ !cancelled() }}
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo -E
+        run: cargo test -p dos-exec --locked --test os_boundary_capability -- --ignored --test-threads=1 --nocapture
       - name: Red-team RT37 (PR #37), as root, unchanged
         if: ${{ !cancelled() }}
         env:

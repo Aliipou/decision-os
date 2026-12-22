@@ -299,6 +299,7 @@ fn confine_and_spawn(
     Ok(Confined {
         child,
         landlock_abi: abi,
+        uid: b.uid,
     })
 }
 

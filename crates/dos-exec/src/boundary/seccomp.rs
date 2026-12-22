@@ -360,6 +360,42 @@ mod tests {
         }
     }
 
+    /// RT37-1: no ambient socket authority. The only channel is the inherited PEP pipes, so
+    /// no socket call is needed at all, and none is allowed, with or without arguments.
+    #[test]
+    fn sockets_and_file_watches_are_refused() {
+        let m = allowlist().unwrap_or_default();
+        assert!(!m.is_empty());
+        for s in [
+            libc::SYS_socket,
+            libc::SYS_socketpair,
+            libc::SYS_connect,
+            libc::SYS_bind,
+            libc::SYS_listen,
+            libc::SYS_accept,
+            libc::SYS_accept4,
+            libc::SYS_sendto,
+            libc::SYS_recvfrom,
+            libc::SYS_sendmsg,
+            libc::SYS_recvmsg,
+            libc::SYS_sendmmsg,
+            libc::SYS_recvmmsg,
+            libc::SYS_shutdown,
+            libc::SYS_getsockname,
+            libc::SYS_getpeername,
+            libc::SYS_setsockopt,
+            libc::SYS_getsockopt,
+            libc::SYS_inotify_init,
+            libc::SYS_inotify_init1,
+            libc::SYS_inotify_add_watch,
+            libc::SYS_inotify_rm_watch,
+            libc::SYS_fanotify_init,
+            libc::SYS_fanotify_mark,
+        ] {
+            assert!(!m.contains_key(&s), "syscall {s} must not be allowed");
+        }
+    }
+
     #[test]
     fn filters_compile() {
         assert!(filters().is_ok());

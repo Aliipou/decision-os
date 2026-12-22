@@ -272,9 +272,14 @@ fn relay_stderr(server: &str, err: std::process::ChildStderr) {
         .name("dos-tool-stderr".into())
         .spawn(move || {
             for line in BufReader::new(err).split(b'\n').map_while(Result::ok) {
-                eprintln!("[tool {server}] {}", String::from_utf8_lossy(&line));
+                eprintln!("{}", tool_stderr_line(&server, &line));
             }
         });
+}
+
+/// One line of a confined tool's stderr as the gateway re-emits it (stub).
+pub fn tool_stderr_line(server: &str, line: &[u8]) -> String {
+    format!("[tool {server}] {}", String::from_utf8_lossy(line))
 }
 
 fn finish(inner: &Inner, mut child: Child) -> i32 {
