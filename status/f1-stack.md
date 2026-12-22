@@ -1,9 +1,11 @@
-# Status: F1/F2 stack spec (`formal/f1-stack`)
+# Status: F1/F2 stack spec (`formal/f1-stack`), revision 2
 
 Branch `formal/f1-stack`, based on `origin/rust/integrate` @ 4b6f03a (local, unpushed).
-Design: `design/f1-stack.md`. **A proof is valid only for the exact implementation and
-assumptions it covers.** Every "DISCHARGED" below is a MODEL proof at the cited commit and
-file. It is never an implementation proof.
+Design, obligation table and assumption ledger: `design/f1-stack.md`. **A proof is valid only
+for the exact implementation and assumptions it covers.** Every "DISCHARGED" below is a MODEL
+proof at the cited commit and file. It is never an implementation proof.
+
+Revision 2 answers the red-team `rt/f1-stack` b1ed8a5 (RT-1..RT-4 and eight arguments).
 
 ## The theorem
 
@@ -13,186 +15,153 @@ file. It is never an implementation proof.
 theorem no_unauthorized_effect (I : Impl S)
     (hFdk : FdkOblig S I.fdk) (hAuth : AuthOblig S I.authEval I.leaf) (hK : KernelOblig I)
     (hP : PepOblig I) (hPer : PersistOblig I) (hFC : FailClosed I) (hX : ExecOblig I)
-    (hM : Mediation I) (hCan : CanonOblig I) (hL : AuditOblig I)
-    (hE : EufCma I) (hFp : FpCR S) (hC : CrashModel I) :
-    ∀ c, Reach I c → NoUnauthorizedEffect I c
+    (hM : Mediation I) (hCan : CanonOblig I) (hL : AuditOblig I) (hE : EufCma I) :
+    ∀ c, Reach I c → FpNoCollision I c.tr → NoUnauthorizedEffect I c
 ```
 
-`NoUnauthorizedEffect`: for every effect `a` (any `EffectKind`) at any position of the trace,
-there is a decision `d` with all of the following:
+`NoUnauthorizedEffect`: for every effect `a` at any position of the trace there is a decision
+`d` with all of the following:
 - the effect carries `d`'s token, `d.fp = fp a`, and `sign d` happened earlier;
-- `d.legit ≠ DENY`, `d.legit` permits, and `Legit S a` holds (ownership and consent);
-- an earlier fault-free accepting authority check of `a` exists, and it is `AuthGood`: the leaf
-  grants `a` and is within an anchored root;
-- an earlier fault-free granted spend of `d` exists, and `GrantedOnce`: no other grant of that
-  token exists anywhere in the trace;
-- exactly one matching audit entry exists in the log, OR a reconciliation record exists.
+- Legitimate: `d.legit ≠ DENY`, `d.legit` permits, and `Legit S a` (ownership and consent);
+- Authorized and SpentOnce: earlier, `pre = s ++ spend pid d te none true :: auth a cr te none true :: q`;
+  that is, `d` was granted at PEP clock `te`, in the same call as a fault-free accepting
+  authority check of `a` at `te`, with `te < d.exp`, `authEval (revs q) cr te a none = true`
+  and `AuthValid (leaf cr) a te (revs q)` (grants, anchored, unexpired at `te`, no link revoked
+  in the revocation state before the grant); `GrantedOnce`; and no earlier effect carries `d.tok`;
+- Audited: exactly one matching audit entry, OR a pending record in the durable reconciliation
+  store.
 
-In addition, no effect carries the token of a signed decision whose legitimacy is DENY or
-whose legitimacy, authority or overall verdict does not permit.
+In addition, no effect carries the token of a signed decision that does not permit.
 
-## Commands run (Lean 4.36.0 = `~/.elan/toolchains/leanprover--lean4---v4.36.0/bin/lean`)
+Audited, completed (decision E-F1-1): `Stack.pending_until_audited`, `Stack.recon_resolves`,
+`Stack.eventually_audited`, `Stack.auditFail_needs_fault`.
+
+## Commands run (Lean 4.37.0 = `lean +leanprover/lean4:v4.37.0`; also 4.36.0, the CI pin)
 
 | Command | Exit | Output |
 |---|---|---|
-| baseline `lean formal/{pep/Pep,authority/Authority,audit/Audit,core-v2/CoreV2}.lean` | 0,0,0,0 | (none) |
-| `lean formal/stack/Stack.lean` | 0 | warnings only |
-| `#print axioms Stack.no_unauthorized_effect` | 0 | `'Stack.no_unauthorized_effect' depends on axioms: [propext]` |
-| CI-equivalent axiom loop over all 35 theorems of Stack.lean | 0 | 35 lines; no non-standard axiom; 0 `sorryAx` |
-| `python formal/stack/assemble.py` then `lean formal/stack/Discharge.lean` | 0 | 0 errors |
-| `#print axioms StackDischarge.model_no_unauthorized_effect` | 0 | `[propext, Classical.choice, Quot.sound]` (also `fdk_core_oblig`, `pep_oblig`, `audit_oblig`; `auth_dos_oblig`: `[propext, Quot.sound]`) |
+| `lean formal/stack/Stack.lean` (4.37.0 / 4.36.0) | 0 / 0 | 0 errors (warnings: deprecations, unused simp args) |
+| `lean formal/pep/PepDurable.lean` (4.37.0 / 4.36.0) | 0 / 0 | 0 errors |
+| `python formal/stack/assemble.py` then `lean formal/stack/Discharge.lean` (4.37.0 / 4.36.0) | 0 / 0 | 0 errors |
 | `python formal/stack/assemble.py --check` | 0 | `Discharge.lean is up to date` |
-| `python formal/stack/assemble.py --sg D:/sg-wt/refine-aeneas/formal/lean4/FreedomKernel --lean14 <lean 4.14.0>` | 0 | `'StackSg.sg_auth_oblig' depends on axioms: [propext, Classical.choice, Quot.sound]`, `'StackSg.sg_nonvacuous' depends on axioms: [propext, Quot.sound]` |
+| CI-equivalent axiom loop, Stack.lean (4.37.0) | 0 | 53 theorems, 53 printed, no non-standard axiom, 0 `sorryAx` |
+| CI-equivalent axiom loop, PepDurable.lean (4.37.0) | 0 | 20 theorems, 20 printed, no non-standard axiom, 0 `sorryAx` |
+| `#print axioms Stack.no_unauthorized_effect` | 0 | 4.37.0: `[propext, Classical.choice]`; 4.36.0: `[propext]` |
+| `#print axioms` of `eventually_audited`, `rt1_*`, `rt2_*`, `rt3_*` | 0 | `[propext, Classical.choice, Quot.sound]` |
+| `#print axioms PepDurable.rt4_restart_double_grant_refused`, `rt4_purge_crash_window_refused` | 0 | `does not depend on any axioms` |
+| Discharge.lean trailing `#print axioms` (model_no_unauthorized_effect, fdk_core_oblig, auth_dos_oblig, auth_revoked_refuses, pep_oblig, persist_model, audit_oblig, pep_nonvacuous) | 0 | each `[propext, Classical.choice, Quot.sound]` |
+| `python formal/stack/assemble.py --sg D:/sg-wt/refine-aeneas/formal/lean4/FreedomKernel --lean14 <lean 4.14.0> --out <scratch>` (sluicegate 87b219a) | 0 | `'StackSg.sg_auth_oblig' depends on axioms: [propext, Classical.choice, Quot.sound]`, `'StackSg.sg_nonvacuous' depends on axioms: [propext, Quot.sound]`, `lean14 exit=0` |
 | `grep -rnE '\b(sorry\|admit)\b' --include='*.lean' formal` | 1 | no match |
-| mutation: each of the 13 hypotheses weakened to `True` in turn | 1 (x13) | every mutant fails to prove (below) |
+| mutation: each of the 11 hypotheses, and `FpNoCollision`, weakened to `True` in turn | 1 (x12) | every mutant fails to prove (below) |
 
-No `axiom` declaration anywhere. EUF-CMA, fingerprint collision resistance and the crash model
-are hypotheses (`EufCma`, `FpCR`, `CrashModel`).
+No `axiom` declaration anywhere. EUF-CMA and collision resistance are hypotheses (`EufCma`,
+`FpNoCollision`).
 
-Mutation output, first error per mutant (script in the scratch dir; it cuts Stack.lean before
-section 11 and replaces one binder by `(h : True)`):
+Mutation output, first error per mutant (script `f1mut.py` in the scratch dir; it cuts
+Stack.lean before section 10b and replaces one binder by `True`):
 
 ```
-weaken-to-True (hFdk : FdkOblig S I.fdk)                  exit=1 first_error=error: Function expected at
-weaken-to-True (hAuth : AuthOblig S I.authEval I.leaf)    exit=1 first_error=error: Function expected at
-weaken-to-True (hK : KernelOblig I)                       exit=1 first_error=error: Application type mismatch
-weaken-to-True (hP : PepOblig I)                          exit=1 first_error=error: Application type mismatch
-weaken-to-True (hPer : PersistOblig I)                    exit=1 first_error=error: Application type mismatch
-weaken-to-True (hFC : FailClosed I)                       exit=1 first_error=error: Application type mismatch
-weaken-to-True (hX : ExecOblig I)                         exit=1 first_error=error: Application type mismatch
-weaken-to-True (hM : Mediation I)                         exit=1 first_error=error: Function expected at
-weaken-to-True (hCan : CanonOblig I)                      exit=1 first_error=error: Function expected at
-weaken-to-True (hL : AuditOblig I)                        exit=1 first_error=error: Application type mismatch
-weaken-to-True (hE : EufCma I)                            exit=1 first_error=error: Application type mismatch
-weaken-to-True (hFp : FpCR S)                             exit=1 first_error=error: Function expected at
-weaken-to-True (hC : CrashModel I)                        exit=1 first_error=error: Invalid rewrite argument
+weaken-to-True (hFdk : FdkOblig S I.fdk)                  exit=1 first_error=: Function expected at
+weaken-to-True (hAuth : AuthOblig S I.authEval I.leaf)    exit=1 first_error=: Function expected at
+weaken-to-True (hK : KernelOblig I)                       exit=1 first_error=: Application type mismatch: The argument
+weaken-to-True (hP : PepOblig I)                          exit=1 first_error=: Application type mismatch: The argument
+weaken-to-True (hPer : PersistOblig I)                    exit=1 first_error=: Application type mismatch: The argument
+weaken-to-True (hFC : FailClosed I)                       exit=1 first_error=: Application type mismatch: The argument
+weaken-to-True (hX : ExecOblig I)                         exit=1 first_error=: Application type mismatch: The argument
+weaken-to-True (hM : Mediation I)                         exit=1 first_error=: Function expected at
+weaken-to-True (hCan : CanonOblig I)                      exit=1 first_error=: Function expected at
+weaken-to-True (hL : AuditOblig I)                        exit=1 first_error=: Application type mismatch: The argument
+weaken-to-True (hE : EufCma I)                            exit=1 first_error=: Application type mismatch: The argument
+weaken-to-True (FpNoCollision I c.tr)                     exit=1 first_error=: Function expected at
 ```
 
-These show that each hypothesis is used. They do not show that it is needed. Two obligations are
-shown to be needed by concrete counterexamples, checked in Stack.lean:
-- `Stack.without_mediation`: with a direct path, a reachable trace violates the property.
-- `Stack.without_failclosed`: a timed-out FDK and authority check answering ALLOW leads to an
-  effect on resource 8, which belongs to a person who never consented.
+These show that each hypothesis is used. Necessity is shown by concrete counterexamples:
+`Stack.without_mediation`, `Stack.without_failclosed`, `PepDurable.rt4_without_durable_mark`
+(a restart that loses the mark grants a token twice), and `rt2_*` (the instance `expI` shows
+that the grant-time check is what excludes the stale chain).
 
-Non-vacuity (Stack.lean section 11):
-- `demo_safe`: all 13 hypotheses hold together in a concrete stack.
-- `demo_permitted`: request, legit, auth, sign, spend and execWal reach an effect with exactly
-  one audit entry.
-- `demo_denied`: a DENY decision is signed in a reachable trace, the PEP refuses it, and no
-  reachable configuration has an effect with its token.
+Non-vacuity: `demo_safe` (all hypotheses hold together); `demo_permitted` (request, legit,
+auth, sign, spend with grant-time authority at clock 5, prepare, write-ahead audit entry,
+effect; log `[(1, 7)]`, empty reconciliation store); `demo_denied`. For the discharged layers:
+`fdk_nonvacuous`, `auth_nonvacuous`, `auth_revoked_refuses`, `pep_nonvacuous` (durable PEP:
+first spend granted; after purge and restart the replay is refused),
+`PepDurable.witness_fresh_after_restart`, `StackSg.sg_nonvacuous` (accepts at t=50; refuses at
+t=101, under a fault, and with the leaf revoked).
 
-For the discharged layers: `fdk_nonvacuous` (CoreV2 `db0`/`a0`: ALLOW, and DENY with no grant),
-`auth_nonvacuous` (`Authority.witness_grants`, `witness_amplifying_rejected`), `pep_nonvacuous`
-(`Pep.witness_first_granted`, `witness_replay_refused`), and `StackSg.sg_nonvacuous` (accepts at
-t=50, refuses at t=101 and under a fault).
+## Red-team theorems, re-proved REFUTED
+
+| RedTeam.lean | Now |
+|---|---|
+| `rt1_expired_token_effect` | `Stack.rt1_expired_token_effect_refuted` (the same statement, negated), `rt1_expired_spend_refused` |
+| `rt2_stale_authority_effect` (instance `expI`, copied) | `Stack.rt2_stale_authority_effect_refuted`, `rt2_every_grant_within_chain_validity` |
+| `rt3_recon_only` | `Stack.rt3_recon_only_refuted`: an audit failure needs a fault; the red-team's state (effect, empty log) is a pending durable record, and one `auditOk` step reaches log `[(1, 7)]`, empty store |
+| `rt4_restart_double_grant` | `PepDurable.rt4_restart_double_grant_refused` (the same trace: grant at 0, purge at 11, restart to -1000, replay at 0: refused), `rt4_purge_crash_window_refused` |
+| `rt4_persist_fails` | `PepDurable.rt4_persist_holds` (restart keeps `Held`); the pre-fix restart is `rt4_without_durable_mark` |
 
 ## Per-obligation status
 
-Sources of the model proofs:
-- decision-os @ 4b6f03a: `formal/pep/Pep.lean` (sha256 745fea25...), `formal/authority/Authority.lean`
-  (cf75a10a...), `formal/audit/Audit.lean` (c7c5d07c...), `formal/core-v2/CoreV2.lean` (424a09dd...).
-- sluicegate `refine/aeneas-validate-chain` @ 845411e (lab branch, unmerged, worktree clean):
-  `formal/lean4/FreedomKernel/Chain.lean` (3c726a3f...) and `ChainBundle.lean` (727f7921...).
+Sources of the model proofs: decision-os @ 4b6f03a (`formal/pep/Pep.lean`,
+`formal/authority/Authority.lean`, `formal/audit/Audit.lean`, `formal/core-v2/CoreV2.lean`),
+and this branch's `formal/pep/PepDurable.lean`. Sluicegate `refine/aeneas-validate-chain` @
+87b219a (lab branch): `formal/lean4/FreedomKernel/Chain.lean`, `ChainBundle.lean`.
 
 The three statuses are independent. MODEL_PROVED means the Lean model of the layer meets the
-obligation. IMPLEMENTATION_REFINED means the Rust code is proved to refine that model; it is
-false for all of them. END_TO_END_COMPOSED means the obligation is plugged into the proved top
+obligation. IMPLEMENTATION_REFINED means a machine-checked proof that the Rust refines that
+model has run in CI. END_TO_END_COMPOSED means the obligation is a hypothesis of the proved top
 theorem.
 
-| Obligation | Status | Model proof (exact) | Rust that must refine it | Existing evidence (F0) |
-|---|---|---|---|---|
-| `AuthOblig` (Sluicegate chain) | DISCHARGED (model) | `StackSg.sg_auth_oblig` from `ChainBundle.chainOk_sound` + `Chain.noExcess_bits`, sluicegate 845411e, Lean 4.14 | sluicegate `authgate-kernel/src/tcb/dag.rs::validate_chain`, `tcb/engine.rs::verify` (layer 2 `capOk`) | SG Verus/Iris on older dag.rs (proof drift, reviewer); E2E-16 |
-| `AuthOblig` (dos-authority) | DISCHARGED (model) | `StackDischarge.auth_dos_oblig` from `Authority.chain_narrower_root`, `last_cons_mem`, `covers_trans`, `empty_chain_grants_nothing`, plus NEW `verify_trusted`; decision-os 4b6f03a | `crates/dos-authority/src/chain.rs::verify_chain`, `check_attenuation`, `cap.rs::covers`, `pdp.rs::BuiltinPdp::decide` | Kani `rights_subset_does_not_amplify` etc. (never run locally), tests `chain.rs`; EV-03 |
-| `KernelOblig` (decision signing) | OPEN | none | no Rust issuer of signed decisions on RI (only `dos-core/src/sign.rs::SigningKey::sign`, `VerifyingKey::verify`); the issuer is outside Rust | sign vectors SG-8..10; E2E-22 |
-| `EufCma` (hypothesis) | HYPOTHESIS | none (sluicegate PR #23 has a model-level `ed25519_euf_cma`, unmerged) | `dos-core/src/sign.rs` (strict verify) | E2E-22/23 |
-| `FdkOblig` (legitimacy) | DISCHARGED (model, CoreV2 semantics) | `StackDischarge.fdk_core_oblig` from `CoreV2.evaluate_allow_iff`; decision-os 4b6f03a | no Rust implementation of CoreV2 yet (spec/formal-core-v2.md is a spec); FDK repo `formal/Fdk.lean` not linked | E2E-07/08 OPEN; E2E-15 note |
-| `PepOblig` | DISCHARGED (model) | `StackDischarge.pep_oblig` from `Pep.final_permitting`, `Pep.step_held`, `Pep.held_refuses`, `Pep.store_down_refuses`, NEW `grant_held`; decision-os 4b6f03a | `crates/dos-pep/src/check.rs::run`, `lib.rs::Pep::execute`, `dos-core/src/verdict.rs::meet`, `compose_with` | Kani `deny_is_absorbing` (EV-03), proptests `effect_runs_only_if_every_input_permits`, `replays_run_the_effect_at_most_once` (EV-01) |
-| `PersistOblig` + atomic spend | MODEL TRIVIAL, real obligation OPEN | `persist_model` holds only because `Pep.State` is the store; concurrency is not modelled in Pep.lean | `crates/dos-store/src/{file,sqlite,memory}.rs::try_spend`, `file.rs::open` (recovery) | tests `spend_drop_reopen_is_already_spent`, `multiprocess.rs spend_race`, `sixteen_threads_one_decision_exactly_one_effect` (E2E-47/48 TESTED) |
-| `FailClosed` | DISCHARGED (model wrappers) | `failclosed_model`; the storage path uses `Pep.store_down_refuses` | `dos-pep/src/check.rs::run` error paths, `dos-store` errors, `dos-core/src/sign.rs::verify` errors, `dos-gateway/src/engine.rs::decide` | tests `every_refusal_path_refuses_with_its_code_and_audits` |
-| `ExecOblig` | OPEN | none | `crates/dos-exec/src/proxy.rs::Proxy::run` (`tools/call` gating), `dos-pep/src/lib.rs::Pep::execute` (fingerprint compare) | proxy tests; E2E-39 |
-| `CanonOblig` + `FpCR` (hypothesis) | OPEN / HYPOTHESIS | none | `crates/dos-core/src/canon.rs::to_jcs`, `canonicalize`, `fingerprint.rs::view`; Python oracle canon | 64 fingerprint vectors only on PR #11; E2E-39/41 |
-| `Mediation` (E2E-56) | OPEN, assumption | none: the model can only assume it | OS boundary (Q1, `task/os-boundary`): sandbox, broker (PR #18), no direct tool/network access; `dos-exec/src/launch.rs`, `strict.rs` | E2E-56 OPEN |
-| `AuditOblig` | DISCHARGED (model) | `StackDischarge.audit_oblig`; log state valid by `Audit.append_valid` (so `fork_free` and `anchor_binds` apply); decision-os 4b6f03a | `crates/dos-audit/src/sink.rs::FileSink::append`, `dos-pep/src/audit.rs::intent`, `outcome`, `unknown_outcomes` (reconciliation) | crash tests `crash.rs`; E2E-66 |
-| `CrashModel` (hypothesis) | HYPOTHESIS | none | write-ahead intent in `dos-pep/src/audit.rs::intent` before the effect; fsync in `dos-audit` sink | `crash.rs` tests |
+| Obligation | Status | Model proof (exact) | Refinement theorems (in progress or done) |
+|---|---|---|---|
+| `AuthOblig` (Sluicegate chain) | DISCHARGED (model) | `StackSg.sg_auth_oblig` (sluicegate 87b219a, Lean 4.14) | sluicegate `formal/aeneas-real/Refinement.lean`: `validate_chain_refines`, `validate_chain_complete`, `validate_chain_spec` (dag.rs = `chainOk`; CI per sluicegate status). Revocation conjunct: no refinement (open) |
+| `AuthOblig` (dos-authority) | DISCHARGED (model) | `StackDischarge.auth_dos_oblig`, `auth_revoked_refuses` | none (open) |
+| `KernelOblig` | OPEN | none | none; no Rust issuer on RI |
+| `EufCma` | HYPOTHESIS (A-EUF) | none | sluicegate PR #23 model-level `ed25519_euf_cma` (unmerged) |
+| `FdkOblig` | DISCHARGED (model, CoreV2) | `StackDischarge.fdk_core_oblig` | refine/fdk 2ecc9f0: `Refinement.rust_refines_decideN`, `gate_core_refines`, `gate_core_complete` (needs CI), Verus 86 verified; decideN to CoreV2 link open |
+| `PepOblig` | DISCHARGED (model, durable clock) | `StackDischarge.pep_oblig` | refine/pep 5327f33: `PepTable.table_grant_unexpired`, `table_expired_refused`, `table_grant_permitting`, `table_held_refuses`, `table_keeps_held`; `Refinement.admit_grant_iff`, `admit_grant_unexpired`, `admit_keeps_held` (Aeneas part needs CI). Must be rebased on fix/pep-durable-clock (clock and `try_spend_at`) |
+| `PersistOblig` | DISCHARGED (model) | `StackDischarge.persist_model` = `PepDurable.restart_held` | fix/pep-durable-clock b7231d8 + working tree (Rust fix in progress; tests only) |
+| `FailClosed` | DISCHARGED (model wrappers) | `StackDischarge.failclosed_model` | refine/pep `table_store_down` |
+| `ExecOblig` | OPEN | none | none |
+| `CanonOblig` | OPEN | none | none |
+| `FpNoCollision` | HYPOTHESIS (A-CR) | none | none |
+| `Mediation` | OPEN here; discharge target named | none in this repo | PR #37 task/os-boundary f492d29: `Boundary.confined_permitted_not_world`, `confined_external_effects_via_pep(_r3)` (unmerged; not mechanically linked to Stack.lean) |
+| `AuditOblig` | DISCHARGED (model) | `StackDischarge.audit_oblig` | none (open) |
 
 ```yaml
-# Independent statuses per layer. IMPLEMENTATION_REFINED is false everywhere: no layer has a
-# refinement proof from Rust to its model (E2E-86).
 f1_stack:
+  revision: 2
   base: decision-os rust/integrate@4b6f03a
   top_theorem: Stack.no_unauthorized_effect
   layers:
-    chain_sluicegate:  {MODEL_PROVED: true,  IMPLEMENTATION_REFINED: false, END_TO_END_COMPOSED: true,  proof: "StackSg.sg_auth_oblig @ sluicegate 845411e (lab, Lean 4.14, local check only)"}
-    chain_dos_authority: {MODEL_PROVED: true, IMPLEMENTATION_REFINED: false, END_TO_END_COMPOSED: true, proof: "StackDischarge.auth_dos_oblig @ 4b6f03a"}
-    signing:           {MODEL_PROVED: false, IMPLEMENTATION_REFINED: false, END_TO_END_COMPOSED: true,  note: "KernelOblig OPEN; EufCma hypothesis"}
-    fdk_legitimacy:    {MODEL_PROVED: true,  IMPLEMENTATION_REFINED: false, END_TO_END_COMPOSED: true,  proof: "StackDischarge.fdk_core_oblig (CoreV2) @ 4b6f03a; FDK repo not linked"}
-    pep_spend:         {MODEL_PROVED: true,  IMPLEMENTATION_REFINED: false, END_TO_END_COMPOSED: true,  proof: "StackDischarge.pep_oblig @ 4b6f03a"}
-    persistence:       {MODEL_PROVED: false, IMPLEMENTATION_REFINED: false, END_TO_END_COMPOSED: true,  note: "model-trivial only; concurrency not modelled"}
-    fail_closed:       {MODEL_PROVED: true,  IMPLEMENTATION_REFINED: false, END_TO_END_COMPOSED: true,  proof: "StackDischarge.failclosed_model (wrappers + Pep.store_down_refuses)"}
-    executor:          {MODEL_PROVED: false, IMPLEMENTATION_REFINED: false, END_TO_END_COMPOSED: true,  note: "ExecOblig OPEN"}
-    mediation:         {MODEL_PROVED: false, IMPLEMENTATION_REFINED: false, END_TO_END_COMPOSED: true,  note: "assumption until Q1"}
-    canonicalization:  {MODEL_PROVED: false, IMPLEMENTATION_REFINED: false, END_TO_END_COMPOSED: true,  note: "CanonOblig OPEN; FpCR hypothesis"}
-    audit:             {MODEL_PROVED: true,  IMPLEMENTATION_REFINED: false, END_TO_END_COMPOSED: true,  proof: "StackDischarge.audit_oblig @ 4b6f03a"}
-    crash_model:       {MODEL_PROVED: false, IMPLEMENTATION_REFINED: false, END_TO_END_COMPOSED: true,  note: "named hypothesis"}
-  composed_over_models: "StackDischarge.model_no_unauthorized_effect (FDK, dos-authority, PEP, persistence, fail-closed, audit plugged in; open: kernel, exec, mediation, canon; hypotheses: EufCma, FpCR, CrashModel)"
+    chain_sluicegate:    {MODEL_PROVED: true,  IMPLEMENTATION_REFINED: false, END_TO_END_COMPOSED: true, proof: "StackSg.sg_auth_oblig @ sluicegate 87b219a (Lean 4.14, local); revocation wrapper unrefined"}
+    chain_dos_authority: {MODEL_PROVED: true,  IMPLEMENTATION_REFINED: false, END_TO_END_COMPOSED: true, proof: "StackDischarge.auth_dos_oblig"}
+    signing:             {MODEL_PROVED: false, IMPLEMENTATION_REFINED: false, END_TO_END_COMPOSED: true, note: "KernelOblig OPEN; EufCma hypothesis A-EUF"}
+    fdk_legitimacy:      {MODEL_PROVED: true,  IMPLEMENTATION_REFINED: false, END_TO_END_COMPOSED: true, proof: "StackDischarge.fdk_core_oblig (CoreV2)"}
+    pep_spend:           {MODEL_PROVED: true,  IMPLEMENTATION_REFINED: false, END_TO_END_COMPOSED: true, proof: "StackDischarge.pep_oblig (PepDurable)"}
+    persistence:         {MODEL_PROVED: true,  IMPLEMENTATION_REFINED: false, END_TO_END_COMPOSED: true, proof: "StackDischarge.persist_model; A-ATOM, A-DUR open"}
+    fail_closed:         {MODEL_PROVED: true,  IMPLEMENTATION_REFINED: false, END_TO_END_COMPOSED: true, proof: "StackDischarge.failclosed_model"}
+    executor:            {MODEL_PROVED: false, IMPLEMENTATION_REFINED: false, END_TO_END_COMPOSED: true, note: "ExecOblig OPEN (local fingerprint check only)"}
+    mediation:           {MODEL_PROVED: false, IMPLEMENTATION_REFINED: false, END_TO_END_COMPOSED: true, note: "boundary property; discharge target PR #37"}
+    canonicalization:    {MODEL_PROVED: false, IMPLEMENTATION_REFINED: false, END_TO_END_COMPOSED: true, note: "CanonOblig OPEN; FpNoCollision hypothesis A-CR"}
+    audit:               {MODEL_PROVED: true,  IMPLEMENTATION_REFINED: false, END_TO_END_COMPOSED: true, proof: "StackDischarge.audit_oblig; Audited completed under A-FAIR"}
+  composed_over_models: "StackDischarge.model_no_unauthorized_effect (open: kernel, exec, mediation, canon; hypotheses: EufCma, FpNoCollision)"
 ```
 
-END_TO_END_COMPOSED = true means only that the obligation is a hypothesis of a proved
-composition. It says nothing about whether the layer meets it.
-
-## F3 task list (order: chain → signing → FDK → PEP → persistence → executor → audit → composition)
-
-1. **F3-chain**: refine sluicegate `dag.rs::validate_chain` to `ChainBundle.chainOk`.
-   Method: Aeneas, on the round-2 extraction at 845411e. First reconcile with dag.rs on
-   sluicegate main (the reviewer reports a relabelled/shadowed-parent difference; P0).
-   Second step: dos-authority `chain.rs::verify_chain` to `Authority.verify`, with Aeneas, or
-   with Verus if Aeneas cannot translate the iterator code.
-2. **F3-signing** (OPEN obligation `KernelOblig`): write the Rust issuer, or name the existing
-   one, that signs a decision only from a recorded legitimacy verdict and authority check of the
-   same fingerprint, with a fresh token id. Prove it with Verus (pre/postconditions on the issue
-   function). `EufCma`: link `dos-core/src/sign.rs::verify` (strict) to the symbolic hypothesis
-   by reduction. That needs a model proof, not a Rust tool.
-3. **F3-fdk**: implement or locate the Rust CoreV2 `evaluate`, and refine it to
-   `CoreV2.evaluate` with Aeneas. Link the FDK repository's `Fdk.lean` to `FdkOblig`
-   (E2E-07/08).
-4. **F3-pep**: refine `dos-pep/src/check.rs::run` and `lib.rs::Pep::execute` to
-   `StackDischarge.pepSpend`/`Pep.final`, using Aeneas for the pure verdict part (Kani on
-   `verdict.rs` already exists) and Verus for `execute`'s control flow.
-5. **F3-persistence** (`PersistOblig`, atomic spend): prove `dos-store` `try_spend` (file,
-   sqlite) linearizable and durable across reopen. Method: Kani for the bounded single-process
-   logic, plus a TLA+/model for the multi-process test-and-set. Multi-node is out of scope
-   (E2E-77).
-6. **F3-executor** (OPEN `ExecOblig`; `Mediation` assumption): prove that
-   `dos-exec/src/proxy.rs::Proxy::run` runs a `tools/call` only for a granted decision whose
-   fingerprint it recomputes, once per token. Method: Verus. `Mediation` is discharged by Q1
-   (the OS boundary), not by a code proof. `CanonOblig`: prove that `dos-core/src/canon.rs::to_jcs`
-   and `fingerprint.rs::view` agree with the Python oracle, using Kani on bounded values plus
-   cross-language vectors.
-7. **F3-audit**: refine `dos-audit/src/sink.rs::FileSink::append` to `Audit.mk`/`append_valid`
-   (Aeneas). Prove that `dos-pep/src/audit.rs::intent` is written before the effect and that
-   `unknown_outcomes` is complete for reconciliation (Verus). Discharge `CrashModel` against
-   fsync semantics (documented assumption).
-8. **F3-composition**: once the per-layer refinements exist, instantiate
-   `Stack.no_unauthorized_effect` with the refined Rust models (E2E-86), replacing
-   `StackDischarge.modelImpl`.
+IMPLEMENTATION_REFINED stays false everywhere in this file: no refinement theorem is composed
+into `no_unauthorized_effect` yet (bar item 9), and the refinements named above are in progress.
 
 ## Not done
 
-- No obligation is IMPLEMENTATION_REFINED. That is F3.
-- The Sluicegate discharge is not in decision-os CI. It needs a sluicegate checkout and
-  Lean 4.14, and was checked locally only.
-- CI's per-file axiom loop prefixes theorem names with the file's first namespace, so in
-  `Discharge.lean` it checks only the `Stack.*` theorems. The discharge theorems print their
-  axioms through explicit `#print axioms` lines at the end of the file.
-- Fact changes (revocation, consent withdrawal) during a trace, and expiry between the
-  authority check and the effect, are not stated at stack level (design doc, "Modelling
-  choices").
+- No refinement is composed into the top theorem (F3-composition).
+- The Sluicegate discharge is not in decision-os CI (needs a sluicegate checkout and Lean 4.14).
+- CI's axiom loop prefixes names with the file's first namespace, so in Discharge.lean it checks
+  only the `Stack.*` theorems; the discharge theorems print their axioms explicitly at the end.
+- `Mediation` is not mechanically linked to PR #37's Boundary.lean (unmerged, separate model).
+- The red-team's `RedTeam.lean` itself is not added (it imports compiled modules); its theorems
+  are re-proved as above.
 
 ## Owner questions
 
-1. Which component issues signed decisions on the Rust path? No Rust issuer was found on RI.
-   `KernelOblig` has no refiner.
-2. Is CoreV2 the intended "FDK legitimacy verdict" at stack level, or should the obligation
-   target the FDK repository's `Fdk.lean`?
-3. Should `Discharge.lean` (generated, 4129 lines) stay committed and CI-checked, or should CI
-   run `assemble.py --check` and build it?
+1. Which component issues signed decisions on the Rust path? `KernelOblig` has no refiner.
+2. Is CoreV2 the intended stack-level legitimacy, or the FDK repository's `Fdk.lean`?
+3. E-F1-1 (ESCALATION.md): accept "pending durable record + resolution theorems + A-FAIR" as
+   Audited, or require the effect to be gated on the audit entry (write-ahead only)?

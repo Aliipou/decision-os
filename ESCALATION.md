@@ -379,3 +379,29 @@ core would allow). Vector: `v_td3_no_grant_before_gap`. `decideP_allow_iff` keep
 Grant problems that need evidence to see (expired at the kernel clock, op class or purpose not
 covered, amount over the limit) still come after the evidence checks, because they cannot be
 decided without it.
+
+## E-F1-1 (F1 stack model, revision 2; red-team RT-3): what counts as Audited
+
+The stack theorem `Stack.no_unauthorized_effect` states Audited as: exactly one matching audit
+entry, OR a pending record in the DURABLE reconciliation store. Revision 1's "OR a recon event"
+could hold forever with an empty log (RT-3). Two options were open:
+
+1. Liveness under fairness: the pending record is durable, it leaves the store only by becoming
+   an audit entry (`pending_until_audited`), the reconcile step is always enabled and with a
+   fault-free write resolves every pending record (`recon_resolves`, `eventually_audited`), and
+   an audit write is reported failed only under a fault (`auditFail_needs_fault`). Under weak
+   fairness of the reconciler and a sink that is eventually up (ledger A-FAIR), every effect is
+   eventually audited exactly once.
+2. Alarm: an unresolved pending record is a reported alarm, and Audited means "entry, or alarm
+   raised", with no eventual guarantee.
+
+**Chosen by the implementer: option 1.** Reason: it gives a theorem (eventual exactly-one entry)
+instead of a reporting duty, it needs only the fairness assumption that any reconciler needs,
+and the durable store is still the alarm operationally. Not chosen: requiring write-ahead only
+(every effect gated on its entry). That would make Audited unconditional, but it forbids the
+"effect, then the outcome write fails" path that `dos-pep/src/audit.rs::unknown_outcomes`
+exists for.
+
+Decision needed: accept option 1 (A-FAIR stays a LIMITING ledger item), or require write-ahead
+only (the executor may run an effect only after its audit entry is durable; the reconciler is
+then limited to outcomes, not entries).
