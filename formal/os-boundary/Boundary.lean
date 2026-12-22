@@ -30,8 +30,11 @@ configuration:
     socket path fails with ENXIO); a socket address reaches the network, pathname IPC and
     IPC; a held descriptor reaches only what it refers to; a pid reaches that process; an
     IPC key reaches IPC; a watch observes files;
-  * `seccomp_no_sockaddr`: the seccomp allowlist has no socket call (`socket`, `socketpair`,
-    `connect`, `bind`, `listen`, `accept*`, `send*`, `recv*`, ...);
+  * `seccomp_no_sockaddr`: the seccomp allowlist has no call that creates an addressable
+    socket or names an address (`socket`, `connect`, `bind`, `listen`, `accept*`, `sendto`,
+    `sendmsg`, ...). The one socket call left, `socketpair(AF_UNIX, SOCK_SEQPACKET)` with
+    `recvfrom` (std's spawn channel), is `Via.own`: both ends belong to the caller and a
+    seqpacket socket ignores destination addresses;
   * `seccomp_no_sysv`, `seccomp_no_watch`: no SysV/POSIX IPC call, no inotify/fanotify;
   * `landlock_path` (exactly the ABI 3 filesystem rights): a path operation does not affect a
     file outside the workdir and the read roots;

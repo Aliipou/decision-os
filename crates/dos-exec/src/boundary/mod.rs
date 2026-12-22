@@ -2,14 +2,16 @@
 //!
 //! On Linux x86_64 a tool runs in a new network namespace, a Landlock domain (fs ABI >= 3
 //! required; TCP and scopes when the kernel has them), under a seccomp-bpf allowlist that
-//! refuses every socket call, as a uid of its own (one per concurrent tool, from a configured
+//! refuses every socket call that could reach a name (only an anonymous
+//! `socketpair(AF_UNIX, SOCK_SEQPACKET)` is left, for std's spawn), as a uid of its own (one per concurrent tool, from a configured
 //! range) and a gid other than the gateway's, with a cleared environment.
 //!
 //! Capability channel (RT37-1): the tool holds no ambient authority to reach the gateway. Its
 //! only channel to the PEP is the three pipes the gateway creates before confinement and
 //! installs at the fixed descriptors 0 (requests in), 1 (replies out) and 2 (log out). It
 //! inherits no other descriptor (the spawn refuses otherwise) and cannot create one that
-//! reaches outside: no socket of any family, no `accept`, no fd passing. All of it is set up on a throwaway thread
+//! reaches outside: no `socket`, `connect`, `bind`, `accept`, `sendto`/`sendmsg` or fd
+//! passing. All of it is set up on a throwaway thread
 //! (these are per-thread and inherited by children), through safe wrappers: no `unsafe`.
 //! Every failure refuses. Elsewhere `spawn` refuses with [`BoundaryError::Unsupported`].
 

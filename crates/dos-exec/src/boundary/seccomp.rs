@@ -6,10 +6,13 @@
 //!    `process_vm_*`, `pidfd_getfd`, io_uring, bpf, perf, userfaultfd, keyctl, mount and
 //!    namespace calls (`unshare`, `setns`), `open_by_handle_at`, `memfd_create`, module and
 //!    kexec calls, SysV and POSIX message IPC, `chown`, `mknod`, `inotify_*` and `fanotify_*`,
-//!    and every socket call (`socket`, `socketpair`, `connect`, `bind`, `listen`, `accept*`,
-//!    `send*`, `recv*`, `shutdown`, `get/setsockopt`, `getsockname`, `getpeername`): the tool
+//!    and every socket call that creates an addressable socket or names an address (`socket`,
+//!    `connect`, `bind`, `listen`, `accept*`, `sendto`, `sendmsg`, `sendmmsg`, `recvmsg`,
+//!    `recvmmsg`, `shutdown`, `get/setsockopt`, `getsockname`, `getpeername`): the tool
 //!    reaches the PEP only through the inherited pipes at fds 0-2 (RT37-1: a pathname
 //!    `AF_UNIX` socket is not refused by a network namespace, nor by Landlock before ABI 9).
+//!    Exception: `socketpair(AF_UNIX, SOCK_SEQPACKET)` and `recvfrom`, which std's
+//!    `Command::spawn` needs on Linux; an anonymous pair reaches nothing outside.
 //!    `clone` only without namespace flags. `kill`/`tkill`/`tgkill` stay allowed: a tool may
 //!    signal its own children; other tools and the gateway run as other uids, so the kernel
 //!    refuses those signals.
@@ -216,8 +219,18 @@ const ALLOW: &[libc::c_long] = &[
     libc::SYS_epoll_pwait2,
     libc::SYS_eventfd,
     libc::SYS_eventfd2,
-    // No socket call at all (RT37-1): the PEP channel is the inherited pipes at fds 0-2.
+    // No socket call that names an address (RT37-1): the PEP channel is the inherited pipes
+    // at fds 0-2. Only `socketpair(AF_UNIX, SOCK_SEQPACKET)` (rule below) and `recvfrom` on
+    // such a pair: std's `Command::spawn` on Linux uses that pair for the child's exec-error
+    // report. Both ends belong to the caller, a seqpacket socket ignores destination
+    // addresses, and `connect`, `bind`, `sendto`, `sendmsg` stay refused, so no name outside
+    // the sandbox becomes reachable.
+    libc::SYS_recvfrom,
 ];
+
+/// `SOCK_TYPE_MASK` of `<linux/net.h>`: the type bits of `socket`'s second argument, without
+/// `SOCK_CLOEXEC` / `SOCK_NONBLOCK`.
+const SOCK_TYPE_MASK: u64 = 0xf;
 
 /// Namespace flags `clone` must not carry (`CLONE_NEWTIME` shares bits with the exit
 /// signal in `clone`, so it is left to `clone3`, which returns ENOSYS).
@@ -246,6 +259,24 @@ pub(super) fn allowlist() -> Result<BTreeMap<i64, Vec<SeccompRule>>, String> {
     m.insert(
         libc::SYS_clone,
         vec![SeccompRule::new(vec![no_ns]).map_err(err)?],
+    );
+    let unix = SeccompCondition::new(
+        0,
+        SeccompCmpArgLen::Dword,
+        SeccompCmpOp::Eq,
+        libc::AF_UNIX as u64,
+    )
+    .map_err(err)?;
+    let seqpacket = SeccompCondition::new(
+        1,
+        SeccompCmpArgLen::Dword,
+        SeccompCmpOp::MaskedEq(SOCK_TYPE_MASK),
+        libc::SOCK_SEQPACKET as u64,
+    )
+    .map_err(err)?;
+    m.insert(
+        libc::SYS_socketpair,
+        vec![SeccompRule::new(vec![unix, seqpacket]).map_err(err)?],
     );
     Ok(m)
 }
@@ -340,21 +371,25 @@ mod tests {
     }
 
     /// RT37-1: no ambient socket authority. The only channel is the inherited PEP pipes, so
-    /// no socket call is needed at all, and none is allowed, with or without arguments.
+    /// no call that creates an addressable socket or names an address is allowed, with or
+    /// without arguments. `socketpair` is allowed only under a condition (AF_UNIX,
+    /// SOCK_SEQPACKET: std's spawn channel), and `recvfrom` (receive on such a pair).
     #[test]
     fn sockets_and_file_watches_are_refused() {
         let m = allowlist().unwrap_or_default();
         assert!(!m.is_empty());
+        assert!(
+            m.get(&libc::SYS_socketpair).is_some_and(|r| r.len() == 1),
+            "socketpair must be allowed only under its one AF_UNIX/SOCK_SEQPACKET rule"
+        );
         for s in [
             libc::SYS_socket,
-            libc::SYS_socketpair,
             libc::SYS_connect,
             libc::SYS_bind,
             libc::SYS_listen,
             libc::SYS_accept,
             libc::SYS_accept4,
             libc::SYS_sendto,
-            libc::SYS_recvfrom,
             libc::SYS_sendmsg,
             libc::SYS_recvmsg,
             libc::SYS_sendmmsg,

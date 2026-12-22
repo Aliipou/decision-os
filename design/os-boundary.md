@@ -19,11 +19,19 @@ Landlock cannot refuse `connect()` to a pathname socket before ABI 9 (CI kernel:
 confined tool connected to a world-connectable gateway socket (red-team test
 `rt37_unix_socket.rs`, run 50969208036: "confined output: OK CONNECTED").
 
-Round 2 removes the ambient authority instead of filtering names. **The tool cannot create,
-accept, receive or use a socket of any family**: seccomp refuses `socket`, `socketpair`,
-`connect`, `bind`, `listen`, `accept`, `accept4`, `send*`, `recv*`, `shutdown`,
-`get/setsockopt`, `getsockname`, `getpeername` with `EPERM`. A tool that needs a socket API
-gets `EPERM`. Its only channel to the PEP is an explicitly granted capability:
+Round 2 removes the ambient authority instead of filtering names. **The tool cannot create an
+addressable socket of any family, nor name an address**: seccomp refuses `socket`, `connect`,
+`bind`, `listen`, `accept`, `accept4`, `sendto`, `sendmsg`, `sendmmsg`, `recvmsg`,
+`recvmmsg`, `shutdown`, `get/setsockopt`, `getsockname`, `getpeername` with `EPERM`. A tool
+that needs a socket API gets `EPERM`. One exception, found by CI (run 50971793763: every
+confined spawn failed with EPERM): Rust std's `Command::spawn` on Linux reports exec errors
+over a `socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC)` and reads it with `recv`
+(`recvfrom`). So `socketpair` is allowed when its family is `AF_UNIX` and its type is
+`SOCK_SEQPACKET` (flags aside), and `recvfrom` is allowed. Such a pair has no name: both ends
+belong to the caller, it cannot be bound or connected (refused), a seqpacket socket ignores
+destination addresses (`unix_seqpacket_sendmsg` clears `msg_name`), and `sendto`/`sendmsg`
+are refused anyway. It gives no reach outside the sandbox. A stream pair
+(`UnixStream::pair`) is refused (tested). Its only channel to the PEP is an explicitly granted capability:
 
 | fd | Direction | What |
 |---|---|---|
