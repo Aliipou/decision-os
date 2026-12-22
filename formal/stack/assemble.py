@@ -40,7 +40,7 @@ DOS_SOURCES = [
 
 
 def read(p: pathlib.Path) -> str:
-    return p.read_bytes().decode("utf-8")
+    return p.read_bytes().decode("utf-8").replace("\r\n", "\n")
 
 
 def sha(text: str) -> str:
