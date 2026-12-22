@@ -9,10 +9,13 @@
 //! No I/O and no clock of its own: stores are traits, time is `Request::now_unix_ms`.
 //! Spec: `design/pep.md`, `spec/MODEL.md`, `spec/sign.md`, `spec/verdict.md`.
 #![forbid(unsafe_code)]
+// Verus only (`cfg(verus_keep_ghost)` is set by the Verus driver, never by cargo): the gate's specs.
+#![cfg_attr(verus_keep_ghost, feature(proc_macro_hygiene))]
 
 mod audit;
 mod check;
 mod code;
+mod gate;
 mod value;
 
 pub use audit::unknown_outcomes;
@@ -115,7 +118,7 @@ impl<'a, K: KeyStore, R: RevocationSource, S: SpentStore, A: AuditSink> Pep<'a, 
         if !check::in_range(now) {
             return now; // refused as bad_time; must not poison the high-water mark
         }
-        self.high_water.fetch_max(now, Ordering::SeqCst).max(now)
+        gate::clock_max(self.high_water.fetch_max(now, Ordering::SeqCst), now)
     }
 
     fn refuse(&self, code: Code, now: i64, d: &Digests) -> Refusal {
@@ -133,28 +136,42 @@ impl<'a, K: KeyStore, R: RevocationSource, S: SpentStore, A: AuditSink> Pep<'a, 
     {
         let digests = Digests::of(req.decision, req.action, req.token_id);
         let now = self.clock(req.now_unix_ms);
-        let checked = check::run(self.keys, self.revocations, req, now)
-            .map_err(|code| self.refuse(code, now, &digests))?;
-        let intent = audit::intent(self.audit, &checked, now, &digests)
-            .map_err(|_| self.refuse(Code::AuditUnavailable, now, &digests))?;
-        match self.spent.try_spend(req.token_id, checked.expires_at) {
-            Ok(Spend::First) => {}
-            other => {
-                let code = match other {
-                    Ok(_) => Code::AlreadySpent,
-                    Err(StoreError::InvalidInput) => Code::BadTokenId,
-                    Err(StoreError::Unavailable) => Code::SpentStoreUnavailable,
-                };
+        let checked =
+            check::run(self.keys, req, now).map_err(|code| self.refuse(code, now, &digests))?;
+        let mut ports = Live {
+            revocations: self.revocations,
+            spent: self.spent,
+            audit: self.audit,
+            checked: &checked,
+            digests: &digests,
+            token_id: req.token_id,
+            now,
+            intent: None,
+        };
+        let decided = gate::admit(
+            &mut ports,
+            &checked.facts,
+            req.authority,
+            req.evaluators,
+            now,
+        );
+        let (verdict, intent) = match (decided, ports.intent) {
+            (Ok(v), Some(intent)) => (v, intent),
+            (Err(code), Some(intent)) => {
+                // after the intent entry: close it (row 25 refusals)
                 let audit =
                     audit::outcome(self.audit, &intent.entry_hash, false, "not_run", Some(code));
                 return Err(Refusal { code, audit });
             }
-        }
+            (Err(code), None) => return Err(self.refuse(code, now, &digests)),
+            // unreachable (`admit` grants only after a durable intent); refuse anyway
+            (Ok(_), None) => return Err(self.refuse(Code::AuditUnavailable, now, &digests)),
+        };
         let permit = Permit {
             tool: &checked.tool,
             payload: &checked.payload,
             token_id: req.token_id,
-            verdict: checked.verdict,
+            verdict,
         };
         match catch_unwind(AssertUnwindSafe(|| effect(permit))) {
             Ok(result) => {
@@ -172,5 +189,42 @@ impl<'a, K: KeyStore, R: RevocationSource, S: SpentStore, A: AuditSink> Pep<'a, 
                 Err(Refusal { code, audit })
             }
         }
+    }
+}
+
+/// The gate's I/O (rows 21, 24, 25), forwarded to the trusted stores. It decides nothing:
+/// every answer goes back to `gate::admit`, which owns the order and the refusals.
+struct Live<'a, R, S, A> {
+    revocations: &'a R,
+    spent: &'a S,
+    audit: &'a A,
+    checked: &'a check::Checked,
+    digests: &'a Digests,
+    token_id: &'a str,
+    now: i64,
+    /// The receipt of the intent entry, once written.
+    intent: Option<AuditReceipt>,
+}
+
+impl<R: RevocationSource, S: SpentStore, A: AuditSink> gate::Ports for Live<'_, R, S, A> {
+    fn any_revoked(&mut self) -> Option<bool> {
+        self.revocations
+            .any_revoked(&self.checked.revocation_ids, self.now)
+            .ok()
+    }
+    fn min_epoch(&mut self) -> Option<u64> {
+        self.revocations.min_epoch(&self.checked.kid).ok()
+    }
+    fn intent(&mut self, verdict: Verdict) -> bool {
+        match audit::intent(self.audit, self.checked, verdict, self.now, self.digests) {
+            Ok(receipt) => {
+                self.intent = Some(receipt);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+    fn try_spend(&mut self, expires_at: i64) -> Result<Spend, StoreError> {
+        self.spent.try_spend(self.token_id, expires_at)
     }
 }

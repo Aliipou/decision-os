@@ -5,6 +5,7 @@ use crate::code::{Class, Code};
 use crate::value::{int, sha256_hex, string};
 use dos_core::canon::{Value, to_jcs};
 use dos_core::store::{AuditReceipt, AuditSink, StoreError};
+use dos_core::verdict::Verdict;
 
 /// Digests of the raw inputs, computed before any parsing.
 pub(crate) struct Digests {
@@ -60,6 +61,7 @@ pub(crate) fn refused<A: AuditSink>(
 pub(crate) fn intent<A: AuditSink>(
     sink: &A,
     c: &crate::check::Checked,
+    verdict: Verdict,
     now: i64,
     d: &Digests,
 ) -> Result<AuditReceipt, StoreError> {
@@ -70,7 +72,7 @@ pub(crate) fn intent<A: AuditSink>(
             ("now_unix_ms", int(now)),
             ("kid", string(&c.kid)),
             ("tool", string(&c.tool)),
-            ("verdict", string(c.verdict.as_str())),
+            ("verdict", string(verdict.as_str())),
             ("action_binding", string(&c.binding)),
             ("payload_digest", string(&c.payload_digest)),
             ("decision_digest", string(&d.decision)),

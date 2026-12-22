@@ -1,5 +1,8 @@
 //! Refusal codes. One per row of the refusal table in `design/pep.md`.
 
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
 /// How a refusal should be treated by the caller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Class {
@@ -15,6 +18,7 @@ macro_rules! codes {
     ($($variant:ident => $text:literal, $class:ident;)*) => {
         /// Why a call was refused. Every variant means the effect did not run, except
         /// `EffectPanicked`, where the effect was entered and did not return.
+        #[cfg_attr(verus_keep_ghost, verus_verify)]
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
         pub enum Code { $($variant,)* }
 

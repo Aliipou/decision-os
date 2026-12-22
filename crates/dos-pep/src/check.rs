@@ -1,27 +1,30 @@
-//! The pure check pipeline: rows 1 to 23 of the refusal table in `design/pep.md`.
-//! No I/O besides the three trusted read-only lookups, no clock (`now` is a parameter).
-//! The first failing row is the refusal code; nothing leaves without one.
+//! The check pipeline, rows 1 to 14 of the refusal table in `design/pep.md`: bounds,
+//! strict parsing, the trusted key, the signature and the binding. No I/O besides the key
+//! store lookup, no clock (`now` is a parameter). The first failing row is the refusal
+//! code. Rows 15 to 25 are `gate::admit`, fed with the `Facts` gathered here.
 
 use crate::Request;
 use crate::code::Code;
+use crate::gate::Facts;
 use crate::value::{MAX_SAFE, as_int, as_obj, as_str, get, sha256_hex};
 use dos_core::canon::{Value, parse_strict, to_jcs};
 use dos_core::fingerprint::{self, FingerprintError};
 use dos_core::sign::{Domain, Kid, SignError, Signature, VerifyingKey};
-use dos_core::store::{KeyStore, RevocationSource};
-use dos_core::verdict::{self, Verdict, compose_with, meet};
+use dos_core::store::KeyStore;
+use dos_core::verdict::{self, Verdict};
 
 pub(crate) const MAX_DECISION_BYTES: usize = 64 * 1024;
 pub(crate) const MAX_ACTION_BYTES: usize = 1024 * 1024;
 pub(crate) const MAX_SIGNATURE_CHARS: usize = 128;
 pub(crate) const MAX_TOKEN_BYTES: usize = 256;
 
-/// Everything the effect and the audit entries need, owned, parsed exactly once.
+/// Everything the gate, the effect and the audit entries need, owned, parsed exactly once.
 pub(crate) struct Checked {
+    pub facts: Facts,
+    /// The signed capability ids and the token, for the revocation source (row 21).
+    pub revocation_ids: Vec<String>,
     pub tool: String,
     pub payload: Value,
-    pub verdict: Verdict,
-    pub expires_at: i64,
     pub binding: String,
     pub kid: String,
     pub payload_digest: String,
@@ -36,12 +39,7 @@ fn string_list(v: &Value) -> Option<Vec<String>> {
     a.iter().map(|x| as_str(x).map(str::to_owned)).collect()
 }
 
-pub(crate) fn run<K: KeyStore, R: RevocationSource>(
-    keys: &K,
-    revs: &R,
-    req: &Request<'_>,
-    now: i64,
-) -> Result<Checked, Code> {
+pub(crate) fn run<K: KeyStore>(keys: &K, req: &Request<'_>, now: i64) -> Result<Checked, Code> {
     // 1, 0: bounds before any parsing
     if req.decision.len() > MAX_DECISION_BYTES
         || req.action.len() > MAX_ACTION_BYTES
@@ -117,92 +115,66 @@ pub(crate) fn run<K: KeyStore, R: RevocationSource>(
     if view.action_ref != signed_ref {
         return Err(Code::ActionRefMismatch);
     }
-    // 15, 16: signed verdict met with the live authority and evaluators. An empty
-    // evaluator set cannot yield ALLOW without authority: the fold starts at it.
-    let effective = meet(
-        signed_verdict,
-        compose_with(req.authority, req.evaluators.iter().copied()),
-    );
-    if effective == Verdict::Defer {
-        return Err(Code::VerdictDefer);
-    }
-    if !effective.is_permitting() {
-        return Err(Code::VerdictDeny);
-    }
+    // Rows 15 to 25 are decided by `gate::admit`, in table order. What they read from the
+    // decision and the action is gathered here: pure lookups, no I/O, no refusal.
     // 17: the presented token is the signed one
     let token = get(d, "token_id").and_then(as_str).unwrap_or("");
-    if token.is_empty() {
-        return Err(Code::MissingToken);
-    }
-    if token != req.token_id {
-        return Err(Code::TokenMismatch);
-    }
-    // 18, 19: validity window against the monotone clock
-    if issued_at > now {
-        return Err(Code::NotYetValid);
-    }
-    let expires_at = get(d, "token_expires_at_ms")
-        .and_then(as_int)
-        .ok_or(Code::Expired)?;
-    if now >= expires_at {
-        return Err(Code::Expired);
-    }
+    let token_row = if token.is_empty() {
+        Some(Code::MissingToken)
+    } else if token != req.token_id {
+        Some(Code::TokenMismatch)
+    } else {
+        None
+    };
+    // 19
+    let expires_at = get(d, "token_expires_at_ms").and_then(as_int);
     // 20
-    let capability = get(d, "capability")
-        .and_then(as_str)
-        .ok_or(Code::CapabilityMismatch)?;
-    if capability != view.capability {
-        return Err(Code::CapabilityMismatch);
-    }
-    let tool = capability.strip_prefix("tool:").unwrap_or(capability);
-    if tool.is_empty() {
-        return Err(Code::MalformedAction);
-    }
-    // 21: revocation and epoch from the trusted source, never from the request
-    cap_ids.push(token.to_owned());
-    if revs
-        .any_revoked(&cap_ids, now)
-        .map_err(|_| Code::RevocationUnavailable)?
-    {
-        return Err(Code::Revoked);
-    }
-    if epoch
-        < revs
-            .min_epoch(kid_hex)
-            .map_err(|_| Code::RevocationUnavailable)?
-    {
-        return Err(Code::StaleEpoch);
-    }
-    // 22, 23: obligations
-    if effective == Verdict::Contain {
-        let allowed = get(d, "containment")
-            .and_then(as_obj)
-            .and_then(|c| get(c, "allowed_tools"))
-            .and_then(string_list)
-            .ok_or(Code::ContainNotAllowed)?;
-        if !allowed.iter().any(|t| t == tool) {
-            return Err(Code::ContainNotAllowed);
+    let capability = get(d, "capability").and_then(as_str);
+    let tool = capability.map(|c| c.strip_prefix("tool:").unwrap_or(c));
+    let capability_row = match (capability, tool) {
+        (Some(c), Some(t)) if c == view.capability => {
+            if t.is_empty() {
+                Some(Code::MalformedAction)
+            } else {
+                None
+            }
         }
-    }
-    // A LIMIT from any input obliges a minimized payload even when a stricter permitting
-    // verdict won the meet (E14): the meet keeps one verdict, not every obligation.
-    let limit_owed = signed_verdict == Verdict::Limit
-        || req.authority == Verdict::Limit
-        || req.evaluators.contains(&Verdict::Limit);
-    if (effective == Verdict::Limit || limit_owed) && transformed.is_none() {
-        return Err(Code::LimitWithoutPayload);
-    }
+        _ => Some(Code::CapabilityMismatch),
+    };
+    let tool = tool.unwrap_or("");
+    // 21: revocation ids; the source is asked by the gate, never the request
+    cap_ids.push(token.to_owned());
+    // 22
+    let contain_ok = get(d, "containment")
+        .and_then(as_obj)
+        .and_then(|c| get(c, "allowed_tools"))
+        .and_then(string_list)
+        .is_some_and(|allowed| allowed.iter().any(|t| t == tool));
+    // the payload to run and its digest
     let payload = match (transformed, view.payload) {
         (Some(t), _) => t.clone(),
         (None, Some(p)) => p.clone(),
         (None, None) => Value::Object(Vec::new()),
     };
-    let payload_digest = sha256_hex(&to_jcs(&payload).map_err(|_| Code::MalformedAction)?);
+    let (payload_row, payload_digest) = match to_jcs(&payload) {
+        Ok(bytes) => (None, sha256_hex(&bytes)),
+        Err(_) => (Some(Code::MalformedAction), String::new()),
+    };
     Ok(Checked {
+        facts: Facts {
+            signed: signed_verdict,
+            token: token_row,
+            issued_at,
+            expires_at,
+            capability: capability_row,
+            epoch,
+            contain_ok,
+            has_transformed: transformed.is_some(),
+            payload: payload_row,
+        },
+        revocation_ids: cap_ids,
         tool: tool.to_owned(),
         payload,
-        verdict: effective,
-        expires_at,
         binding: view.binding,
         kid: kid_hex.to_owned(),
         payload_digest,

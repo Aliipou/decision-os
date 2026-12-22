@@ -174,7 +174,10 @@ Plus 20 Kani harnesses on the real code (bounded), and Rocq/Iris models of the o
 delegation walk in `formal/iris/` (prior art, not built in CI).
 
 What is proved is a model of the design. What links the model to the Rust code is tests,
-vectors and Kani on the pure functions. There is no refinement proof yet. The route to one
+vectors and Kani on the pure functions. There is no refinement proof yet. F3-PEP (`refine/pep`,
+`status/refine-pep.md`) moves PEP rows 15 to 25 into `crates/dos-pep/src/gate.rs` and proves it
+twice: Verus specs in the file (verified locally), and an Aeneas refinement to `formal/pep/Pep.lean`
+(`verif/pep-refine/`, CI pending). The route to one
 is in `formal/README.md`: differential tests, then Aeneas to Lean, then Verus if needed.
 
 Known limit of the lattice proofs: they cover the final verdict, not each input's obligation.
