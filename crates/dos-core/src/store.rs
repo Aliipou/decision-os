@@ -42,6 +42,46 @@ pub enum Spend {
 /// record before that time.
 pub trait SpentStore {
     fn try_spend(&self, token_id: &str, expires_at_unix_ms: i64) -> Result<Spend, StoreError>;
+
+    /// The store's durable high-water mark: the highest time it has accepted (from a
+    /// spend's `now` or a purge). `None` if it has none yet. The PEP never checks a
+    /// request against an earlier time (U-EXPIRY across restarts, RT-4). An unreadable
+    /// mark is an error (fail closed).
+    ///
+    /// The default has no durable mark; durable stores must override it together with
+    /// [`SpentStore::try_spend_at`] (design/pep-durable-clock.md).
+    fn high_water(&self) -> Result<Option<i64>, StoreError> {
+        Ok(None)
+    }
+
+    /// Spend at time `now_unix_ms`, in one atomic step with the mark: raise the mark to
+    /// `max(mark, now)`; if the result is at or after `expires_at_unix_ms` the token is
+    /// expired and nothing is created or extended; else spend as [`SpentStore::try_spend`].
+    /// A purge must take part in the same atomicity and raise the mark above every
+    /// expiry it deletes before deleting it.
+    ///
+    /// Returns the spend outcome and the mark after the call; the caller must refuse as
+    /// expired when that mark is at or after `expires_at_unix_ms`, whatever the outcome.
+    fn try_spend_at(
+        &self,
+        token_id: &str,
+        expires_at_unix_ms: i64,
+        now_unix_ms: i64,
+    ) -> Result<SpendAt, StoreError> {
+        let spend = self.try_spend(token_id, expires_at_unix_ms)?;
+        Ok(SpendAt {
+            spend,
+            high_water: now_unix_ms,
+        })
+    }
+}
+
+/// Outcome of [`SpentStore::try_spend_at`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpendAt {
+    pub spend: Spend,
+    /// The store's high-water mark after the call (at least the `now` passed in).
+    pub high_water: i64,
 }
 
 /// Receipt for an appended audit entry.

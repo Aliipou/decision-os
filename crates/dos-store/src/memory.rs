@@ -5,13 +5,15 @@
 //! in this crate's unit tests), and constructed only by the explicitly named
 //! [`MemorySpentStore::single_process_only`].
 
-use crate::{Spend, SpentStore, StoreError, validate_token_id};
+use crate::{Spend, SpendAt, SpentStore, StoreError, raised_mark, validate_token_id};
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::sync::Mutex;
 
 pub struct MemorySpentStore {
     spent: Mutex<HashMap<String, i64>>,
+    /// High-water mark (design/pep-durable-clock.md). Lock order: `spent`, then `mark`.
+    mark: Mutex<Option<i64>>,
 }
 
 impl MemorySpentStore {
@@ -19,19 +21,63 @@ impl MemorySpentStore {
     pub fn single_process_only() -> Self {
         MemorySpentStore {
             spent: Mutex::new(HashMap::new()),
+            mark: Mutex::new(None),
         }
     }
 
     /// Remove records whose expiry is strictly before `now_unix_ms`.
     pub fn purge_expired(&self, now_unix_ms: i64) -> Result<u64, StoreError> {
+        let cutoff = now_unix_ms.min(crate::wall_ceiling()?);
         let mut spent = self.spent.lock().map_err(|_| StoreError::Unavailable)?;
+        let mut mark = self.mark.lock().map_err(|_| StoreError::Unavailable)?;
+        if let Some(l) = spent.values().copied().filter(|e| *e < cutoff).max() {
+            let needed = l.saturating_add(1);
+            if mark.is_none_or(|m| m < needed) {
+                *mark = Some(needed);
+            }
+        }
         let before = spent.len();
-        spent.retain(|_, exp| *exp >= now_unix_ms);
+        spent.retain(|_, exp| *exp >= cutoff);
         Ok(u64::try_from(before - spent.len()).unwrap_or(u64::MAX))
     }
 }
 
 impl SpentStore for MemorySpentStore {
+    fn high_water(&self) -> Result<Option<i64>, StoreError> {
+        Ok(*self.mark.lock().map_err(|_| StoreError::Unavailable)?)
+    }
+
+    fn try_spend_at(
+        &self,
+        token_id: &str,
+        expires_at_unix_ms: i64,
+        now_unix_ms: i64,
+    ) -> Result<SpendAt, StoreError> {
+        validate_token_id(token_id)?;
+        let mut spent = self.spent.lock().map_err(|_| StoreError::Unavailable)?;
+        let mut mark = self.mark.lock().map_err(|_| StoreError::Unavailable)?;
+        let high_water = raised_mark(*mark, now_unix_ms)?;
+        *mark = Some(high_water);
+        if high_water >= expires_at_unix_ms {
+            return Ok(SpendAt {
+                spend: Spend::AlreadySpent,
+                high_water,
+            });
+        }
+        let spend = match spent.entry(token_id.to_owned()) {
+            Entry::Occupied(mut e) => {
+                let exp = e.get_mut();
+                *exp = (*exp).max(expires_at_unix_ms);
+                Spend::AlreadySpent
+            }
+            Entry::Vacant(e) => {
+                e.insert(expires_at_unix_ms);
+                Spend::First
+            }
+        };
+        Ok(SpendAt { spend, high_water })
+    }
+
     fn try_spend(&self, token_id: &str, expires_at_unix_ms: i64) -> Result<Spend, StoreError> {
         validate_token_id(token_id)?;
         let mut spent = self.spent.lock().map_err(|_| StoreError::Unavailable)?;

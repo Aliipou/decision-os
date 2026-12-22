@@ -4,9 +4,16 @@
 //! Marker content: exactly `dos-spent-v1 <expiry>\n`; no proper prefix parses.
 //! A plain first spend takes no lock (the kernel's create-exclusive is the
 //! compare-and-set). Expiry extension and purge take the store-wide lock file.
+//!
+//! High-water mark (design/pep-durable-clock.md): `.dos-spent.clock`, content exactly
+//! `dos-clock-v1 <ms>\n`, replaced by write-temp, fsync, rename, fsync dir, only under
+//! the lock. `try_spend_at` and purge hold the lock across the mark and the markers.
 
 use crate::fsutil::{self, FsId};
-use crate::{Spend, SpentStore, StoreError, StoreOptions, validate_token_id};
+use crate::{
+    Spend, SpendAt, SpentStore, StoreError, StoreOptions, raised_mark, validate_token_id,
+    wall_ceiling,
+};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
@@ -18,6 +25,7 @@ const U: StoreError = StoreError::Unavailable;
 const DOMAIN_TAG: &[u8] = b"dos-store/spent-file/v1\0";
 const CONTENT_PREFIX: &str = "dos-spent-v1 ";
 const TMP_PREFIX: &str = ".tmp-";
+const CLOCK_PREFIX: &str = "dos-clock-v1 ";
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -38,6 +46,8 @@ enum Marker {
 
 impl FileSpentStore {
     pub const LOCK_FILE_NAME: &'static str = ".dos-spent.lock";
+    /// The durable high-water mark (design/pep-durable-clock.md).
+    pub const CLOCK_FILE_NAME: &'static str = ".dos-spent.clock";
 
     pub fn open(dir: impl AsRef<Path>) -> Result<Self, StoreError> {
         Self::open_with(dir, StoreOptions::default())
@@ -80,12 +90,18 @@ impl FileSpentStore {
         Ok(out)
     }
 
-    /// Remove markers whose stored expiry is strictly before `now_unix_ms`, and orphan
-    /// temp files. Unparsable markers are kept. Holds the store lock throughout.
+    /// Remove markers whose stored expiry is strictly before `min(now_unix_ms, wall +
+    /// MAX_AHEAD_OF_WALL_MS)`, and orphan temp files. Unparsable markers are kept. Before
+    /// deleting anything, the high-water mark is durably raised above every expiry about
+    /// to be deleted, so no later spend can recreate one (invariant (c)). Holds the store
+    /// lock throughout.
     pub fn purge_expired(&self, now_unix_ms: i64) -> Result<u64, StoreError> {
         let _lock = fsutil::lock_exclusive(&self.lock_path(), self.options.lock_timeout)?;
         self.check_identity()?;
-        let mut removed = 0u64;
+        let cutoff = now_unix_ms.min(wall_ceiling()?);
+        let mark = self.read_clock()?;
+        let mut doomed: Vec<PathBuf> = Vec::new();
+        let mut largest: Option<i64> = None;
         let mut changed = false;
         for entry in fs::read_dir(&self.dir).map_err(|_| U)? {
             let entry = entry.map_err(|_| U)?;
@@ -93,22 +109,86 @@ impl FileSpentStore {
             let Some(name) = name.to_str() else { continue };
             let path = self.dir.join(name);
             if name.starts_with(TMP_PREFIX) {
-                // No extender can be active: they all hold the lock we hold.
+                // No extender or mark writer can be active: they all hold our lock.
                 remove_if_present(&path)?;
                 changed = true;
             } else if is_marker_name(name)
                 && let Marker::Expiry(exp) = read_marker(&path)
-                && exp < now_unix_ms
+                && exp < cutoff
             {
-                remove_if_present(&path)?;
-                removed = removed.saturating_add(1);
-                changed = true;
+                largest = Some(largest.map_or(exp, |l| l.max(exp)));
+                doomed.push(path);
             }
+        }
+        if let Some(l) = largest {
+            // l < cutoff <= i64::MAX, so l + 1 does not overflow.
+            let needed = l.saturating_add(1);
+            if mark.is_none_or(|m| m < needed) {
+                self.write_clock(needed)?;
+            }
+        }
+        let mut removed = 0u64;
+        for path in &doomed {
+            remove_if_present(path)?;
+            removed = removed.saturating_add(1);
+            changed = true;
         }
         if changed {
             fsutil::sync_dir(&self.dir)?;
         }
         Ok(removed)
+    }
+
+    fn clock_path(&self) -> PathBuf {
+        self.dir.join(Self::CLOCK_FILE_NAME)
+    }
+
+    /// The durable mark: `None` if the file does not exist; `Unavailable` if it cannot
+    /// be read or is not exactly `dos-clock-v1 <canonical i64>\n`.
+    fn read_clock(&self) -> Result<Option<i64>, StoreError> {
+        let path = self.clock_path();
+        let deadline = Instant::now() + self.options.lock_timeout;
+        let mut wait = Duration::from_millis(1);
+        loop {
+            match File::open(&path) {
+                Ok(f) => {
+                    let mut buf = Vec::with_capacity(48);
+                    f.take(128).read_to_end(&mut buf).map_err(|_| U)?;
+                    return parse_clock(&buf).map(Some).ok_or(U);
+                }
+                Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+                // Windows: the file is being replaced by a rename right now.
+                Err(e) if cfg!(windows) && e.kind() == ErrorKind::PermissionDenied => {}
+                Err(_) => return Err(U),
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return Err(U);
+            }
+            std::thread::sleep(wait.min(deadline - now));
+            wait = (wait * 2).min(Duration::from_millis(20));
+        }
+    }
+
+    /// Replace the mark durably. Caller holds the lock.
+    fn write_clock(&self, mark: i64) -> Result<(), StoreError> {
+        let n = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let tmp = self
+            .dir
+            .join(format!("{TMP_PREFIX}clock-{}-{n}", std::process::id()));
+        let result = (|| {
+            let mut f = create_exclusive(&tmp).map_err(|_| U)?;
+            f.write_all(clock_content(mark).as_bytes()).map_err(|_| U)?;
+            f.sync_all().map_err(|_| U)?;
+            drop(f);
+            rename_retrying(&tmp, &self.clock_path(), self.options.lock_timeout)?;
+            fsutil::sync_dir(&self.dir)
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        result?;
+        self.check_identity()
     }
 
     fn lock_path(&self) -> PathBuf {
@@ -171,6 +251,17 @@ impl FileSpentStore {
     ) -> Result<Option<Spend>, StoreError> {
         let _lock = fsutil::lock_exclusive(&self.lock_path(), self.options.lock_timeout)?;
         self.check_identity()?;
+        self.replay_held(marker, name, expires_at_unix_ms, deadline)
+    }
+
+    /// As [`Self::replay_locked`], for a caller that already holds the lock.
+    fn replay_held(
+        &self,
+        marker: &Path,
+        name: &str,
+        expires_at_unix_ms: i64,
+        deadline: Instant,
+    ) -> Result<Option<Spend>, StoreError> {
         let mut wait = Duration::from_millis(1);
         loop {
             match read_marker(marker) {
@@ -199,6 +290,61 @@ impl FileSpentStore {
 }
 
 impl SpentStore for FileSpentStore {
+    fn high_water(&self) -> Result<Option<i64>, StoreError> {
+        self.check_identity()?;
+        self.read_clock()
+    }
+
+    /// Under the store lock: raise the mark (durably, before any marker), refuse an
+    /// expired token without touching its marker, else spend as `try_spend` does.
+    fn try_spend_at(
+        &self,
+        token_id: &str,
+        expires_at_unix_ms: i64,
+        now_unix_ms: i64,
+    ) -> Result<SpendAt, StoreError> {
+        let name = Self::marker_file_name(token_id)?;
+        let marker = self.dir.join(&name);
+        let deadline = Instant::now() + self.options.lock_timeout;
+        let _lock = fsutil::lock_exclusive(&self.lock_path(), self.options.lock_timeout)?;
+        self.check_identity()?;
+        let mark = self.read_clock()?;
+        let high_water = raised_mark(mark, now_unix_ms)?;
+        if mark != Some(high_water) {
+            self.write_clock(high_water)?;
+        }
+        if high_water >= expires_at_unix_ms {
+            return Ok(SpendAt {
+                spend: Spend::AlreadySpent,
+                high_water,
+            });
+        }
+        let mut wait = Duration::from_millis(1);
+        loop {
+            match create_exclusive(&marker) {
+                Ok(f) => {
+                    let spend = self.finish_first(f, expires_at_unix_ms)?;
+                    return Ok(SpendAt { spend, high_water });
+                }
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                    if let Some(spend) =
+                        self.replay_held(&marker, &name, expires_at_unix_ms, deadline)?
+                    {
+                        return Ok(SpendAt { spend, high_water });
+                    }
+                }
+                Err(e) if cfg!(windows) && e.kind() == ErrorKind::PermissionDenied => {}
+                Err(_) => return Err(U),
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return Err(U);
+            }
+            std::thread::sleep(wait.min(deadline - now));
+            wait = (wait * 2).min(Duration::from_millis(20));
+        }
+    }
+
     fn try_spend(&self, token_id: &str, expires_at_unix_ms: i64) -> Result<Spend, StoreError> {
         let name = Self::marker_file_name(token_id)?;
         let marker = self.dir.join(&name);
@@ -267,6 +413,37 @@ pub(crate) fn parse_content(bytes: &[u8]) -> Option<i64> {
     (v.to_string() == num).then_some(v)
 }
 
+fn clock_content(mark: i64) -> String {
+    format!("{CLOCK_PREFIX}{mark}\n")
+}
+
+/// Parse `dos-clock-v1 <mark>\n` exactly (canonical decimal only).
+pub(crate) fn parse_clock(bytes: &[u8]) -> Option<i64> {
+    let s = std::str::from_utf8(bytes).ok()?;
+    let num = s.strip_prefix(CLOCK_PREFIX)?.strip_suffix('\n')?;
+    let v: i64 = num.parse().ok()?;
+    (v.to_string() == num).then_some(v)
+}
+
+/// `rename`, retried on Windows while a reader briefly holds the target open.
+fn rename_retrying(from: &Path, to: &Path, timeout: Duration) -> Result<(), StoreError> {
+    let deadline = Instant::now() + timeout;
+    let mut wait = Duration::from_millis(1);
+    loop {
+        match fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(e) if cfg!(windows) && e.kind() == ErrorKind::PermissionDenied => {}
+            Err(_) => return Err(U),
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(U);
+        }
+        std::thread::sleep(wait.min(deadline - now));
+        wait = (wait * 2).min(Duration::from_millis(20));
+    }
+}
+
 fn create_exclusive(path: &Path) -> std::io::Result<File> {
     let mut o = OpenOptions::new();
     o.write(true).create_new(true);
@@ -332,6 +509,26 @@ mod tests {
             b"\xff",
         ] {
             assert_eq!(parse_content(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn clock_content_round_trips_and_is_strict() {
+        for v in [i64::MIN, -1, 0, 1, 1_000, i64::MAX] {
+            let c = clock_content(v);
+            assert_eq!(parse_clock(c.as_bytes()), Some(v));
+            for cut in 0..c.len() {
+                assert_eq!(parse_clock(c.as_bytes().get(..cut).unwrap_or(b"")), None);
+            }
+        }
+        for bad in [
+            &b"dos-clock-v1 05\n"[..],
+            b"dos-clock-v1 +5\n",
+            b"dos-clock-v1 -0\n",
+            b"dos-spent-v1 5\n",
+            b"dos-clock-v1 5\n\n",
+        ] {
+            assert_eq!(parse_clock(bad), None, "{bad:?}");
         }
     }
 
