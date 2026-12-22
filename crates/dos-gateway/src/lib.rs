@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 mod approvals;
+pub mod consent;
 mod engine;
 pub mod model;
 pub mod trusted;
@@ -14,9 +15,13 @@ use std::time::Duration;
 
 use dos_audit::FileSink;
 use dos_decision::{GatewayPolicy, parse_policy};
-use dos_exec::{CoreAudit, Proxy};
+use dos_exec::{CoreAudit, DecisionEngine, Proxy};
 
 pub use approvals::FileApprovals;
+pub use consent::{
+    ClockRefused, ConsentBackend, ConsentEngine, ConsentRequirements, FileUseLog, HighWaterClock,
+    MAX_CLOCK_SKEW_MS, MemoryConsent, Requirement, RequirementTable,
+};
 pub use engine::{PolicyEngine, approval_matches, call_fingerprint, to_py};
 
 /// Everything a gateway proxy needs.
@@ -92,6 +97,12 @@ impl GatePath {
     }
 }
 
+/// The consent gate wiring: attested requirements and the consent service's backend.
+pub struct ConsentWiring {
+    pub requirements: Arc<dyn ConsentRequirements>,
+    pub backend: Arc<dyn ConsentBackend>,
+}
+
 /// Opens the signed audit log at `audit` (with its lock file).
 pub fn open_audit(
     audit: &Path,
@@ -127,12 +138,29 @@ fn engine_of(s: &GatewaySettings) -> (Arc<PolicyEngine>, Duration) {
     (Arc::new(engine), ask_timeout)
 }
 
+/// `engine` with the consent gate in front of it, if there is one.
+fn with_consent(
+    s: &GatewaySettings,
+    engine: Arc<PolicyEngine>,
+    consent: Option<ConsentWiring>,
+) -> Arc<dyn DecisionEngine> {
+    match consent {
+        None => engine,
+        Some(c) => Arc::new(ConsentEngine::new(
+            engine,
+            c.requirements,
+            c.backend,
+            s.client.clone(),
+        )),
+    }
+}
+
 /// The trusted path for `s`: kernel key and persistent spent store in
 /// `<dir of the audit log>/kernel`, the PEP writing to the same signed log, and `engine` as
 /// the policy the minter asks.
 fn trusted_path_of(
     s: &GatewaySettings,
-    engine: Arc<PolicyEngine>,
+    engine: Arc<dyn DecisionEngine>,
 ) -> Result<trusted::TrustedPath, String> {
     let pep_sink = open_audit(&s.audit, &s.secret, s.lock.as_deref())?;
     trusted::TrustedPath::open(&trusted::kernel_dir(&s.audit), pep_sink, &s.client, engine)
@@ -140,19 +168,44 @@ fn trusted_path_of(
 
 /// Builds the proxy on the default path (see [`build_proxy_with`]).
 pub fn build_proxy(s: GatewaySettings) -> Result<Proxy, String> {
-    build_proxy_with(s, GatePath::default())
+    build(s, GatePath::default(), None)
 }
 
 /// Builds the proxy: policy engine, signed audit, approvals, and on [`GatePath::Trusted`] the
 /// minter, kernel and PEP. `Err` (the log, the kernel key or the spent store cannot be
 /// opened) means no proxy, so nothing runs without them.
 pub fn build_proxy_with(s: GatewaySettings, path: GatePath) -> Result<Proxy, String> {
+    build(s, path, None)
+}
+
+/// As [`build_proxy`], with the consent gate (consent v2) in the decision path: a call whose
+/// requirements need consent runs only with a valid consent record, whatever the policy
+/// says (`design/consent.md`).
+pub fn build_proxy_with_consent(s: GatewaySettings, c: ConsentWiring) -> Result<Proxy, String> {
+    build(s, GatePath::default(), Some(c))
+}
+
+/// As [`build_proxy_with`], with the consent gate in the decision path.
+pub fn build_proxy_with_consent_on(
+    s: GatewaySettings,
+    path: GatePath,
+    c: ConsentWiring,
+) -> Result<Proxy, String> {
+    build(s, path, Some(c))
+}
+
+fn build(
+    s: GatewaySettings,
+    path: GatePath,
+    consent: Option<ConsentWiring>,
+) -> Result<Proxy, String> {
     let sink = open_audit(&s.audit, &s.secret, s.lock.as_deref())?;
-    let (engine, ask_timeout) = engine_of(&s);
+    let (policy, ask_timeout) = engine_of(&s);
+    let engine = with_consent(&s, Arc::clone(&policy), consent);
     let mediator = match path {
         GatePath::Legacy => None,
         GatePath::Trusted => {
-            let tp = trusted_path_of(&s, Arc::clone(&engine))?;
+            let tp = trusted_path_of(&s, policy.clone())?;
             // The minter accepts only approvals from this gateway's own store.
             Some(match &s.approvals {
                 Some(dir) => tp.with_approvals(dir, ask_timeout + trusted::APPROVAL_SLACK),

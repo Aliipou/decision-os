@@ -11,6 +11,7 @@ publish = false
 workspace = true
 
 [dependencies]
+dos-consent = { path = "../dos-consent" }
 dos-core = { path = "../dos-core" }
 dos-audit = { path = "../dos-audit" }
 dos-decision = { path = "../dos-decision" }
