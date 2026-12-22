@@ -25,6 +25,7 @@ pub(crate) struct Checked {
     pub binding: String,
     pub kid: String,
     pub payload_digest: String,
+    pub live: Live,
 }
 
 pub(crate) fn in_range(now: i64) -> bool {
@@ -97,6 +98,10 @@ pub(crate) fn run<K: KeyStore, R: RevocationSource>(
         None => Vec::new(),
         Some(v) => string_list(v).ok_or(Code::MalformedDecision)?,
     };
+    let principals = match get(d, "principals") {
+        None => Vec::new(),
+        Some(v) => string_list(v).ok_or(Code::MalformedDecision)?,
+    };
     let transformed = match get(d, "transformed_payload") {
         None => None,
         Some(p @ Value::Object(_)) => Some(p),
@@ -160,19 +165,13 @@ pub(crate) fn run<K: KeyStore, R: RevocationSource>(
     }
     // 21: revocation and epoch from the trusted source, never from the request
     cap_ids.push(token.to_owned());
-    if revs
-        .any_revoked(&cap_ids, now)
-        .map_err(|_| Code::RevocationUnavailable)?
-    {
-        return Err(Code::Revoked);
-    }
-    if epoch
-        < revs
-            .min_epoch(kid_hex)
-            .map_err(|_| Code::RevocationUnavailable)?
-    {
-        return Err(Code::StaleEpoch);
-    }
+    let live = Live {
+        cap_ids,
+        principals,
+        kid: kid_hex.to_owned(),
+        epoch,
+    };
+    live.check(revs, now)?;
     // 22, 23: obligations
     if effective == Verdict::Contain {
         let allowed = get(d, "containment")
@@ -206,5 +205,45 @@ pub(crate) fn run<K: KeyStore, R: RevocationSource>(
         binding: view.binding,
         kid: kid_hex.to_owned(),
         payload_digest,
+        live,
     })
+}
+
+/// What row 21 asks the revocation source, kept so the PEP can ask again after the spend.
+pub(crate) struct Live {
+    /// The signed capability ids, then the token id.
+    pub cap_ids: Vec<String>,
+    /// The signed principal kids (issuers and subjects of the chain); may be empty.
+    pub principals: Vec<String>,
+    pub kid: String,
+    pub epoch: u64,
+}
+
+impl Live {
+    /// Row 21: no id revoked, no principal disqualified, epoch not below the minimum.
+    /// Every source error is `RevocationUnavailable` (fail closed, including stale state
+    /// behind `dos_core::store::StalenessBound`).
+    pub(crate) fn check<R: RevocationSource>(&self, revs: &R, now: i64) -> Result<(), Code> {
+        if revs
+            .any_revoked(&self.cap_ids, now)
+            .map_err(|_| Code::RevocationUnavailable)?
+        {
+            return Err(Code::Revoked);
+        }
+        if !self.principals.is_empty()
+            && revs
+                .any_disqualified(&self.principals, now)
+                .map_err(|_| Code::RevocationUnavailable)?
+        {
+            return Err(Code::Disqualified);
+        }
+        if self.epoch
+            < revs
+                .min_epoch(&self.kid)
+                .map_err(|_| Code::RevocationUnavailable)?
+        {
+            return Err(Code::StaleEpoch);
+        }
+        Ok(())
+    }
 }

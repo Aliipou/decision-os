@@ -379,3 +379,207 @@ core would allow). Vector: `v_td3_no_grant_before_gap`. `decideP_allow_iff` keep
 Grant problems that need evidence to see (expired at the kernel clock, op class or purpose not
 covered, amount over the limit) still come after the evidence checks, because they cannot be
 decided without it.
+## E33 (task/trusted-path-1): flipping the MCP default to the trusted path needs two existing tests changed
+
+The trusted path (minter asks the policy, kernel signs, PEP spends on `kernel/spent.sqlite`,
+signed log) is implemented and reachable with `mcp-proxy --path trusted` /
+`build_proxy_with(.., GatePath::Trusted)`; `model-proxy` always uses it. The MCP default stays
+`legacy`, as the parent plan says (`design/trusted-path.md` table, PR 7 "default off", flip in
+PR 13). Flipping it now fails existing tests that pin the legacy entry format
+(`verdict: ALLOW`, `executed: true` on one entry): `crates/dos-gateway/tests/wire.rs` (via
+`build_proxy`) and `crates/dos-cli/tests/e2e.rs` (`proxy` and `mcp-proxy`). Existing test files
+may not be edited, so the flip waits for you. Options:
+
+1. Approve editing `wire.rs` and `e2e.rs` to call the legacy path explicitly (`--path legacy`)
+   and flip the default in the same PR (recommended, with PR 13).
+2. Keep legacy as default until PR 13 as planned.
+
+Also found while wiring (fixed in the gateway, no decision needed unless you disagree):
+`dos-pep`'s `intent` entry has a `kid` member, which `dos_audit::FileSink` reserves and refuses,
+so every PEP intent on the real signed log was `audit_unavailable` (nothing could run). The
+gateway's `PepSink` writes it as `decision_kid`. A cleaner fix renames it in `dos-pep` (its
+audit format, design/pep.md), which is your call.
+
+## E41 (PROVISIONAL, lead decision 2026-12-15, owner may override): relied on by `ws/revocation`
+
+I8 reframed as "no irrevocable delegation". Every capability has a revoke path that the
+delegate and the operator cannot block, and it reaches already-minted decisions. Workstream A
+implements this as follows. The root anchor, or the issuer of the target or of any ancestor,
+may revoke a capability and its subtree. Nothing undoes a revocation. The minter checks before
+it signs, the PEP checks again after the spend, and stale state refuses
+(`design/revocation.md`). If the owner overrides E41, the scope of `verify_holder` and the PEP
+re-check need review.
+
+## E37 (PROVISIONAL, lead decision 2026-12-15, owner may override): relied on by `ws/revocation`
+
+The kernel never judges a violation. A disqualification of an issuer key is a k-of-n
+attested determination made outside the kernel (`dos_authority::attest`). It is reversible by
+the same threshold (`reinstate`) and is recorded in the append-only log. A reinstatement never
+revives a holder revocation.
+
+## E-A1 (ws/revocation): make `RevocationSource::revocation_epoch` required
+
+The PEP's re-check after the spend depends on the source's revocation epoch. The default is
+`Ok(0)`, which is correct only for a fixed source. A live source that keeps the default gets
+no re-check (`RevocationRegistry` overrides it). Making the method required means adding it to
+existing test fixtures (`dos-pep/tests/common`, `dos-kernel/tests/kernel.rs`,
+`dos-authority/tests/{common,chain}.rs`) and to the gateway's `NoRevocationStore`. Editing
+existing test files needs your approval. Recommended: approve, and make it required in the PR
+that wires the registry into the gateway.
+
+## E-A2 (ws/revocation): wire the registry and `mint_with_chain` into the gateway
+
+The gateway still uses `NoRevocationStore` and `Minter::mint`, with the policy as the
+authority. This waits for owner provisioning of capabilities (`design/trusted-path.md`
+PR 2/13). Until then, a gateway decision can be revoked only by its token id.
+
+## E-A3 (ws/revocation): local storage is not a root of trust for revocations
+
+The revocation file is hash-chained: every entry commits to the hash of the one before it.
+A torn line, a duplicate, an edited, removed or reordered entry, or an unverifiable record
+refuses the open. Two things stay undetectable from the file alone (the same holds for
+`spent.sqlite`):
+
+- an operator who can write the kernel directory and cuts the last k lines;
+- a replica feed that keeps calling `mark_synced` while it withholds a record.
+
+Every entry has an audit entry with `entry_sha256` and `prev_sha256`, so the head is held
+outside the file. `RevocationRegistry::head` should be compared with the audit log and with
+owner-held replicas (workstream E), or with a signed upstream head. Decide whether one of
+these must be in place before the gateway wiring (E-A2).
+
+## E-A6 (ws/revocation, review round 1): every path verifies every record. DECIDED 2026-12-17
+
+**Decided by the owner on 2026-12-17:** (1) a retired anchor key makes the file refuse to
+open (fail closed, as implemented); (2) `at_ms` is strictly increasing per subject (as
+implemented); (3) recovery from a pushed-ahead sequence is an owner-signed sequence reset.
+Item 3 is NOT implemented yet: it needs a new record kind (encoding, parse, replay), an
+owner key in the log and the registry (`open_with`, `with_keys`), its own audit entry and
+tests, which is more than a small change in this round. It is follow-up work on
+`ws/revocation`: a signed reset record, verified against the owner key, that lowers one
+subject's sequence and is audited.
+
+After the review (RV-3), restart replay and replica `ingest` apply the live checks to every
+record. Holder and anchor records need the anchor keys (`open_with(.., keys, ..)`,
+`with_keys`). Two consequences need an owner decision:
+
+1. If an anchor key is removed from the key store, or no longer valid at a record's
+   acceptance time, a file holding that anchor's records refuses to open. This fails closed,
+   and an owner has to act. The alternative is to keep a retired anchor's key as
+   "verify-only" for old records.
+2. The per-subject sequence of a determination is its `at_ms`, so attestors must issue
+   strictly increasing `at_ms` per subject. A determination with an `at_ms` at or below the
+   last one for that subject is refused as `stale_determination`, even when it is genuine.
+3. **Owner question (review round 2, RV2-1): an owner-signed sequence reset?** A
+   determination's `at_ms` is now refused (`determination_in_future`, audited, sequence
+   unchanged) when it is more than 5 minutes ahead of the trusted time (the E13.3 clock
+   bound). That stops a new far-future record from making a key un-disqualifiable for
+   ever. It does not recover a key whose sequence was already pushed far ahead: by a record
+   accepted before this fix, by the first determination of a log that had no trusted time
+   yet (the pure `RevocationLog` with no clock and no entry has no bound), or by an
+   in-range but wrong clock reading (E13.3 is still open). The log is append-only, so the
+   only way out is a new record type, for example an owner-signed reset of one subject's
+   sequence, recorded and audited. Not built (lead decision): decide whether to add it, who
+   signs it (the owner alone, or the owner plus k-of-n), and whether it may lower a
+   sequence or only re-base it to the current trusted time.
+
+## E-A8 (ws/revocation, review round 3, RV3-1): the registry's clock before `observe_now`
+
+Lead decision: `RevocationRegistry::attest` must refuse (fail closed, audited) when there is
+no trusted clock, and never take time from `at_ms`. A literal refusal before the first
+`observe_now` would break existing tests that I may not edit (found by reading them, not by
+running a strict variant): in
+`crates/dos-kernel/tests/revocation.rs` the `disqualify` helper on registries that never
+call `observe_now` (`a_disqualified_issuer_is_never_minted_under`,
+`disqualification_beats_a_minted_but_unspent_decision`, `every_record_is_audited`,
+`records_survive_a_restart`, `the_audit_log_holds_the_chain_head`,
+`a_replica_does_not_take_an_unverifiable_reinstatement`), plus
+`ingest_refuses_a_replayed_determination`, `the_delegate_cannot_revoke_upward_or_undo` and
+`rotation_survives_a_restart`.
+
+Implemented instead: before any `observe_now`, the registry bounds a
+determination by the host wall clock (`SystemTime`). It never uses `at_ms`, a far-future
+first determination is refused and audited (RV3-1 passes), and a determination is refused
+(`store_unavailable`, audited) only when there is no clock at all (the wall clock unreadable
+or out of range). Choose:
+
+1. Keep the wall-clock fallback (recommended: the host clock is a trusted local clock, and
+   the replica freshness rules still use only `observe_now`).
+2. Strict refusal before `observe_now`: approve editing the tests above to call
+   `observe_now(NOW)` first.
+
+**DECIDED (owner, 2026-12-22): option 1.** The host wall clock is trusted at startup; the
+existing tests are unchanged. Documented limit: before the first `observe_now`, the registry's
+notion of time is only as good as the host clock.
+
+## E-A4 (ws/revocation): policy choices to confirm
+
+1. A disqualified key kills chains where it is a subject, not only where it is an issuer.
+2. The attestor threshold is at least 2 (`MIN_THRESHOLD`), and there are at most 32
+   attestors.
+3. A revocation takes effect when it is appended, whatever `revoked_at_ms` says.
+4. A revocation that lands between the spend and the effect burns the token. The call is
+   refused, and a new decision is needed.
+5. A failed revocation-file or audit write poisons the registry, so every effect stops
+   until a restart from an intact file. A revocation can never be silently lost.
+
+## E-A5 (ws/revocation): new invariant rows
+
+`spec/INVARIANT_MAP.md` gains four rows marked "proposed": U-REVOKE-HOLDER,
+U-REVOKE-CASCADE, U-REVOKE-USE and U-REVOKE-FRESH. U-REVOKE itself is unchanged. CLAUDE.md
+asks for owner approval of any invariant change: approve or amend.
+## E-A7 (ws/revocation, review round 1): edits that need your OK. DECIDED 2026-12-17
+
+**Approved by the owner on 2026-12-17:** keep the INVARIANT_MAP edits to U-REVOKE-CASCADE
+and U-REVOKE-FRESH and the stronger `revocation_future_only`. The text below is the
+proposal as it was written.
+
+Two edits made in the review-fix round touch protected material. They are in the branch
+but are proposals until you approve them; revert them if you do not.
+
+1. `spec/INVARIANT_MAP.md` (protected), two of the "proposed" rows from E-A5:
+   - U-REVOKE-CASCADE gains: "Only a determination newer (per-subject sequence) than every
+     earlier one about the key changes its state, so a replayed record never does. Every
+     path (live, replica ingest, restart replay) applies the same checks." Evidence column
+     adds `RevocationLog::attest`/`accept`/`replay`, Lean `lift_needs_newer`,
+     `replayed_history_never_lifts`, TLA+ `LatestWins` and `rv_rev_findings.rs`.
+   - U-REVOKE-FRESH gains: "A replica's sync time never exceeds its trusted local clock."
+     and the mapping `dos-kernel (mark_synced)`.
+   U-REVOKE and every non-revocation row are unchanged.
+2. `formal/core-v2/Revocation.lean` (new in this branch, not on main): the statement of
+   `revocation_future_only` changed. The old one (a decision on `L s` is unchanged when
+   `L' s = L s`) was nearly trivial. The new one states both halves: a chain live at `s` is
+   still allowed within the bound although a later log revokes it, and from `s' + B` it is
+   refused everywhere; `witness_future_only` shows it is not vacuous. It adds the
+   hypothesis `AppendOnly L`. Seven new theorems/witnesses for sequenced determinations
+   were added (no existing statement weakened apart from this one).
+
+## RV4-1 (ws/revocation, review round 4, S1): the clock ratchet. FIXED, for review
+
+Finding (red team, `crates/dos-kernel/tests/rv4_ratchet.rs`, added unchanged): the
+registry's `revoke_holder`/`revoke_anchor` raised the high-water clock on any `Ok`,
+including `AlreadyInEffect`, and the E13.3 bound on a caller's `now` was relative to that
+same mark. Replaying one valid revocation 120 times walked the trusted clock about 10 h
+ahead, and `attest` then took a determination 10 h in the future.
+
+Fix (both parts): (1) the clock moves only when a record was appended; (2) an absolute
+anchor: a caller's `now` is refused past `min(high-water + monotonic elapsed, host wall
+clock) + 5 min`, so no sequence of accepted calls, distinct or replayed, moves the clock
+past wall + 5 min. An unreadable wall clock refuses the revocation (`store_unavailable`,
+audited; a failed audit poisons). This rests on E-A8 (the host wall clock is trusted) and
+on E-B9 (one clock rule for consent and revocation).
+
+For the owner:
+1. A deployment whose `observe_now` clock runs more than 5 minutes ahead of the host wall
+   clock can no longer revoke at its own `now`; the revocation is judged at the high-water
+   mark, but a `now` past wall + 5 min is refused. Confirm that the host wall clock is the
+   ceiling (it follows from E-A8).
+2. `observe_now` itself is not capped by the wall clock (it is the deployment's trusted
+   clock by contract). If it must be, that is a change to the clock contract shared with
+   consent (E-B9): decide, and it will be done in both places.
+3. A holder or anchor revocation now needs a readable host clock. Fail closed was the
+   instruction; the cost is that a host with a broken clock cannot revoke until it is fixed.
+
+**DECIDED (owner, 2026-12-22, "I allow all"):** (1) yes, the host wall clock is the ceiling
+(until signed time replaces it, LIM-CLOCK); (2) yes, cap `observe_now` by the same ceiling,
+in revocation and in consent (E-B9), as a follow-up task; (3) accepted, fail closed.
