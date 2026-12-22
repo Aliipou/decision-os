@@ -134,6 +134,26 @@ fn verify_file_never_sees_a_half_written_line() {
     r.unwrap_or_else(|e| panic!("healthy log reported broken during an append: {e}"));
 }
 
+/// The gateway's sink locks `<home>/locks/audit.lock`, not the default next to the log; the
+/// dashboard verifies with that lock.
+#[test]
+fn verify_with_a_custom_lock_path_never_sees_a_half_written_line() {
+    let p = tmp("custom-lock");
+    let lock = p.parent().unwrap().join("locks").join("audit.lock");
+    std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    let mk = |q: &Path| {
+        FileSink::open(q, &SECRET)
+            .unwrap()
+            .with_lock_path(q.parent().unwrap().join("locks").join("audit.lock"))
+    };
+    let (line, anchor) = log_and_next_append(&p, mk);
+    let (q, a, lk) = (p.clone(), suffixed(&p, ".anchor"), lock.clone());
+    let r = verify_during_half_written_line(&p, &lock, &line, &anchor, move || {
+        verify_file_with_anchor_file_locked(&q, &a, &lk, opts(&keys()))
+    });
+    r.unwrap_or_else(|e| panic!("healthy log reported broken during an append: {e}"));
+}
+
 /// A torn tail left by a crash is still reported: the lock only removes the false alarm.
 #[test]
 fn a_torn_tail_with_no_writer_is_still_partial_line() {
