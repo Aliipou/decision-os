@@ -122,7 +122,7 @@ Clippy (gate flags, `-D warnings`) on dos-kernel, dos-exec, dos-gateway, dos-cli
   one through TCP).
 - `Kernel::decide` is still `pub` (its committed proptests call it); the gateway reaches the
   kernel only through the `Minter`.
-- No red-team or verifier round yet.
+- Red-team round 1 done (section below); verifier round 1 asked for changes (round 2 below).
 
 ## Open risks
 
@@ -193,7 +193,7 @@ publish leaves a non-empty log with no anchor, which `FileSink` refuses by desig
 `task/e10-audit` (write-ahead `<log>.pending`); the same test passes on later runs of the same
 base.
 
-Still open: no verifier round on these fixes yet; approval records are unsigned files, so
+Still open after round 1: approval records are unsigned files, so
 anyone who can write `<home>/approvals` can approve (same trust as the legacy path).
 
 ### The approval-timing flake (open risk above), fixed
@@ -207,3 +207,62 @@ rename that fails with a sharing error for up to 2 s and uses one temp name per 
 waiter stops on a missing record only when the file is really gone (`NotFound`) and otherwise
 keeps polling until the deadline (only `approved` ever releases a call). After the fix, 12
 sequential runs of the test binary: 12 `ok`. Full suites and clippy as above: all `ok`, clean.
+
+## Verifier round 1 CHANGES, round-2 fixes (2026-12-22)
+
+Worktree `D:\dos-wt\tp17`, base head 086533d, Windows gnu 1.96.0.
+
+- **S1-1 (security).** `origin/rust/integrate` (consent v2, #35) merged in (cfe3efe;
+  conflicts in `crates/dos-gateway/src/lib.rs` and `ESCALATION.md`, both appended, integrate
+  first). The merged `build` gave the minter the bare `PolicyEngine`. Fix (separate commit):
+  on `GatePath::Trusted` and in the model proxy the minter asks `ConsentEngine(policy)`; the
+  MCP proxy's pre-check on that path asks the policy alone, so the use is spent once, at the
+  minter. New API: `build_proxy_with_consent_on`, `build_model_proxy_with_consent`.
+  Red first (tests committed with the PR's wiring):
+  ```
+  test tp_consent_01_a_model_tool_call_needing_consent_is_not_signed_without_a_consent_record ... FAILED
+  test tp_consent_02_the_same_call_is_signed_once_with_a_valid_consent ... FAILED
+  test tp_consent_03_mcp_trusted_path_without_consent_never_forwards_or_signs ... ok
+  test tp_consent_04_mcp_trusted_path_spends_a_one_use_consent_exactly_once ... ok
+  test result: FAILED. 2 passed; 2 failed
+  ```
+  After the fix: `tp_consent` 4 passed (01 refused with no signed intent; 02 signed with a
+  valid consent, and the one-use consent refuses the second call).
+- **S3-2 (a) kernel.key ACL.** Windows: created with an explicit owner-only ACL (temp file,
+  `icacls /inheritance:r /grant:r *<SID>:(F)`, then the seed, then hard link), wherever the
+  home is; no ACL, no key. `tp_key_acl_01` (one ACE, the current user, `(F)`, not `(I)`; a
+  plain file in the same dir does inherit). Doc corrected (`design/trusted-path-1.md`).
+- **(b)** The stale "No red-team or verifier round yet" line is corrected.
+- **(c)** No Kani harness for mint exists; `design/trusted-path.md` now names the proptest
+  `never_signs_a_non_permitting_result` and says the harness is open work.
+- **(d) Context binding.** Decisions sign `context_digest` over the hints
+  (`dos_core::fingerprint::context_digest`, absent when there are none, so no existing
+  decision bytes or vector change: `no_hints_signs_the_same_bytes_as_decide`). The PEP
+  refuses other hints with `context_mismatch` (row 14a, before the spend). Tests:
+  `tp_context_01`, `tp_context_02`, `dos-kernel/tests/context.rs` (3, one proptest over hint
+  multisets). No conformance vector was edited.
+- **S3-1 (rt_tp1_03).** Left unchanged. The owner accepted the test as changed (same assertion,
+  approval step documented) on 2026-12-22.
+
+Gates on the merged result (b6a348b, before this doc commit):
+```
+cargo test -p dos-kernel -p dos-pep -p dos-core -p dos-gateway --no-fail-fast   TEST EXIT: 0
+cargo clippy (same crates) --all-targets -- -D warnings                          CLIPPY EXIT: 0
+cargo fmt --all --check                                                          FMT EXIT: 0
+pytest tests/docs   (27 passed)                                                  PYTEST EXIT: 0
+scripts/check-protected.sh   (protected paths: unchanged)                        PROTECTED EXIT: 0
+```
+
+### NOT covered (round 2)
+
+- An existing `kernel.key` is not re-checked on Windows: one whose ACL was widened later is
+  still used. The ACL is only tested on Windows (`#![cfg(windows)]`).
+- The MCP proxy pre-check on the trusted path does not run the consent gate, so its own
+  `ALLOW` entry can precede a minter refusal for missing consent (the call is refused and
+  audited as `refused`). A consent-required call whose policy answer is Ask still prompts a
+  human before the minter refuses it for missing consent.
+- A consent use is spent at the minter's decide, before the PEP runs: if the PEP then refuses
+  (store or audit failure), the consent is burned (the fail-closed order of `design/consent.md`).
+- No Kani harness for mint (proptest only).
+- `context_digest` binds hints only; purpose and labels are bound by the fingerprint, and the
+  gateway still proposes with an empty purpose and no labels.
