@@ -255,6 +255,11 @@ Worktree `D:\dos-wt\tp17`, base head 086533d, Windows gnu 1.96.0.
   (`tp_key_acl_r3_01`, 2 accepted and 9 rejected cases). Residual: the alias hides the
   machine part, so a domain RID-500 account would accept an `LA` entry (the local
   Administrator). The key code never writes such an entry; only tampering could.
+  A third CI run (51101816479) passed the key assertions but failed `tp_key_acl_01`'s own
+  non-vacuity premise ("a plain file in the same dir has inherited `(I)` entries"): on the
+  runner nothing is inheritable, so a plain file gets explicit SYSTEM and Administrators.
+  That check, in a test added this round (1cc154e), now asserts what holds in both places: a
+  plain file is not owner-only (caaf501). The key assertions are unchanged.
 - **(b)** The stale "No red-team or verifier round yet" line is corrected.
 - **(c)** No Kani harness for mint exists; `design/trusted-path.md` now names the proptest
   `never_signs_a_non_permitting_result` and says the harness is open work.
