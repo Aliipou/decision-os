@@ -579,3 +579,7 @@ For the owner:
    consent (E-B9): decide, and it will be done in both places.
 3. A holder or anchor revocation now needs a readable host clock. Fail closed was the
    instruction; the cost is that a host with a broken clock cannot revoke until it is fixed.
+
+**DECIDED (owner, 2026-12-22, "I allow all"):** (1) yes, the host wall clock is the ceiling
+(until signed time replaces it, LIM-CLOCK); (2) yes, cap `observe_now` by the same ceiling,
+in revocation and in consent (E-B9), as a follow-up task; (3) accepted, fail closed.
