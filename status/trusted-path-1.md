@@ -245,6 +245,16 @@ Worktree `D:\dos-wt\tp17`, base head 086533d, Windows gnu 1.96.0.
   `tp_key_acl_01`, `tp_key_acl_r2_01` (SDDL check, all platforms), `tp_key_acl_r2_02` (the
   CI condition reproduced: parent with nothing inheritable), `tp_key_acl_r2_03` (a widened
   key is refused at load; the untouched key loads).
+  A second CI run (51093121587, windows-latest) then refused every new key:
+  ```
+  ... kernel.key.2468.acl.tmp is not owner-only after restricting it (D:PAI(A;;FA;;;LA))
+  test model_proxy_end_to_end_removes_a_denied_tool_call ... FAILED
+  ```
+  The runner's user is the local built-in Administrator, which SDDL writes as the alias `LA`.
+  `owner_only_sddl` now accepts `LA` only for a `S-1-5-21-x-y-z-500` SID
+  (`tp_key_acl_r3_01`, 2 accepted and 9 rejected cases). Residual: the alias hides the
+  machine part, so a domain RID-500 account would accept an `LA` entry (the local
+  Administrator). The key code never writes such an entry; only tampering could.
 - **(b)** The stale "No red-team or verifier round yet" line is corrected.
 - **(c)** No Kani harness for mint exists; `design/trusted-path.md` now names the proptest
   `never_signs_a_non_permitting_result` and says the harness is open work.

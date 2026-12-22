@@ -205,7 +205,10 @@ pub fn dacl_sddl(path: &Path) -> Result<String, String> {
 }
 
 /// `D:<flags with P>(A;;FA;;;<sid>)` and nothing more: protected, one allow-full-control
-/// entry for `sid`, no other entry, no SACL or other section.
+/// entry for `sid`, no other entry, no SACL or other section. SDDL writes the local built-in
+/// Administrator account (`S-1-5-21-<machine>-500`) as the alias `LA` (seen on the CI runner,
+/// whose user is that account), so `LA` is accepted for a `-500` account SID. The machine part
+/// is not compared (the alias hides it).
 pub fn owner_only_sddl(sddl: &str, sid: &str) -> bool {
     let Some(rest) = sddl.strip_prefix("D:") else {
         return false;
@@ -218,7 +221,23 @@ pub fn owner_only_sddl(sddl: &str, sid: &str) -> bool {
         && flags
             .bytes()
             .all(|b| matches!(b, b'P' | b'A' | b'I' | b'R'))
-        && aces == format!("(A;;FA;;;{sid})")
+        && aces
+            .strip_prefix("(A;;FA;;;")
+            .and_then(|r| r.strip_suffix(')'))
+            .is_some_and(|who| who == sid || (who == "LA" && is_builtin_admin(sid)))
+}
+
+/// `S-1-5-21-<a>-<b>-<c>-500`: an account domain's built-in Administrator.
+fn is_builtin_admin(sid: &str) -> bool {
+    let parts: Vec<&str> = sid.split('-').collect();
+    parts.len() == 8
+        && parts.first() == Some(&"S")
+        && parts.get(1..4) == Some(&["1", "5", "21"][..])
+        && parts.last() == Some(&"500")
+        && parts
+            .iter()
+            .skip(1)
+            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// Creates `path` holding `hex` with an owner-only ACL: an empty temporary file is created,
