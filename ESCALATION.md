@@ -405,3 +405,17 @@ exists for.
 Decision needed: accept option 1 (A-FAIR stays a LIMITING ledger item), or require write-ahead
 only (the executor may run an effect only after its audit entry is durable; the reconciler is
 then limited to outcomes, not entries).
+
+**Revised 2026-12-22 (F1 revision 3, after red-team round 2): option 2, the ALARM reading, is
+now in force.** Option 1's fairness (A-FAIR) was never formalized: `eventually_audited` only
+showed that a fault-free resolving run EXISTS, and no Rust code resolves pending records
+(`dos_pep::unknown_outcomes` only lists them). The theorem now claims `Audited ∨ AlarmRaised`:
+exactly one audit entry, or an open alarm, i.e. a pending record in the durable reconciliation
+store (`Stack.audited_or_alarm`), which survives crashes (`alarm_survives_crash`), closes only by
+becoming that audit entry (`pending_until_audited`), and is visible (the store is the alarm list,
+the model of `unknown_outcomes`). `eventually_audited` is renamed `resolution_possible` and is
+documented as possibility, not liveness. New task **T-RECON**: a Rust reconciler that re-writes
+outcomes for every intent `unknown_outcomes` lists, run on startup and periodically, with a
+fairness argument; after it lands, the liveness version of E-F1-1 (option 1) returns.
+
+Decision still needed: approve T-RECON, or accept the alarm reading as final.
