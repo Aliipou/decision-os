@@ -237,11 +237,16 @@ jobs:
         if: always()
         run: |
           cd "$HOME/aeneas/backends/lean"
+          rm -f "$HOME/out/base_proof_ok"
           rc=0; lake build DosPep.Refinement > "$HOME/out/refinement.log" 2>&1 || rc=$?
           grep -vE "^(✔|info:)" "$HOME/out/refinement.log" | tail -200
           echo "refinement build exit: $rc" | tee -a "$GITHUB_STEP_SUMMARY"
           hrc=0; python3 "$GITHUB_WORKSPACE/verif/pep-refine/no_holes.py" DosPep/*.lean pepmodel/*.lean || hrc=$?
           echo "hole check exit: $hrc" | tee -a "$GITHUB_STEP_SUMMARY"
+          # a sorry is only a warning to lake: count it as a failure too
+          if grep -q "declaration uses 'sorry'" "$HOME/out/refinement.log"; then echo "sorry in build: FAIL" | tee -a "$GITHUB_STEP_SUMMARY"; rc=1; fi
+          # the mutant step counts kills ONLY against a base proof that built cleanly in THIS run
+          if [ "$rc" = 0 ] && [ "$hrc" = 0 ]; then echo ok > "$HOME/out/base_proof_ok"; fi
           test "$rc" = 0 && test "$hrc" = 0
       - name: Axioms (only propext, Classical.choice, Quot.sound)
         if: always()
@@ -261,9 +266,10 @@ jobs:
             done
           } > Ax.lean
           lake env lean Ax.lean 2>&1 | tee "$HOME/out/axioms.log" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$(grep -c "depends on axioms\|does not depend on any axioms" "$HOME/out/axioms.log")" != 22 ]; then rm -f "$HOME/out/base_proof_ok"; fi
           test "$(grep -c "depends on axioms\|does not depend on any axioms" "$HOME/out/axioms.log")" = 22
           if grep -E "depends on axioms" "$HOME/out/axioms.log" | grep -vE "\[(propext|Classical\.choice|Quot\.sound)(, (propext|Classical\.choice|Quot\.sound))*\]$"; then
-            echo "non-standard axiom" >&2; exit 1; fi
+            echo "non-standard axiom" >&2; rm -f "$HOME/out/base_proof_ok"; exit 1; fi
       - name: leanchecker re-checks the kernel terms (the checker shipped in the Lean toolchain)
         if: always()
         run: |
@@ -288,20 +294,36 @@ jobs:
         run: |
           set +e   # a failing lake build is the expected outcome for a mutant; never abort the loop
           cd "$HOME/aeneas/backends/lean"
+          # a mutant's failing build proves nothing unless the SAME proof built cleanly on the shipped
+          # code in this run (round 2 counted kills while the base proof itself failed)
+          if [ ! -f "$HOME/out/base_proof_ok" ]; then
+            echo "mutants NOT evaluated: the base proof did not build cleanly in this run, so a failing mutant build proves nothing" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
           count_sorry() { if [ -f "$1" ]; then grep -c '\bsorry\b' "$1"; true; else echo missing; fi; }
           killed=0; n=0
           for v in $(python3 "$GITHUB_WORKSPACE/verif/pep-refine/mutate.py" --list); do
             n=$((n+1))
+            # the mutant's Refinement.lean must be the base proof, only renamed (DosPep. -> Mut_v.)
+            if ! diff <(sed "s/Mut_$v\./DosPep./g" "Mut_$v/Refinement.lean") DosPep/Refinement.lean > /dev/null; then
+              echo "mutant $v: INVALID (its Refinement.lean is not the base proof)" | tee -a "$GITHUB_STEP_SUMMARY"; continue; fi
             # a kill counts only if the mutant extracted cleanly and its translation typechecks
             s=$(count_sorry "Mut_$v/Funs.lean")
             lake build "Mut_$v.Funs" > "$HOME/out/mut_${v}_funs.log" 2>&1; frc=$?
             lake build "Mut_$v.Refinement" > "$HOME/out/mut_$v.log" 2>&1; rc=$?
+            # where the proof breaks: the first error inside the mutant's own Refinement.lean (the base
+            # proof, the same file, has no error anywhere, so any such location is one the base passes)
+            loc=$(grep -m1 -oE "error: Mut_$v/Refinement\.lean:[0-9]+:[0-9]+" "$HOME/out/mut_$v.log" | sed 's/^error: //')
             if [ "$s" != 0 ] || [ "$frc" != 0 ]; then echo "mutant $v: INVALID (sorry=$s, Funs typecheck exit $frc)" | tee -a "$GITHUB_STEP_SUMMARY"
-            elif [ "$rc" != 0 ]; then killed=$((killed+1)); echo "mutant $v: proof FAILS (killed): $(grep -m1 'error' "$HOME/out/mut_$v.log" | cut -c1-160)" | tee -a "$GITHUB_STEP_SUMMARY"
+            elif [ "$rc" != 0 ] && [ -n "$loc" ]; then
+              line=${loc#*:}; line=${line%%:*}
+              thm=$(head -n "$line" "Mut_$v/Refinement.lean" | grep -E '^(theorem|lemma) ' | tail -1 | awk '{print $2}')
+              killed=$((killed+1)); echo "mutant $v: KILLED at $loc (in \`$thm\`): $(grep -m1 -A1 "error: Mut_$v/Refinement" "$HOME/out/mut_$v.log" | tail -1 | cut -c1-120)" | tee -a "$GITHUB_STEP_SUMMARY"
+            elif [ "$rc" != 0 ]; then echo "mutant $v: build failed OUTSIDE its Refinement.lean: INVALID, not a kill" | tee -a "$GITHUB_STEP_SUMMARY"
             else echo "mutant $v: proof still builds (SURVIVED)" | tee -a "$GITHUB_STEP_SUMMARY"; fi
           done
           echo "lean mutants killed $killed/$n" | tee -a "$GITHUB_STEP_SUMMARY"
-          test "$killed" = "$n"
+          test "$n" -gt 0 && test "$killed" = "$n"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -352,7 +374,7 @@ jobs:
           done
           git diff --exit-code crates/dos-pep/src/gate.rs || exit 1
           echo "verus mutants killed $killed/$n" | tee -a "$GITHUB_STEP_SUMMARY"
-          test "$killed" = "$n"
+          test "$n" -gt 0 && test "$killed" = "$n"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

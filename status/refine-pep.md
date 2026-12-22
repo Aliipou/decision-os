@@ -48,6 +48,32 @@ these. Local: PepTable 0 errors; 18 theorems, axioms only propext / Quot.sound /
 Classical.choice. The in-memory high-water clock (restart replay) is outside this layer's proof:
 the theorems take the clock value `now` as given, and the Rust side is checked separately.
 
+## Round 3 (2026-12-22): CI run 51093953033 on 5327f33
+
+tests, verus (15/15 mutants) and model are green in CI. `Refinement.lean` elaborated for the first
+time: 13 errors. The Lean mutant step reported "killed" for every mutant while the base proof
+itself failed, so those kills were **vacuous** (most mutants failed at the base's own error,
+line 158). Fixes:
+- 158 (max recursion): `simp [List.drop_eq_getElem_cons hlt]` keeps rewriting `drop`. The lemma
+  is now used as a term, as in the chain layer's passing proof; the loop step uses `rw [hx]` and
+  `bind_tc_ok`.
+- 206 (`generalize` not type correct): tuple binds `let (a, b) ← ..` stayed as
+  `match (x, y) with ..` after `simp only`, so the effective verdict was not visible.
+  `bind_tc_ok` plus `dsimp only` now reduce them first (the chain layer's approach). The probe
+  now tests both reductions.
+- 263, 287, 352: `rfl` after a closing `rw`; `(absF f).signed` vs `absV f.signed`
+  (rewritten by an rfl lemma); `by cases hv, hsd.2` parsed as one tactic (now parenthesized).
+- 387, 407: `Slice.mk` is not (list, proof) in this Aeneas. The witnesses now take a slice whose
+  contents a hypothesis fixes; the probe prints `Slice` and tries closed slices for round 4.
+- Mutant gating (chain-layer pattern): kills count only if `base_proof_ok` was written in the
+  same run. The marker needs a clean base build, no `sorry` warning, a clean hole check and 22
+  standard-axiom reports. Each mutant's Refinement.lean must equal the base proof up to the
+  library rename. A kill must be an error inside `Mut_<v>/Refinement.lean`; it is reported with
+  line:col and the theorem it is in. Since the base file has no error, any such location is one
+  the base proof passes. An empty mutant list fails the step (0/0 no longer passes; Verus too).
+  Simulated locally with stub `lake`: kill, outside-failure, survivor, tampered-proof and
+  no-marker cases all classified correctly.
+
 ## Evidence (local)
 
 Tests (`cargo +1.96.0-x86_64-pc-windows-gnu test -p dos-pep -- --nocapture`, target dir on C:

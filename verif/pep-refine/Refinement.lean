@@ -154,10 +154,13 @@ theorem fold_evaluators_spec (a : RV) (evs : Slice RV) :
       rw [if_pos hc]
       obtain ⟨x, hx, hxv⟩ := eq_ok_of_spec (Slice.index_usize_spec evs i hlt)
       obtain ⟨i2, hi2, hi2v⟩ := eq_ok_of_spec (Usize.add_spec (x := i) (y := 1#usize) (by scalar_tac))
-      have hdrop : evs.val.drop i.val = evs.val[i.val] :: evs.val.drop (i.val + 1) := by
-        simp [List.drop_eq_getElem_cons hlt]
+      have hdrop : evs.val.drop i.val = evs.val[i.val] :: evs.val.drop (i.val + 1) :=
+        List.drop_eq_getElem_cons hlt
       have hxe : x = evs.val[i.val] := hxv
-      simp only [hx, bind_ok, meet_eq, is_limit_eq, hi2]
+      rw [hx]
+      simp only [bind_ok, bind_tc_ok, meet_eq, is_limit_eq]
+      try dsimp only
+      simp only [hi2, bind_ok, bind_tc_ok]
       cases lim <;> simp only [bind_ok, Bool.false_eq_true, if_false, if_true, WP.spec_ok] <;>
         refine ⟨⟨by scalar_tac, ?_⟩, by scalar_tac⟩ <;>
         rw [← hinv, hdrop, List.map_cons, foldModel_cons, ← hxe, hi2v] <;> simp
@@ -189,7 +192,7 @@ theorem fold_evaluators_eq (a : RV) (evs : Slice RV) :
     otherwise leave it unchanged for the next case split. -/
 macro "close_or_skip" : tactic =>
   `(tactic| first
-    | (simp [*, out, K, Pep.permitting, PepTable.spendWorld]; done)
+    | ((try dsimp only); simp [*, out, K, Pep.permitting, PepTable.spendWorld, bind_tc_ok]; done)
     | skip)
 
 theorem admit_eq (w : W) (f : gate.Facts) (auth : RV) (evs : Slice RV) (now : Std.I64) :
@@ -198,8 +201,14 @@ theorem admit_eq (w : W) (f : gate.Facts) (auth : RV) (evs : Slice RV) (now : St
   obtain ⟨signed, token, issued_at, expires_at, capability, epoch, contain_ok, has_transformed,
     payload⟩ := f
   unfold gate.admit
-  simp only [fold_evaluators_eq, bind_ok, meet_eq, is_defer_eq, permits_eq, is_contain_eq,
-    is_limit_eq, absV_toV, ports]
+  simp only [fold_evaluators_eq, bind_ok, bind_tc_ok, ports]
+  -- `let (a, b) ← m` leaves `match (x, y) with | (a, b) => ..` after the bind is reduced
+  try dsimp only
+  simp only [bind_ok, bind_tc_ok, meet_eq, is_defer_eq, permits_eq, is_contain_eq, is_limit_eq,
+    absV_toV]
+  try dsimp only
+  try simp only [bind_ok, bind_tc_ok, absV_toV]
+  try dsimp only
   simp only [PepTable.table, PepTable.tail, absF, Pep.final]
   -- The effective verdict, the LIMIT flags and the I/O answers become case variables, so that
   -- every test in both the code and the table is decided by a case and closes by evaluation.
@@ -253,14 +262,14 @@ theorem admit_eq (w : W) (f : gate.Facts) (auth : RV) (evs : Slice RV) (now : St
   all_goals cases hs : w.store
   all_goals close_or_skip
   all_goals by_cases ht : (Pep.trySpend w.spent w.id e.val).2 = true
-  all_goals simp [*, out, K, Pep.permitting, PepTable.spendWorld]
+  all_goals ((try dsimp only); simp [*, out, K, Pep.permitting, PepTable.spendWorld, bind_tc_ok])
 
 /-! ## (3) The PepOblig facts, stated directly on the extracted code -/
 
 /-- Never panics, never diverges, for every world and every input. -/
 theorem admit_total (w : W) (f : gate.Facts) (auth : RV) (evs : Slice RV) (now : Std.I64) :
     ∃ r w', gate.admit ports w f auth evs now = ok (r, w') :=
-  ⟨_, _, by rw [admit_eq]; rfl⟩
+  ⟨_, _, by rw [admit_eq]; try rfl⟩
 
 /-- Refinement, both directions: the shipped gate grants (`Ok v`) iff every row before the spend
     passes and the Pep model's step at the PEP clock grants the spend; `v` is `Pep.final`. -/
@@ -274,6 +283,8 @@ theorem admit_grant_iff (w : W) (f : gate.Facts) (auth : RV) (evs : Slice RV) (n
   rw [admit_eq] at h
   have h' := Result.ok_injective h
   have key := PepTable.table_grant_iff K (fun m => m.val) w (absF f) (absV auth) (evs.val.map absV) now.val (absV v)
+  have hfs : (absF f).signed = absV f.signed := rfl
+  rw [hfs] at key
   generalize ht : PepTable.table K (fun m => m.val) w (absF f) (absV auth) (evs.val.map absV) now.val = t at h' key
   obtain ⟨t1, t2⟩ := t
   cases t1 with
@@ -349,7 +360,7 @@ theorem admit_store_down (w : W) (f : gate.Facts) (auth : RV) (evs : Slice RV) (
   obtain ⟨t1, t2⟩ := t
   cases t1 with
   | ok u => exact absurd rfl (hsd.1 u)
-  | error c => exact ⟨_, _, rfl, fun v hv => by cases hv, hsd.2⟩
+  | error c => exact ⟨_, _, rfl, fun v hv => (by cases hv), hsd.2⟩
 
 /-- `Pep.held_refuses` on the shipped code: a held (or expired) token is never granted. -/
 theorem admit_held_refuses (w : W) (f : gate.Facts) (auth : RV) (evs : Slice RV) (now : Std.I64)
@@ -380,34 +391,36 @@ theorem admit_keeps_held (w : W) (f : gate.Facts) (auth : RV) (evs : Slice RV) (
 /-! ## Non-vacuity on the extracted code: one world, a grant, then the replay refused -/
 
 theorem witness_permit_then_replay (f : gate.Facts) (now : Std.I64) (e : Std.I64)
+    (none_evs : Slice RV) (hnone : none_evs.val = [])
     (hs : f.signed = .Allow) (ht : f.token = none) (hi : f.issued_at.val ≤ now.val)
     (he : f.expires_at = some e) (hlt : now.val < e.val) (hc : f.capability = none)
     (hep : f.epoch.val = 0) (hp : f.payload = none) :
     let w0 : W := ⟨[], 1, .up, some false, some 0#u64, true, []⟩
-    (∃ w1, gate.admit ports w0 f .Allow (Slice.mk [] (by simp)) now = ok (.Ok .Allow, w1) ∧
-      ∃ w2, gate.admit ports w1 f .Allow (Slice.mk [] (by simp)) now = ok (.Err .AlreadySpent, w2)) := by
+    (∃ w1, gate.admit ports w0 f .Allow none_evs now = ok (.Ok .Allow, w1) ∧
+      ∃ w2, gate.admit ports w1 f .Allow none_evs now = ok (.Err .AlreadySpent, w2)) := by
   intro w0
   rw [admit_eq]
   have hni : ¬ now.val < f.issued_at.val := by omega
   have hnl : ¬ e.val ≤ now.val := by omega
   refine ⟨_, ?_, ?_⟩
-  · simp [PepTable.table, PepTable.tail, absF, hs, ht, hni, he, hnl, hc, hep, hp, w0, absV, Pep.final,
+  · simp [PepTable.table, PepTable.tail, absF, hnone, hs, ht, hni, he, hnl, hc, hep, hp, w0, absV, Pep.final,
       Pep.composeWith, Pep.meet, Pep.rank, Pep.permitting, PepTable.anyLimit, Pep.trySpend, Pep.present,
       out, toV]
-    rfl
+    try rfl
   · rw [admit_eq]
     refine ⟨_, ?_⟩
-    simp [PepTable.table, PepTable.tail, PepTable.spendWorld, absF, hs, ht, hni, he, hnl, hc, hep, hp,
+    simp [PepTable.table, PepTable.tail, PepTable.spendWorld, absF, hnone, hs, ht, hni, he, hnl, hc, hep, hp,
       w0, absV, Pep.final, Pep.composeWith, Pep.meet, Pep.rank, Pep.permitting, PepTable.anyLimit,
       Pep.trySpend, Pep.present, out, K]
-    rfl
+    try rfl
 
 /-- Deny witness: a live DENY evaluator refuses an otherwise valid ALLOW decision. -/
-theorem witness_deny (w : W) (f : gate.Facts) (now : Std.I64) (hs : f.signed = .Allow) :
-    ∃ w', gate.admit ports w f .Allow (Slice.mk [.Deny] (by simp)) now = ok (.Err .VerdictDeny, w') := by
+theorem witness_deny (w : W) (f : gate.Facts) (now : Std.I64) (hs : f.signed = .Allow)
+    (deny_evs : Slice RV) (hdeny : deny_evs.val = [dos_core.verdict.Verdict.Deny]) :
+    ∃ w', gate.admit ports w f .Allow deny_evs now = ok (.Err .VerdictDeny, w') := by
   rw [admit_eq]
   refine ⟨_, ?_⟩
-  simp [PepTable.table, absF, hs, absV, Pep.final, Pep.composeWith, Pep.meet, Pep.rank, Pep.permitting,
+  simp [PepTable.table, absF, hdeny, hs, absV, Pep.final, Pep.composeWith, Pep.meet, Pep.rank, Pep.permitting,
     out, K]
 
 end dos_pep.refine

@@ -28,3 +28,17 @@ open Aeneas Aeneas.Std Result dos_pep
 #check @Aeneas.Std.Result.match.isOk
 #check @Aeneas.Std.Result.ok_injective
 #check @PepTable.table_grant_iff
+-- round 3: the Slice constructor (for closed witnesses), the typeclass-bind lemma, and how a
+-- tuple pattern `let (a, b) <- ok (x, y)` reduces (simp only vs dsimp only)
+#print Aeneas.Std.Slice
+#check @Aeneas.Std.bind_tc_ok
+example : ∃ s : Slice dos_core.verdict.Verdict, s.val = [] := ⟨⟨[], by simp⟩, rfl⟩
+example : ∃ s : Slice dos_core.verdict.Verdict, s.val = [dos_core.verdict.Verdict.Deny] :=
+  ⟨⟨[dos_core.verdict.Verdict.Deny], by simp⟩, rfl⟩
+example (a : Bool) (b : Nat) :
+    (do let (x, y) ← (ok (a, b) : Result (Bool × Nat)); ok (x, y + 1)) = ok (a, b + 1) := by
+  simp only [bind_tc_ok, bind_ok]
+example (a : Bool) (b : Nat) :
+    (do let (x, y) ← (ok (a, b) : Result (Bool × Nat)); ok (x, y + 1)) = ok (a, b + 1) := by
+  simp only [bind_tc_ok, bind_ok]; dsimp only
+
