@@ -54,8 +54,29 @@ jobs:
         env:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo -E
         run: cargo test -p dos-exec --locked --test os_boundary_capability -- --ignored --test-threads=1 --nocapture
-      - name: Red-team RT37 (PR #37), as root, unchanged
+      - name: Red-team RT37 v2 (deterministic replacement of the racy v1, which stays in the repo unrun), as root, unchanged
         if: ${{ !cancelled() }}
         env:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo -E
-        run: cargo test -p dos-exec --locked --test rt37_unix_socket -- --ignored --test-threads=1 --nocapture
+        run: cargo test -p dos-exec --locked --test rt37_unix_socket_v2 -- --ignored --test-threads=1 --nocapture
+      - name: Red-team RT37b probe (socketpair and /proc give no route out), as root, unchanged
+        if: ${{ !cancelled() }}
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo -E
+        run: cargo test -p dos-exec --locked --test rt37b_socketpair_and_proc_probe -- --ignored --test-threads=1 --nocapture
+      - name: Red-team RT37b findings 1-4 (fd TOCTOU, stderr bound, supplementary gid, uid lockout), as root, unchanged
+        if: ${{ !cancelled() }}
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo -E
+        run: |
+          set -e
+          fail=0
+          for t in rt37b_fd_check_toctou rt37b_stderr_unbounded_line rt37b_gid_supplementary rt37b_uid_lockout; do
+            echo "::group::$t"
+            cargo test -p dos-exec --locked --test "$t" -- --ignored --test-threads=1 --nocapture || { echo "FAILED: $t"; fail=1; }
+            echo "::endgroup::"
+          done
+          exit $fail
+      - name: Red-team RT37b-5 (stderr sanitiser, Cf/bidi/tag characters), unchanged
+        if: ${{ !cancelled() }}
+        run: cargo test -p dos-exec --locked --test rt37b_stderr_bidi_alm -- --nocapture
