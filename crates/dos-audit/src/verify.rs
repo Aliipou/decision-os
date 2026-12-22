@@ -7,7 +7,7 @@ use dos_core::canon::{self, Value};
 use dos_core::sign::{Domain, Kid, Signature, VerifyingKey};
 use dos_core::store::KeyStore;
 
-use crate::anchor::{Head, read_anchor_file};
+use crate::anchor::{Head, parse_anchor};
 use crate::entry::{GENESIS, hash_of, legacy_hash_of, seq_field, signing_bytes, str_field};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,12 +112,17 @@ pub fn verify_file_locked(
     lock_path: &Path,
     opts: &VerifyOptions<'_>,
 ) -> Result<Verified, VerifyError> {
-    read_consistent(lock_path, || {
-        let bytes = std::fs::read(path).map_err(|_| VerifyError {
-            line: None,
-            kind: VerifyErrorKind::Io,
-        })?;
-        verify_bytes(&bytes, opts)
+    verify_consistent(
+        lock_path,
+        || read_file(path),
+        |bytes| verify_bytes(&bytes, opts),
+    )
+}
+
+fn read_file(path: &Path) -> Result<Vec<u8>, VerifyError> {
+    std::fs::read(path).map_err(|_| VerifyError {
+        line: None,
+        kind: VerifyErrorKind::Io,
     })
 }
 
@@ -139,12 +144,26 @@ pub fn verify_file_with_anchor_file_locked(
     lock_path: &Path,
     opts: VerifyOptions<'_>,
 ) -> Result<Verified, VerifyError> {
-    read_consistent(lock_path, || {
-        let anchor = read_anchor_file(anchor_path, opts.keys, opts.now_unix_ms)?;
-        let bytes = std::fs::read(path).map_err(|_| VerifyError {
-            line: None,
-            kind: VerifyErrorKind::Io,
-        })?;
+    // Under the lock only the bytes are read; checking them (signatures, hashes) happens
+    // after it is released, so a verifier never holds up a writer for longer than a read.
+    let read = || {
+        let anchor = match std::fs::read(anchor_path) {
+            Ok(b) => Some(b),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => {
+                return Err(VerifyError {
+                    line: None,
+                    kind: VerifyErrorKind::Io,
+                });
+            }
+        };
+        Ok((anchor, read_file(path)?))
+    };
+    let check = |(anchor, bytes): (Option<Vec<u8>>, Vec<u8>)| {
+        let anchor = match anchor {
+            Some(a) => Some(parse_anchor(&a, opts.keys, opts.now_unix_ms)?),
+            None => None,
+        };
         let with_anchor = VerifyOptions {
             keys: opts.keys,
             now_unix_ms: opts.now_unix_ms,
@@ -159,7 +178,8 @@ pub fn verify_file_with_anchor_file_locked(
             });
         }
         Ok(v)
-    })
+    };
+    verify_consistent(lock_path, read, check)
 }
 
 /// A shared lock on a writers' lock file, released on drop.
@@ -181,23 +201,30 @@ impl Drop for SharedLock {
     }
 }
 
-/// Runs `read` while no writer holds `lock_path`, so it sees whole appends only. Writers
-/// create the lock file before they write, so with no lock file at the start there was no
-/// writer yet; if one appeared during the read and the read saw a partial line, the read
-/// is repeated under the lock. A lock that cannot be taken leaves the read unlocked, as
-/// before (a possible false alarm, never a missed one).
-fn read_consistent<T>(
+/// Runs `read` while no writer holds `lock_path`, so it sees whole appends only, then
+/// `check` on what it read, with the lock released. Writers create the lock file before
+/// they write, so with no lock file at the start there was no writer yet; if one appeared
+/// during the read and `check` found a partial line, the read is repeated under the lock.
+/// A lock that cannot be taken leaves the read unlocked, as before (a possible false
+/// alarm, never a missed one).
+fn verify_consistent<T, V>(
     lock_path: &Path,
     read: impl Fn() -> Result<T, VerifyError>,
-) -> Result<T, VerifyError> {
-    if let Some(_held) = SharedLock::take(lock_path) {
-        return read();
-    }
-    let r = read();
-    if matches!(&r, Err(e) if e.kind == VerifyErrorKind::PartialLine)
-        && let Some(_held) = SharedLock::take(lock_path)
-    {
-        return read();
+    check: impl Fn(T) -> Result<V, VerifyError>,
+) -> Result<V, VerifyError> {
+    let (was_locked, got) = {
+        let held = SharedLock::take(lock_path);
+        (held.is_some(), read()?)
+    };
+    let r = check(got);
+    if !was_locked && matches!(&r, Err(e) if e.kind == VerifyErrorKind::PartialLine) {
+        let again = {
+            let Some(_held) = SharedLock::take(lock_path) else {
+                return r;
+            };
+            read()?
+        };
+        return check(again);
     }
     r
 }
