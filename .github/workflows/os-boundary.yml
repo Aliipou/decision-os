@@ -1,0 +1,102 @@
+name: os-boundary
+
+# MEDIATION-01 (design/os-boundary.md): a real tool process under the Linux OS boundary
+# tries every effect it must not have, on a real kernel. The privileged tests need root
+# (separate uid, network namespace), so they are #[ignore] in the normal matrix and run
+# here through sudo. The refusal tests run unprivileged first.
+on:
+  push:
+    branches: [main, task/os-boundary]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    name: OS boundary (ubuntu, real kernel)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install the pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@9bdad043e88c75890e36ad3bbc8d27f0090dd609
+      - name: Kernel, LSMs and sysctls the boundary relies on
+        run: |
+          uname -a
+          echo "LSMs: $(cat /sys/kernel/security/lsm)"
+          for k in kernel.yama.ptrace_scope fs.protected_hardlinks fs.protected_symlinks \
+                   kernel.apparmor_restrict_unprivileged_userns kernel.unprivileged_userns_clone; do
+            sysctl "$k" 2>/dev/null || echo "$k: n/a"
+          done
+      - name: Build
+        run: cargo test -p dos-exec --locked --no-run
+      - name: Unit tests of the boundary
+        run: cargo test -p dos-exec --locked --lib boundary -- --nocapture
+      - name: Refusals, unprivileged (no tool process may run)
+        if: ${{ !cancelled() }}
+        run: cargo test -p dos-exec --locked --test os_boundary_refuse -- --nocapture
+      - name: Refusals of tool uids and gids, unprivileged
+        if: ${{ !cancelled() }}
+        run: cargo test -p dos-exec --locked --test os_boundary_refuse_ids -- --nocapture
+      - name: Trusted launcher (dos-confine-launch), unprivileged and as root
+        if: ${{ !cancelled() }}
+        run: |
+          set -e
+          echo "RLIMIT_NOFILE soft/hard: $(ulimit -Sn)/$(ulimit -Hn); as root: $(sudo sh -c 'ulimit -Sn; ulimit -Hn' | tr '\n' '/')"
+          cargo test -p dos-exec --locked --test confine_launch -- --nocapture
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo -E" cargo test -p dos-exec --locked --test confine_launch -- --nocapture
+      - name: Stderr bound and sanitiser, checked against the runner's Unicode database
+        if: ${{ !cancelled() }}
+        run: |
+          python3 -I -c 'import unicodedata; print("unicodedata", unicodedata.unidata_version)'
+          python3 -I -c '
+          import unicodedata as u
+          for c in range(0x110000):
+              k = u.category(chr(c))
+              if k in ("Cc", "Cf", "Zl", "Zp", "Co") or (k == "Zs" and c != 0x20):
+                  print("%x" % c)
+          ' > "$RUNNER_TEMP/ucd-escape.txt"
+          wc -l "$RUNNER_TEMP/ucd-escape.txt"
+          DOS_UCD_ESCAPE="$RUNNER_TEMP/ucd-escape.txt" cargo test -p dos-exec --locked --test stderr_unicode_cf --test stderr_relay_bound --test tool_stderr -- --nocapture
+      - name: Boundary, as root (one real child per attack, with unconfined controls)
+        if: ${{ !cancelled() }}
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo -E
+        run: cargo test -p dos-exec --locked --test os_boundary_linux -- --ignored --test-threads=1 --nocapture
+      - name: Capability channel (RT37 round 2), as root
+        if: ${{ !cancelled() }}
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo -E
+        run: cargo test -p dos-exec --locked --test os_boundary_capability -- --ignored --test-threads=1 --nocapture
+      - name: Red-team RT37 v2 (deterministic replacement of the racy v1, which stays in the repo unrun), as root, unchanged
+        if: ${{ !cancelled() }}
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo -E
+        run: cargo test -p dos-exec --locked --test rt37_unix_socket_v2 -- --ignored --test-threads=1 --nocapture
+      - name: Red-team RT37b probe (socketpair and /proc give no route out), as root, unchanged
+        if: ${{ !cancelled() }}
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo -E
+        run: cargo test -p dos-exec --locked --test rt37b_socketpair_and_proc_probe -- --ignored --test-threads=1 --nocapture
+      - name: Red-team RT37b findings 1-4 (fd TOCTOU, stderr bound, supplementary gid, uid lockout), as root, unchanged
+        if: ${{ !cancelled() }}
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo -E
+        run: |
+          set -e
+          fail=0
+          for t in rt37b_fd_check_toctou rt37b_stderr_unbounded_line rt37b_gid_supplementary rt37b_uid_lockout; do
+            echo "::group::$t"
+            cargo test -p dos-exec --locked --test "$t" -- --ignored --test-threads=1 --nocapture || { echo "FAILED: $t"; fail=1; }
+            echo "::endgroup::"
+          done
+          exit $fail
+      - name: Red-team RT37b-5 (stderr sanitiser, Cf/bidi/tag characters), unchanged
+        if: ${{ !cancelled() }}
+        run: cargo test -p dos-exec --locked --test rt37b_stderr_bidi_alm -- --nocapture

@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 pub mod approvals;
+pub mod boundary;
 pub mod core_audit;
 pub mod decision;
 pub mod launch;
