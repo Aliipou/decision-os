@@ -194,6 +194,10 @@ R8: informed = `rendering`; competent = `person`; voluntary = the consent channe
 owner's own device, rate limited, and the proposal came from the owner's side when a power gap
 is declared.
 
+Consent v2 (`spec/consent-v2.md`) refines `valid_consent` with the full record: rendering
+recomputed by the kernel (WYSIWYS), typed disclosure manifest, right class, capacity, term,
+future-only revocation, fraud and duress.
+
 ### 4.6 Effects and affected owners (F6)
 
 Every action's effects come from a signed connector manifest. Without `effects_known(A)`,

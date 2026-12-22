@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 mod approvals;
+pub mod consent;
 mod engine;
 
 use std::path::{Path, PathBuf};
@@ -15,6 +16,10 @@ use dos_decision::{GatewayPolicy, parse_policy};
 use dos_exec::{CoreAudit, Proxy};
 
 pub use approvals::FileApprovals;
+pub use consent::{
+    ClockRefused, ConsentBackend, ConsentEngine, ConsentRequirements, FileUseLog, HighWaterClock,
+    MAX_CLOCK_SKEW_MS, MemoryConsent, Requirement, RequirementTable,
+};
 pub use engine::{PolicyEngine, to_py};
 
 /// Everything a gateway proxy needs.
@@ -70,6 +75,23 @@ impl GatewaySettings {
 /// Builds the proxy: policy engine, signed audit, approvals. `Err` (the log cannot be opened)
 /// means no proxy, so nothing runs without an audit trail.
 pub fn build_proxy(s: GatewaySettings) -> Result<Proxy, String> {
+    build(s, None)
+}
+
+/// The consent gate wiring: attested requirements and the consent service's backend.
+pub struct ConsentWiring {
+    pub requirements: Arc<dyn ConsentRequirements>,
+    pub backend: Arc<dyn ConsentBackend>,
+}
+
+/// As [`build_proxy`], with the consent gate (consent v2) in the decision path: a call whose
+/// requirements need consent runs only with a valid consent record, whatever the policy
+/// says (`design/consent.md`).
+pub fn build_proxy_with_consent(s: GatewaySettings, c: ConsentWiring) -> Result<Proxy, String> {
+    build(s, Some(c))
+}
+
+fn build(s: GatewaySettings, consent: Option<ConsentWiring>) -> Result<Proxy, String> {
     let mut sink = FileSink::open(&s.audit, &s.secret).map_err(|e| {
         format!(
             "cannot open the audit log {}: {}",
@@ -87,12 +109,21 @@ pub fn build_proxy(s: GatewaySettings) -> Result<Proxy, String> {
         }
         Err(e) => (Err(e), Duration::from_secs(1)),
     };
+    let client = s.client.clone();
     let mut engine = PolicyEngine::from_loaded(policy, s.client);
     if let Some(l) = s.learned {
         engine = engine.with_learned_file(l);
     }
-    let mut proxy =
-        Proxy::new(Arc::new(engine), &s.server_name).with_audit(Arc::new(CoreAudit::new(sink)));
+    let engine: Arc<dyn dos_exec::DecisionEngine> = match consent {
+        None => Arc::new(engine),
+        Some(c) => Arc::new(ConsentEngine::new(
+            Arc::new(engine),
+            c.requirements,
+            c.backend,
+            client,
+        )),
+    };
+    let mut proxy = Proxy::new(engine, &s.server_name).with_audit(Arc::new(CoreAudit::new(sink)));
     if let Some(dir) = s.approvals {
         proxy = proxy.with_approvals(Arc::new(FileApprovals::new(dir, ask_timeout)));
     }
