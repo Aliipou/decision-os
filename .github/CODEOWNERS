@@ -10,3 +10,10 @@
 /.github/workflows/protected.yml @Aliipou
 /spec/MODEL.md                   @Aliipou
 /spec/INVARIANT_MAP.md           @Aliipou
+# Proof gates (owner-approved 2026-12-22): changing what CI accepts as proved needs Ali.
+/formal/theorem-floors.txt                   @Aliipou
+/formal/axiom-allowlist.txt                  @Aliipou
+/formal/tlc-invariants.txt                   @Aliipou
+/scripts/proof-gates/                        @Aliipou
+/.github/workflows/formal.yml                @Aliipou
+/.github/workflows/oracle-sluicegate-formal.yml @Aliipou
