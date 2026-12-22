@@ -140,6 +140,18 @@ fn the_only_inherited_descriptors_are_the_pep_channel() {
         .spawn(&g.probe, &args(&["sleep", "3"]))
         .expect("boundary spawn");
     let pid = c.child.id();
+    // Between fork and execve the child still holds std's close-on-exec error pipe: look
+    // only once the probe image runs (its cmdline is the probe's argv).
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while !std::fs::read(format!("/proc/{pid}/cmdline"))
+        .unwrap_or_default()
+        .windows(5)
+        .any(|w| w == b"sleep")
+    {
+        assert!(std::time::Instant::now() < deadline, "the probe never ran");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(100));
     let mut fds: Vec<(u32, String)> = std::fs::read_dir(format!("/proc/{pid}/fd"))
         .unwrap()
         .map(|e| {
@@ -147,7 +159,8 @@ fn the_only_inherited_descriptors_are_the_pep_channel() {
             let n: u32 = e.file_name().to_str().unwrap().parse().unwrap();
             (
                 n,
-                std::fs::read_link(e.path()).unwrap().display().to_string(),
+                std::fs::read_link(e.path())
+                    .map_or_else(|err| format!("<{err}>"), |t| t.display().to_string()),
             )
         })
         .collect();

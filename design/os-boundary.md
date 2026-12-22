@@ -11,9 +11,43 @@ everything it starts) runs, it can do anything its OS identity can do. String ch
 confined tool process **physically cannot** cause an effect except through the PEP channel,
 because the kernel refuses it, not because a string matched.
 
-The PEP channel is the tool's stdin/stdout pipes to `dos_exec::Proxy` (every `tools/call` is
-gated there) and its stderr, which the proxy reads and re-emits with a prefix. There is no
-TCP or socket exit: the tool cannot reach the gateway's approvals UI on 127.0.0.1, which
+### Capability channel (round 2, RT37-1)
+
+Round 1 claimed "there is no TCP or socket exit". That was wrong: the seccomp filter allowed
+`socket(AF_UNIX)` + `connect`, a network namespace scopes only abstract `AF_UNIX` names, and
+Landlock cannot refuse `connect()` to a pathname socket before ABI 9 (CI kernel: ABI 8). A
+confined tool connected to a world-connectable gateway socket (red-team test
+`rt37_unix_socket.rs`, run 50969208036: "confined output: OK CONNECTED").
+
+Round 2 removes the ambient authority instead of filtering names. **The tool cannot create,
+accept, receive or use a socket of any family**: seccomp refuses `socket`, `socketpair`,
+`connect`, `bind`, `listen`, `accept`, `accept4`, `send*`, `recv*`, `shutdown`,
+`get/setsockopt`, `getsockname`, `getpeername` with `EPERM`. A tool that needs a socket API
+gets `EPERM`. Its only channel to the PEP is an explicitly granted capability:
+
+| fd | Direction | What |
+|---|---|---|
+| 0 | gateway -> tool | requests (MCP JSON-RPC lines from `dos_exec::Proxy`) |
+| 1 | tool -> gateway | replies; every `tools/call` is gated by the proxy |
+| 2 | tool -> gateway | log lines, re-emitted by the gateway as `[tool <server>] ...` with every control character, bidi control and line separator escaped (`proxy::tool_stderr_line`) |
+
+The three are anonymous pipes the gateway creates before confinement (close-on-exec in the
+gateway, installed at 0-2 in the child by std's `Command`). No other descriptor is
+inheritable: the spawn refuses if any gateway fd >= 3 lacks `FD_CLOEXEC`
+(`BoundaryError::InheritableFd`), and the CI test reads `/proc/<tool>/fd` and finds exactly
+`0 1 2`, all `pipe:[...]`.
+
+Deviation from the brief, on purpose: the brief asked for a pre-connected `socketpair` at a
+fixed fd. Pipes at 0-2 are used instead because (1) installing a descriptor at a fixed
+number other than 0-2 needs `dup2` in a `pre_exec` hook, which is `unsafe` (dos-exec is
+`forbid(unsafe_code)`); (2) a pipe carries no ancillary data, so no descriptor or credential
+can be passed either way (`SCM_RIGHTS`), and the tool needs no socket call at all, so all of
+them are refused; (3) the MCP stdio transport already uses 0/1, and the red-team test reads
+the tool's stdout as `ChildStdout`, which std only provides for its own pipe. The property
+the brief asks for holds: a pre-connected channel created by the gateway, granted
+explicitly, not reachable by any name.
+
+The tool cannot reach the gateway's approvals UI on 127.0.0.1 or any gateway socket, which
 would otherwise let it approve its own calls (S0 self-approval).
 
 Done means: the tests in "Test plan" pass on an Ubuntu runner as root, with an unconfined
@@ -33,14 +67,19 @@ network.
 | Read secrets from the environment | environment cleared, allowlist only | - |
 | Write via symlink, hardlink or rename out of the workdir | Landlock checks the resolved inode; `Refer` not granted outside workdir | `fs.protected_hardlinks`, uid |
 | Truncate a protected file | Landlock `Truncate` (ABI 3) | uid |
-| Network egress (1.1.1.1:443) | seccomp: `socket()` only for `AF_UNIX` | new empty network namespace; Landlock TCP (ABI >= 4, best effort) |
-| Connect to gateway ports on localhost (approvals UI) | seccomp `socket()` filter | netns (its own loopback); Landlock TCP |
-| Connect to gateway abstract UNIX sockets | netns (abstract names are per netns) | Landlock scope (ABI >= 6, best effort) |
+| Network egress (1.1.1.1:443) | seccomp: no socket call at all | new empty network namespace; Landlock TCP (ABI >= 4, best effort) |
+| Connect to gateway ports on localhost (approvals UI) | seccomp: no socket call | netns (its own loopback); Landlock TCP |
+| Connect to gateway abstract UNIX sockets | seccomp: no socket call | netns (abstract names are per netns); Landlock scope (ABI >= 6, best effort) |
+| Connect to a pathname UNIX socket (gateway socket, D-Bus, X11) (RT37-1) | seccomp: no socket call | DAC only. Not netns (pathname sockets are not per netns), not Landlock before ABI 9 |
+| Use an inherited descriptor other than the PEP channel | refuse to spawn if any fd >= 3 is inheritable; only pipes 0-2 are installed | - |
+| Watch protected files (inotify, fanotify) | seccomp: `inotify_*`, `fanotify_*` not allowed | fanotify needs `CAP_SYS_ADMIN` |
+| Signal another tool | a distinct uid per concurrent tool from a configured range (`uid_range`); the kernel refuses signals across uids | - |
+| Forge a gateway line on stderr (`\r`, ESC, bidi) | every control character escaped after the `[tool <server>]` prefix | - |
 | Spawn another program (`execve /bin/sh`) | Landlock `Execute` only on the tool binary and the ELF loader | every descendant inherits all layers |
 | ptrace, `process_vm_*`, `/proc/<gateway>/mem` | seccomp (ptrace, process_vm_* not allowed); Landlock ptrace scoping; `/proc` not a read root | uid; Yama |
 | Kernel attack surface (io_uring, bpf, userfaultfd, keyctl, mount, unshare, setns, `open_by_handle_at`, `memfd_create`, ...) | seccomp allowlist (default action `EPERM`) | - |
 | Leaked writable fds of the gateway | refuse to spawn if any fd >= 3 lacks `FD_CLOEXEC` | - |
-| Signals to the gateway | uid (cannot signal another uid) | Landlock signal scope (ABI >= 6) |
+| Signals to the gateway | uid (cannot signal another uid); the tool gid also differs from the gateway's real and effective gid | Landlock signal scope (ABI >= 6) |
 
 ## Two approaches
 
@@ -80,8 +119,10 @@ by CI.
 2. `no_new_privs` could not be set.
 3. The seccomp filter cannot be built or installed.
 4. `unshare(CLONE_NEWNET)` fails (no `CAP_SYS_ADMIN`).
-5. The uid drop fails (`setuid`/`setgid` error is returned by `spawn`), or the configured uid is
-   0 or the gateway's own euid.
+5. The uid drop fails (`setuid`/`setgid` error is returned by `spawn`); the uid range is
+   empty or contains 0 or the gateway's real or effective uid; the gid is 0 or the
+   gateway's real or effective gid; or every uid of the range is held by a running tool of
+   this gateway or owns a process (read from `/proc`), so two tools would share a uid.
 6. A configured path is missing or not openable; a protected path lies beneath a read, write
    or exec root (or contains one).
 7. Any fd >= 3 of the gateway is inheritable.
@@ -124,6 +165,13 @@ New files only, written and seen failing before the implementation.
   `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo -E"`.
 - Formal: `formal/os-boundary/Boundary.lean`: reachable effects of a confined process are a
   subset of effects issued via the PEP channel, under named kernel-enforcement hypotheses.
+- Round 2 (RT37-1): `rt37_unix_socket.rs` (red team, unchanged), `os_boundary_capability.rs`
+  (root: no socket of any family, fds exactly the PEP pipes, inotify/fanotify refused,
+  distinct uids per concurrent tool and no cross-tool signal), `os_boundary_refuse_ids.rs`
+  (unprivileged: gid and uid-range refusals), `tool_stderr.rs` (control characters), seccomp
+  unit test `sockets_and_file_watches_are_refused`. The Lean model gains resource classes for
+  pathname IPC endpoints and inherited descriptors, hypotheses matching ABI 3, and a
+  counterexample showing the round-1 hypotheses did not exclude RT37-1.
 
 ## Trusted base
 
@@ -141,6 +189,9 @@ its PEP. Not trusted: the tool and everything it executes.
   live there. `/proc` is not readable.
 - If std's `setgroups(0)` failed silently, the child keeps the gateway's supplementary groups;
   the CI test checks `/proc/<child>/status`.
+- A uid is freed when the gateway drops the tool's `Confined` (or the lease from
+  `into_parts`) and no process owns it any more. A descendant that outlives its tool keeps
+  its uid busy, so the next spawn picks another uid or refuses.
 - Windows host, macOS: no enforcement (refuse). Kernel bugs, side channels (timing, cache,
   `/proc` metadata of other processes beyond read roots), and denial of service (CPU,
   memory) are not covered.

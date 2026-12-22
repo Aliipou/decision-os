@@ -5,8 +5,14 @@
 //! 2. The allowlist: everything not listed returns `EPERM`. Not listed, among others: ptrace,
 //!    `process_vm_*`, `pidfd_getfd`, io_uring, bpf, perf, userfaultfd, keyctl, mount and
 //!    namespace calls (`unshare`, `setns`), `open_by_handle_at`, `memfd_create`, module and
-//!    kexec calls, SysV and POSIX message IPC, `chown`, `mknod`. `socket` and `socketpair`
-//!    only for `AF_UNIX`; `clone` only without namespace flags.
+//!    kexec calls, SysV and POSIX message IPC, `chown`, `mknod`, `inotify_*` and `fanotify_*`,
+//!    and every socket call (`socket`, `socketpair`, `connect`, `bind`, `listen`, `accept*`,
+//!    `send*`, `recv*`, `shutdown`, `get/setsockopt`, `getsockname`, `getpeername`): the tool
+//!    reaches the PEP only through the inherited pipes at fds 0-2 (RT37-1: a pathname
+//!    `AF_UNIX` socket is not refused by a network namespace, nor by Landlock before ABI 9).
+//!    `clone` only without namespace flags. `kill`/`tkill`/`tgkill` stay allowed: a tool may
+//!    signal its own children; other tools and the gateway run as other uids, so the kernel
+//!    refuses those signals.
 //!
 //! Both are installed for the calling thread only (no TSYNC) and inherited by its children.
 
@@ -197,10 +203,6 @@ const ALLOW: &[libc::c_long] = &[
     libc::SYS_copy_file_range,
     libc::SYS_splice,
     libc::SYS_tee,
-    libc::SYS_inotify_init,
-    libc::SYS_inotify_init1,
-    libc::SYS_inotify_add_watch,
-    libc::SYS_inotify_rm_watch,
     // readiness
     libc::SYS_poll,
     libc::SYS_ppoll,
@@ -214,23 +216,7 @@ const ALLOW: &[libc::c_long] = &[
     libc::SYS_epoll_pwait2,
     libc::SYS_eventfd,
     libc::SYS_eventfd2,
-    // sockets: only AF_UNIX can be created (rules below); the rest act on those
-    libc::SYS_connect,
-    libc::SYS_accept,
-    libc::SYS_accept4,
-    libc::SYS_bind,
-    libc::SYS_listen,
-    libc::SYS_sendto,
-    libc::SYS_recvfrom,
-    libc::SYS_sendmsg,
-    libc::SYS_recvmsg,
-    libc::SYS_sendmmsg,
-    libc::SYS_recvmmsg,
-    libc::SYS_shutdown,
-    libc::SYS_getsockname,
-    libc::SYS_getpeername,
-    libc::SYS_setsockopt,
-    libc::SYS_getsockopt,
+    // No socket call at all (RT37-1): the PEP channel is the inherited pipes at fds 0-2.
 ];
 
 /// Namespace flags `clone` must not carry (`CLONE_NEWTIME` shares bits with the exit
@@ -247,18 +233,9 @@ fn err(e: seccompiler::BackendError) -> String {
     e.to_string()
 }
 
-fn arg_eq(arg: u8, v: u64) -> Result<SeccompRule, String> {
-    let c =
-        SeccompCondition::new(arg, SeccompCmpArgLen::Dword, SeccompCmpOp::Eq, v).map_err(err)?;
-    SeccompRule::new(vec![c]).map_err(err)
-}
-
 /// The allowlist as syscall number -> rules (empty = unconditional).
 pub(super) fn allowlist() -> Result<BTreeMap<i64, Vec<SeccompRule>>, String> {
     let mut m: BTreeMap<i64, Vec<SeccompRule>> = ALLOW.iter().map(|s| (*s, vec![])).collect();
-    let unix = libc::AF_UNIX as u64;
-    m.insert(libc::SYS_socket, vec![arg_eq(0, unix)?]);
-    m.insert(libc::SYS_socketpair, vec![arg_eq(0, unix)?]);
     let no_ns = SeccompCondition::new(
         0,
         SeccompCmpArgLen::Qword,
@@ -354,10 +331,12 @@ mod tests {
         ] {
             assert!(!m.contains_key(&s), "syscall {s} must not be allowed");
         }
-        // Conditional, not unconditional.
-        for s in [libc::SYS_socket, libc::SYS_socketpair, libc::SYS_clone] {
-            assert!(m.get(&s).is_some_and(|r| !r.is_empty()), "syscall {s}");
-        }
+        // Conditional, not unconditional. (`socket`/`socketpair` were conditional on AF_UNIX
+        // before RT37-1; they are now refused outright, see the test below.)
+        assert!(
+            m.get(&libc::SYS_clone).is_some_and(|r| !r.is_empty()),
+            "clone must be conditional"
+        );
     }
 
     /// RT37-1: no ambient socket authority. The only channel is the inherited PEP pipes, so

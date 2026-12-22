@@ -1,8 +1,15 @@
 //! The OS boundary for tool processes (MEDIATION-01). Design: `design/os-boundary.md`.
 //!
 //! On Linux x86_64 a tool runs in a new network namespace, a Landlock domain (fs ABI >= 3
-//! required; TCP and scopes when the kernel has them), under a seccomp-bpf allowlist, as a
-//! separate uid/gid, with a cleared environment. All of it is set up on a throwaway thread
+//! required; TCP and scopes when the kernel has them), under a seccomp-bpf allowlist that
+//! refuses every socket call, as a uid of its own (one per concurrent tool, from a configured
+//! range) and a gid other than the gateway's, with a cleared environment.
+//!
+//! Capability channel (RT37-1): the tool holds no ambient authority to reach the gateway. Its
+//! only channel to the PEP is the three pipes the gateway creates before confinement and
+//! installs at the fixed descriptors 0 (requests in), 1 (replies out) and 2 (log out). It
+//! inherits no other descriptor (the spawn refuses otherwise) and cannot create one that
+//! reaches outside: no socket of any family, no `accept`, no fd passing. All of it is set up on a throwaway thread
 //! (these are per-thread and inherited by children), through safe wrappers: no `unsafe`.
 //! Every failure refuses. Elsewhere `spawn` refuses with [`BoundaryError::Unsupported`].
 
@@ -49,6 +56,59 @@ pub struct Confined {
     pub landlock_abi: i32,
     /// The uid the tool runs as.
     pub uid: u32,
+    /// Holds `uid` for this tool; dropped with the `Confined` (or by the holder of
+    /// [`Confined::into_parts`]) once the tool has exited.
+    pub(crate) lease: UidLease,
+}
+
+impl Confined {
+    /// The child and the lease on its uid. Keep the lease until the child has been waited
+    /// for: dropping it frees the uid for another tool.
+    pub fn into_parts(self) -> (Child, UidLease) {
+        (self.child, self.lease)
+    }
+}
+
+/// Uids leased to running tools of this gateway process.
+static LEASED: std::sync::Mutex<std::collections::BTreeSet<u32>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+fn leased() -> std::sync::MutexGuard<'static, std::collections::BTreeSet<u32>> {
+    // The set stays consistent under a panic (single insert/remove), so poison is ignored.
+    LEASED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// A tool uid, reserved for one tool until dropped.
+#[derive(Debug)]
+pub struct UidLease {
+    uid: u32,
+}
+
+impl UidLease {
+    /// The first uid in `lo..=hi` that is neither leased nor in `busy` (uids that own a
+    /// process right now), reserved; `None` when every uid is taken.
+    #[cfg_attr(
+        not(all(target_os = "linux", target_arch = "x86_64")),
+        allow(dead_code)
+    )]
+    pub(crate) fn take(lo: u32, hi: u32, busy: &std::collections::BTreeSet<u32>) -> Option<Self> {
+        let mut set = leased();
+        let uid = (lo..=hi).find(|u| !set.contains(u) && !busy.contains(u))?;
+        set.insert(uid);
+        Some(Self { uid })
+    }
+
+    pub fn uid(&self) -> u32 {
+        self.uid
+    }
+}
+
+impl Drop for UidLease {
+    fn drop(&mut self) {
+        leased().remove(&self.uid);
+    }
 }
 
 /// What a confined tool may touch. Everything else is refused by the kernel.
@@ -58,29 +118,35 @@ pub struct OsBoundary {
     pub(crate) read: Vec<PathBuf>,
     pub(crate) exec: Vec<PathBuf>,
     pub(crate) protected: Vec<PathBuf>,
-    pub(crate) uid: u32,
+    /// Tool uids, inclusive; each concurrent tool gets a different one.
+    pub(crate) uids: (u32, u32),
     pub(crate) gid: u32,
     pub(crate) env: Vec<(String, String)>,
 }
 
 impl OsBoundary {
-    /// A boundary with one read-write workdir, running the tool as `uid`/`gid`.
+    /// A boundary with one read-write workdir, running the tool as `uid`/`gid`. With a single
+    /// uid only one tool runs at a time (a second concurrent spawn refuses); see
+    /// [`OsBoundary::uid_range`].
     pub fn new(workdir: impl Into<PathBuf>, uid: u32, gid: u32) -> Self {
         Self {
             workdir: workdir.into(),
             read: Vec::new(),
             exec: Vec::new(),
             protected: Vec::new(),
-            uid,
+            uids: (uid, uid),
             gid,
             env: Vec::new(),
         }
     }
 
-    /// Run each tool as a uid from `lo..=hi`, distinct per concurrent tool (stub).
+    /// Run each tool as a uid from `lo..=hi`, distinct per concurrent tool: a uid is not
+    /// handed out while another tool of this gateway holds it, nor while any process owns
+    /// it. When every uid is taken, `spawn` refuses. The range must not contain 0 or the
+    /// gateway's uids. Separate uids are why tools cannot signal each other (`kill` is
+    /// allowed by seccomp for a tool's own children; the kernel refuses it across uids).
     pub fn uid_range(mut self, lo: u32, hi: u32) -> Self {
-        let _ = hi;
-        self.uid = lo;
+        self.uids = (lo, hi);
         self
     }
 
@@ -117,7 +183,7 @@ impl OsBoundary {
         }
         #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
         {
-            let _ = (prog, args, &self.workdir, self.uid, self.gid);
+            let _ = (prog, args, &self.workdir, self.uids, self.gid);
             Err(BoundaryError::Unsupported(format!(
                 "strict mode needs Linux on x86_64 (this is {} {}); \
                  no tool is started without the OS boundary",
@@ -132,3 +198,27 @@ impl OsBoundary {
 mod linux;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod seccomp;
+
+#[cfg(test)]
+mod tests {
+    use super::UidLease;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn leases_are_distinct_exhaust_and_free_on_drop() {
+        let none = BTreeSet::new();
+        let a = UidLease::take(4_000_001, 4_000_002, &none);
+        let b = UidLease::take(4_000_001, 4_000_002, &none);
+        let (ua, ub) = (a.as_ref().map(UidLease::uid), b.as_ref().map(UidLease::uid));
+        assert!(ua.is_some() && ub.is_some() && ua != ub, "{ua:?} {ub:?}");
+        assert!(UidLease::take(4_000_001, 4_000_002, &none).is_none());
+        drop(b);
+        let c = UidLease::take(4_000_001, 4_000_002, &none);
+        assert_eq!(c.as_ref().map(UidLease::uid), ub);
+        // A uid that owns a process is skipped even when no lease holds it.
+        drop(c);
+        let busy: BTreeSet<u32> = ub.into_iter().collect();
+        assert!(UidLease::take(4_000_001, 4_000_002, &busy).is_none());
+        drop(a);
+    }
+}

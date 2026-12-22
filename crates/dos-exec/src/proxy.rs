@@ -167,14 +167,16 @@ impl Proxy {
         let Some((prog, args)) = argv.split_first() else {
             return 2;
         };
-        let mut child = if let Some(b) = &self.boundary {
+        // The tool's uid lease is held until `run` returns, after `finish` has waited for
+        // (or killed) the tool, so no other tool gets its uid while it runs.
+        let (mut child, _uid_lease) = if let Some(b) = &self.boundary {
             match b.spawn(std::path::Path::new(prog), args) {
                 Ok(c) => {
-                    let mut child = c.child;
+                    let (mut child, lease) = c.into_parts();
                     if let Some(err) = child.stderr.take() {
                         relay_stderr(&self.server, err);
                     }
-                    child
+                    (child, Some(lease))
                 }
                 Err(e) => {
                     // Mandatory boundary: refuse, audit, never fall back to an unconfined run.
@@ -199,7 +201,7 @@ impl Proxy {
                 .stderr(Stdio::inherit())
                 .spawn()
             {
-                Ok(c) => c,
+                Ok(c) => (c, None),
                 Err(e) => {
                     eprintln!("decision-os: cannot start MCP server {argv:?}: {e}");
                     return 127;
@@ -277,9 +279,31 @@ fn relay_stderr(server: &str, err: std::process::ChildStderr) {
         });
 }
 
-/// One line of a confined tool's stderr as the gateway re-emits it (stub).
+/// One line of a confined tool's stderr as the gateway re-emits it: the `[tool <server>]`
+/// prefix, then the line with every control character (C0 incl. CR, TAB and ESC, DEL, C1),
+/// bidi override or isolate, and line or paragraph separator replaced by a visible
+/// `\u{..}` escape. So a tool can neither move the cursor over the prefix nor start what
+/// looks like a new gateway line.
 pub fn tool_stderr_line(server: &str, line: &[u8]) -> String {
-    format!("[tool {server}] {}", String::from_utf8_lossy(line))
+    let mut out = format!("[tool {server}] ");
+    for c in String::from_utf8_lossy(line).chars() {
+        let dangerous = c.is_control()
+            || matches!(
+                c,
+                '\u{200e}'
+                    | '\u{200f}'
+                    | '\u{2028}'
+                    | '\u{2029}'
+                    | '\u{202a}'..='\u{202e}'
+                    | '\u{2066}'..='\u{2069}'
+            );
+        if dangerous {
+            out.push_str(&format!("\\u{{{:x}}}", u32::from(c)));
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 fn finish(inner: &Inner, mut child: Child) -> i32 {

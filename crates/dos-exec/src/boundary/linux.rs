@@ -1,12 +1,14 @@
-//! Linux implementation of the OS boundary. Order on the throwaway thread: network
-//! namespace, the inheritable-fd check, Landlock, seccomp, then the spawn with the uid/gid
-//! drop. Each step refuses.
+//! Linux implementation of the OS boundary. Before the thread: the plan (paths, uid range,
+//! gid) and the uid lease. Order on the throwaway thread: network namespace, the
+//! inheritable-fd check, Landlock, seccomp, then the spawn with the uid/gid drop and the
+//! three PEP pipes at fds 0, 1, 2. Each step refuses; on refusal the lease is released.
 
-use super::{BoundaryError, Confined, OsBoundary, seccomp};
+use super::{BoundaryError, Confined, OsBoundary, UidLease, seccomp};
 use landlock::{
     ABI, Access, AccessFs, AccessNet, BitFlags, CompatLevel, Compatible, LandlockStatus,
     PathBeneath, PathFd, Ruleset, RulesetAttr, RulesetCreatedAttr, RulesetStatus, Scope,
 };
+use std::collections::BTreeSet;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -64,15 +66,30 @@ pub(super) struct Plan {
 }
 
 pub(super) fn plan(b: &OsBoundary, prog: &Path) -> Result<Plan, BoundaryError> {
-    let me = nix::unistd::geteuid().as_raw();
-    if b.uid == 0 || b.gid == 0 {
+    let (lo, hi) = b.uids;
+    if lo > hi {
+        return Err(cfg_err(format!("the tool uid range {lo}..={hi} is empty")));
+    }
+    if lo == 0 || b.gid == 0 {
         return Err(cfg_err("the tool must not run as uid or gid 0"));
     }
-    if b.uid == me {
-        return Err(cfg_err(format!(
-            "the tool uid {} is the gateway's own uid; use a separate uid",
-            b.uid
-        )));
+    for me in [nix::unistd::getuid(), nix::unistd::geteuid()] {
+        let me = me.as_raw();
+        if (lo..=hi).contains(&me) {
+            return Err(cfg_err(format!(
+                "the tool uid range {lo}..={hi} contains the gateway's own uid {me}; \
+                 use separate uids"
+            )));
+        }
+    }
+    for me in [nix::unistd::getgid(), nix::unistd::getegid()] {
+        if b.gid == me.as_raw() {
+            return Err(cfg_err(format!(
+                "the tool gid {} is the gateway's own (real or effective) gid; use a \
+                 separate gid",
+                b.gid
+            )));
+        }
     }
     if !prog.is_absolute() {
         return Err(cfg_err(format!(
@@ -137,6 +154,52 @@ pub(super) fn plan(b: &OsBoundary, prog: &Path) -> Result<Plan, BoundaryError> {
         }
     }
     Ok(plan)
+}
+
+/// Every uid that owns a process right now (real, effective, saved or filesystem uid), read
+/// from `/proc`. A uid still in use, for example by a descendant that outlived its tool, is
+/// not handed to another tool. Any error refuses.
+fn busy_uids() -> Result<BTreeSet<u32>, BoundaryError> {
+    let busy_err = |m: String| cfg_err(format!("cannot list the uids in use: {m}"));
+    let mut busy = BTreeSet::new();
+    for ent in std::fs::read_dir("/proc").map_err(|e| busy_err(e.to_string()))? {
+        let ent = ent.map_err(|e| busy_err(e.to_string()))?;
+        let name = ent.file_name();
+        if !name
+            .to_str()
+            .is_some_and(|n| n.bytes().all(|c| c.is_ascii_digit()))
+        {
+            continue;
+        }
+        let status = match std::fs::read_to_string(ent.path().join("status")) {
+            Ok(s) => s,
+            // Exited since the listing.
+            Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ESRCH)) => continue,
+            Err(e) => return Err(busy_err(format!("{}: {e}", ent.path().display()))),
+        };
+        let uids = status
+            .lines()
+            .find_map(|l| l.strip_prefix("Uid:"))
+            .ok_or_else(|| busy_err(format!("{}: no Uid line", ent.path().display())))?;
+        for u in uids.split_whitespace() {
+            busy.insert(
+                u.parse()
+                    .map_err(|_| busy_err(format!("{}: bad uid {u}", ent.path().display())))?,
+            );
+        }
+    }
+    Ok(busy)
+}
+
+/// Reserves a uid from the configured range for one tool, or refuses.
+fn lease(b: &OsBoundary) -> Result<UidLease, BoundaryError> {
+    let (lo, hi) = b.uids;
+    UidLease::take(lo, hi, &busy_uids()?).ok_or_else(|| {
+        cfg_err(format!(
+            "no free tool uid in {lo}..={hi}: every uid is held by a running tool or owns a \
+             process; refusing to share a uid between tools"
+        ))
+    })
 }
 
 /// Refuses if any descriptor >= 3 of the gateway would be inherited by the tool: an open
@@ -266,6 +329,7 @@ fn landlock(plan: &Plan) -> Result<i32, BoundaryError> {
 fn confine_and_spawn(
     plan: &Plan,
     b: &OsBoundary,
+    lease: UidLease,
     args: &[String],
 ) -> Result<Confined, BoundaryError> {
     nix::sched::unshare(nix::sched::CloneFlags::CLONE_NEWNET)
@@ -288,7 +352,7 @@ fn confine_and_spawn(
         .env("TMPDIR", &plan.workdir)
         .envs(b.env.iter().map(|(k, v)| (k, v)))
         .current_dir(&plan.workdir)
-        .uid(b.uid)
+        .uid(lease.uid())
         .gid(b.gid)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -299,7 +363,8 @@ fn confine_and_spawn(
     Ok(Confined {
         child,
         landlock_abi: abi,
-        uid: b.uid,
+        uid: lease.uid(),
+        lease,
     })
 }
 
@@ -309,11 +374,12 @@ pub(super) fn spawn(
     args: &[String],
 ) -> Result<Confined, BoundaryError> {
     let plan = plan(b, prog)?;
+    let lease = lease(b)?;
     let b = b.clone();
     let args = args.to_vec();
     let t = std::thread::Builder::new()
         .name("dos-confine".into())
-        .spawn(move || confine_and_spawn(&plan, &b, &args))
+        .spawn(move || confine_and_spawn(&plan, &b, lease, &args))
         .map_err(|e| BoundaryError::Spawn(format!("cannot start the confinement thread: {e}")))?;
     t.join()
         .map_err(|_| BoundaryError::Spawn("the confinement thread failed".into()))?
