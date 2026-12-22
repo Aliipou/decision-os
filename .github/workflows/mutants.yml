@@ -1,0 +1,99 @@
+name: Mutation testing (cargo-mutants, security-critical crates)
+
+# DOS-A07: every mutant of the security-critical files must be killed by a test.
+#   dos-pep        lib.rs check.rs audit.rs value.rs        (policy enforcement point)
+#   kernel         dos-authority chain.rs cap.rs pdp.rs mint.rs revocation.rs
+#                  (there is no dos-kernel crate: the decide/mint authority kernel is here)
+#   dos-core       verdict.rs
+#   dos-audit      entry.rs verify.rs anchor.rs sink.rs
+# Kani harness modules (`proofs::`, #[cfg(kani)]) are excluded: cargo test does not run them.
+# A MISSED or TIMEOUT mutant fails the gate unless mutants-allowlist.txt lists it with a
+# written justification (the allowlist starts empty). Mutants run in a scratch copy of the
+# tree (no --in-place). The gate runs in the verdict job, which always runs and fails if
+# any shard is missing.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_MUTANTS_VERSION: "27.1.0"
+  SHARDS: "12"
+
+jobs:
+  mutants:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install the pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@9bdad043e88c75890e36ad3bbc8d27f0090dd609
+      - name: Install cargo-mutants (pinned release binary)
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/cm.tgz" \
+            "https://github.com/sourcefrog/cargo-mutants/releases/download/v${CARGO_MUTANTS_VERSION}/cargo-mutants-x86_64-unknown-linux-gnu.tar.gz"
+          mkdir -p "$RUNNER_TEMP/cm" && tar xzf "$RUNNER_TEMP/cm.tgz" -C "$RUNNER_TEMP/cm"
+          install "$(find "$RUNNER_TEMP/cm" -name cargo-mutants -type f | head -1)" "$HOME/.cargo/bin/"
+          cargo mutants --version | grep -q "${CARGO_MUTANTS_VERSION}"
+      - name: cargo mutants (shard ${{ matrix.shard }}/${{ env.SHARDS }})
+        run: |
+          # Exit code 2/3 (missed/timeout) is judged by the gate in the verdict job; the run
+          # itself must still produce outcomes.json, which the gate requires per shard.
+          set +e
+          cargo mutants \
+            --file crates/dos-pep/src/lib.rs --file crates/dos-pep/src/check.rs \
+            --file crates/dos-pep/src/audit.rs --file crates/dos-pep/src/value.rs \
+            --file crates/dos-authority/src/chain.rs --file crates/dos-authority/src/cap.rs \
+            --file crates/dos-authority/src/pdp.rs --file crates/dos-authority/src/mint.rs \
+            --file crates/dos-authority/src/revocation.rs \
+            --file crates/dos-core/src/verdict.rs \
+            --file crates/dos-audit/src/entry.rs --file crates/dos-audit/src/verify.rs \
+            --file crates/dos-audit/src/anchor.rs --file crates/dos-audit/src/sink.rs \
+            --exclude-re 'proofs::' \
+            --timeout 300 --shard "${{ matrix.shard }}/${SHARDS}" \
+            --output "$RUNNER_TEMP/shard-${{ matrix.shard }}" -vV
+          rc=$?
+          set -e
+          echo "cargo mutants exit code: $rc"
+          case "$rc" in 0|2|3) ;; *) echo "cargo mutants failed to run (exit $rc)"; exit 1 ;; esac
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mutants-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/shard-${{ matrix.shard }}
+          if-no-files-found: error
+
+  verdict:
+    name: Mutants verdict
+    needs: [mutants]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: mutants-shard-*
+          path: results
+      - name: Arrange shard outputs
+        run: |
+          for k in $(seq 0 $((SHARDS - 1))); do
+            mkdir -p "gate/shard-$k"
+            if [ -d "results/mutants-shard-$k/mutants.out" ]; then
+              cp -r "results/mutants-shard-$k/mutants.out" "gate/shard-$k/"
+            fi
+          done
+      - name: Gate (missed/timeout must be zero or allowlisted)
+        run: python3 scripts/mutants/gate.py gate mutants-allowlist.txt "$SHARDS"
+      - name: Shard jobs succeeded
+        run: test "${{ needs.mutants.result }}" = success
