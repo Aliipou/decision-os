@@ -3,7 +3,7 @@
 #   tests  - dos-pep tests, incl. gate_equivalence (new code == pre-refactor code, generated cases)
 #   model  - formal/pep/Pep.lean + verif/pep-refine/PepTable.lean (pure Lean; the table IS the model)
 #   aeneas - Charon/Aeneas extraction of the real gate.rs; Refinement.lean (extraction == table);
-#            #print axioms; lean4checker; every mutant must make the refinement fail
+#            #print axioms; leanchecker (toolchain); every mutant must make the refinement fail
 #   verus  - Verus on the real crate (specs in gate.rs, cfg(verus_keep_ghost)); every mutant must fail
 # NO SKIPS: every step after checkout runs (`if: always()`), whatever failed before it. Only the
 # probe is non-gating. A failed gating step fails the job; the summary says which.
@@ -28,7 +28,6 @@ permissions:
 env:
   LEAN_VERSION: "4.36.0"
   AENEAS_REV: 6aaefc2be07fd1dc53a4074c383c29b33ff369fb   # AeneasVerif/aeneas main, 2026-12-20 (Lean 4.36.0)
-  LEAN4CHECKER_REV: v4.36.0
   VERUS_VERSION: 0.2026.12.20.7c69201
   VERUS_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
   CARGO_TERM_COLOR: never
@@ -89,7 +88,8 @@ jobs:
         run: |
           set -euo pipefail
           lean --version | grep -q "version ${LEAN_VERSION}"
-          if grep -nE '\b(sorry|admit)\b|^axiom |native_decide' formal/pep/Pep.lean verif/pep-refine/PepTable.lean; then exit 1; fi
+          # holes in code only: a word like "admit" in a comment is not a hole (round-1 false positive)
+          python3 verif/pep-refine/no_holes.py formal/pep/Pep.lean verif/pep-refine/PepTable.lean
           d="$RUNNER_TEMP/model"; mkdir -p "$d"
           lean -o "$d/Pep.olean" formal/pep/Pep.lean
           LEAN_PATH="$d" lean -o "$d/PepTable.olean" verif/pep-refine/PepTable.lean
@@ -151,6 +151,8 @@ jobs:
         if: always()
         run: |
           set +e
+          # grep -c prints "0" and exits 1 when nothing matches; never append to its output
+          count_sorry() { if [ -f "$1" ]; then grep -c '\bsorry\b' "$1"; true; else echo missing; fi; }
           FLAGS="--preset=aeneas --start-from dos_pep::gate::admit --start-from dos_pep::gate::clock_max"
           extract() {  # $1 = variant
             local src="$HOME/src-$1" out="$HOME/out/$1"
@@ -161,7 +163,7 @@ jobs:
             "$HOME/aeneas/bin/aeneas" -backend lean -split-files "$out/dos_pep.llbc" -dest "$out/lean" \
               > "$out/aeneas.log" 2>&1
             local a=$?
-            local s; s=$(grep -c '\bsorry\b' "$out/lean/Funs.lean" 2>/dev/null || echo missing)
+            local s; s=$(count_sorry "$out/lean/Funs.lean")
             python3 "$GITHUB_WORKSPACE/verif/pep-refine/gen_externals.py" "$out/lean" > "$out/gen.log" 2>&1
             echo "| $1 | charon $c | aeneas $a | sorry in Funs.lean: $s | $(tr '\n' ' ' < "$out/gen.log") |" \
               | tee -a "$GITHUB_STEP_SUMMARY"
@@ -177,7 +179,8 @@ jobs:
             extract "$v"
           done
           # gating: the shipped code must extract with no sorry
-          test "$(grep -c '\bsorry\b' "$HOME/out/original/lean/Funs.lean" 2>/dev/null || echo missing)" = 0
+          s=$(count_sorry "$HOME/out/original/lean/Funs.lean"); echo "shipped extraction: sorry=$s"
+          test "$s" = 0
       - name: Install elan
         if: always()
         run: |
@@ -234,11 +237,12 @@ jobs:
         if: always()
         run: |
           cd "$HOME/aeneas/backends/lean"
-          if grep -nE "\bsorry\b|^axiom |\badmit\b|native_decide" DosPep/*.lean pepmodel/*.lean; then
-            echo "sorry/axiom/admit/native_decide found"; exit 1; fi
-          set -o pipefail
-          lake build DosPep.Refinement 2>&1 | tail -120 | tee "$HOME/out/refinement.log"
-          echo "refinement: built" | tee -a "$GITHUB_STEP_SUMMARY"
+          rc=0; lake build DosPep.Refinement > "$HOME/out/refinement.log" 2>&1 || rc=$?
+          grep -vE "^(✔|info:)" "$HOME/out/refinement.log" | tail -200
+          echo "refinement build exit: $rc" | tee -a "$GITHUB_STEP_SUMMARY"
+          hrc=0; python3 "$GITHUB_WORKSPACE/verif/pep-refine/no_holes.py" DosPep/*.lean pepmodel/*.lean || hrc=$?
+          echo "hole check exit: $hrc" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$rc" = 0 && test "$hrc" = 0
       - name: Axioms (only propext, Classical.choice, Quot.sound)
         if: always()
         run: |
@@ -247,41 +251,49 @@ jobs:
             echo 'import DosPep.Refinement'
             for t in admit_eq admit_total admit_grant_iff admit_grant_permitting admit_store_down \
                      admit_held_refuses admit_keeps_held witness_permit_then_replay witness_deny \
-                     fold_evaluators_eq meet_eq clock_max_val; do
+                     fold_evaluators_eq meet_eq clock_max_val admit_grant_unexpired; do
               echo "#print axioms dos_pep.refine.$t"
             done
             for t in table_grant_iff table_spent_pre table_spent_refused table_store_down \
-                     table_held_refuses table_keeps_held table_grant_permitting; do
+                     table_held_refuses table_keeps_held table_grant_permitting \
+                     table_grant_unexpired table_expired_refused; do
               echo "#print axioms PepTable.$t"
             done
           } > Ax.lean
           lake env lean Ax.lean 2>&1 | tee "$HOME/out/axioms.log" | tee -a "$GITHUB_STEP_SUMMARY"
-          test "$(grep -c "depends on axioms\|does not depend on any axioms" "$HOME/out/axioms.log")" = 19
+          test "$(grep -c "depends on axioms\|does not depend on any axioms" "$HOME/out/axioms.log")" = 22
           if grep -E "depends on axioms" "$HOME/out/axioms.log" | grep -vE "\[(propext|Classical\.choice|Quot\.sound)(, (propext|Classical\.choice|Quot\.sound))*\]$"; then
             echo "non-standard axiom" >&2; exit 1; fi
-      - name: lean4checker re-checks the kernel terms
+      - name: leanchecker re-checks the kernel terms (the checker shipped in the Lean toolchain)
         if: always()
         run: |
           set -euo pipefail
-          if [ ! -x "$HOME/lean4checker/.lake/build/bin/lean4checker" ]; then
-            rm -rf "$HOME/lean4checker"
-            git clone https://github.com/leanprover/lean4checker "$HOME/lean4checker"
-            cd "$HOME/lean4checker"; git checkout "$LEAN4CHECKER_REV"
-            echo "leanprover/lean4:v${LEAN_VERSION}" > lean-toolchain
-            lake build
-          fi
           cd "$HOME/aeneas/backends/lean"
-          lake env "$HOME/lean4checker/.lake/build/bin/lean4checker" DosPep.Refinement 2>&1 | tail -20 | tee -a "$GITHUB_STEP_SUMMARY"
-          lake env "$HOME/lean4checker/.lake/build/bin/lean4checker" PepTable 2>&1 | tail -5 | tee -a "$GITHUB_STEP_SUMMARY"
+          # lean4checker was upstreamed: the leanprover/lean4checker repo has no tag past v4.29,
+          # and the 4.36 toolchain ships bin/leanchecker. It replays every constant of the module
+          # through the kernel; exit 1 on a missing module or a rejected declaration.
+          chk="$(lake env lean --print-prefix)/bin/leanchecker"
+          test -x "$chk"
+          lake env lean --version | tee -a "$GITHUB_STEP_SUMMARY"
+          for m in DosPep.Refinement PepTable DosPep.Funs; do
+            rc=0; lake env "$chk" "$m" > "$HOME/out/leanchecker_$m.log" 2>&1 || rc=$?
+            tail -20 "$HOME/out/leanchecker_$m.log"
+            echo "leanchecker $m: exit $rc" | tee -a "$GITHUB_STEP_SUMMARY"
+            test "$rc" = 0
+          done
+          # the checker must be able to fail: a module that does not exist is an error
+          if lake env "$chk" No.Such.Module > /dev/null 2>&1; then echo "leanchecker accepts anything" >&2; exit 1; fi
       - name: Every mutant must break the refinement proof
         if: always()
         run: |
+          set +e   # a failing lake build is the expected outcome for a mutant; never abort the loop
           cd "$HOME/aeneas/backends/lean"
+          count_sorry() { if [ -f "$1" ]; then grep -c '\bsorry\b' "$1"; true; else echo missing; fi; }
           killed=0; n=0
           for v in $(python3 "$GITHUB_WORKSPACE/verif/pep-refine/mutate.py" --list); do
             n=$((n+1))
             # a kill counts only if the mutant extracted cleanly and its translation typechecks
-            s=$(grep -c '\bsorry\b' "Mut_$v/Funs.lean" 2>/dev/null || echo missing)
+            s=$(count_sorry "Mut_$v/Funs.lean")
             lake build "Mut_$v.Funs" > "$HOME/out/mut_${v}_funs.log" 2>&1; frc=$?
             lake build "Mut_$v.Refinement" > "$HOME/out/mut_$v.log" 2>&1; rc=$?
             if [ "$s" != 0 ] || [ "$frc" != 0 ]; then echo "mutant $v: INVALID (sorry=$s, Funs typecheck exit $frc)" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -325,6 +337,7 @@ jobs:
       - name: Every mutant must make Verus report a verification error (a compile error is not a kill)
         if: always()
         run: |
+          set +e   # a mutant makes verus exit 1 (that is the kill); never abort the loop on it
           killed=0; n=0
           for m in $(python3 verif/pep-refine/mutate.py --list); do
             n=$((n+1))
@@ -337,7 +350,7 @@ jobs:
             elif [ -n "$res" ]; then echo "mutant $m: SURVIVED ($res)" | tee -a "$GITHUB_STEP_SUMMARY"
             else echo "mutant $m: INVALID (no verdict): $(grep -m1 '^error' "$RUNNER_TEMP/mut_$m.log")" | tee -a "$GITHUB_STEP_SUMMARY"; fi
           done
-          git diff --exit-code crates/dos-pep/src/gate.rs
+          git diff --exit-code crates/dos-pep/src/gate.rs || exit 1
           echo "verus mutants killed $killed/$n" | tee -a "$GITHUB_STEP_SUMMARY"
           test "$killed" = "$n"
       - uses: actions/upload-artifact@v4

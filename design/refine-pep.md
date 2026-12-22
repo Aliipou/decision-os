@@ -83,7 +83,7 @@ Constructs avoided in gate.rs, and why:
 - The adapter `Live` (lib.rs, 30 lines): forwards each call, stores the intent receipt.
 - `check::run` building `Facts` correctly (rows 17, 20, 22, payload): covered by the equivalence
   test and the existing refusal tests, not by the proofs.
-- Charon + Aeneas + Lean kernel (re-checked by lean4checker), Verus + Z3, rustc.
+- Charon + Aeneas + Lean kernel (re-checked by the toolchain's leanchecker), Verus + Z3, rustc.
 - The world model of the store: the proofs say what the PEP does given the store's answer;
   that the real store answers as `Pep.trySpend` is F3-PERSIST.
 

@@ -252,6 +252,26 @@ theorem table_grant_iff {C E : Type} (K : Codes C) (ev : E → Nat) (w : World E
     | down => simp [opOf, hst, step] at hstep
     | invalid => simp [opOf, hst, step] at hstep
 
+/-- Expiry (the red-team's `t < exp` clause): a grant needs an expiry, a start at or before the
+    PEP clock, and the PEP clock strictly before the expiry. At `now = exp` the token is refused
+    (`witness_expired`). -/
+theorem table_grant_unexpired {C E : Type} (K : Codes C) (ev : E → Nat) (w : World E) (f : Facts C)
+    (auth : Verdict) (evs : List Verdict) (now : Int) (v : Verdict)
+    (h : (table K ev w f auth evs now).1 = .ok v) :
+    ∃ exp, f.expiresAt = some exp ∧ f.issuedAt ≤ now ∧ now < exp := by
+  obtain ⟨_, exp, hpre, _⟩ := (table_grant_iff K ev w f auth evs now v).mp h
+  exact ⟨exp, hpre.2.2.2.1, hpre.2.2.1, hpre.2.2.2.2.1⟩
+
+/-- The contrapositive: an expired token (`exp ≤ now`) or one with no expiry is never granted. -/
+theorem table_expired_refused {C E : Type} (K : Codes C) (ev : E → Nat) (w : World E) (f : Facts C)
+    (auth : Verdict) (evs : List Verdict) (now : Int)
+    (hexp : ∀ exp, f.expiresAt = some exp → exp ≤ now) :
+    ∀ v, (table K ev w f auth evs now).1 ≠ .ok v := by
+  intro v h
+  obtain ⟨exp, he, _, hlt⟩ := table_grant_unexpired K ev w f auth evs now v h
+  have := hexp exp he
+  omega
+
 /-- The grant needs every input to permit: `Pep.final_permitting` on the shipped decision. -/
 theorem table_grant_permitting {C E : Type} (K : Codes C) (ev : E → Nat) (w : World E)
     (f : Facts C) (auth : Verdict) (evs : List Verdict) (now : Int) (v : Verdict)
@@ -410,5 +430,7 @@ theorem witness_deny : (table K0 id w0 f0 .allow [.deny] 5000).1 = .error 16 := 
 theorem witness_store_down :
     (table K0 id { w0 with store := .down } f0 .allow [] 5000).1 = .error 29 := by decide
 theorem witness_expired : (table K0 id w0 f0 .allow [] 10000).1 = .error 19 := by decide
+/-- One tick before the expiry the same token is granted: the boundary is `now < exp`. -/
+theorem witness_last_valid_tick : (table K0 id w0 f0 .allow [] 9999).1 = .ok .allow := by decide
 
 end PepTable

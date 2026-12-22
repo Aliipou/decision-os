@@ -185,6 +185,13 @@ theorem fold_evaluators_eq (a : RV) (evs : Slice RV) :
 
 /-! ## (1) The extracted `admit` IS the refusal table -/
 
+/-- Close a goal by evaluation when every test left in it is decided by the hypotheses;
+    otherwise leave it unchanged for the next case split. -/
+macro "close_or_skip" : tactic =>
+  `(tactic| first
+    | (simp [*, out, K, Pep.permitting, PepTable.spendWorld]; done)
+    | skip)
+
 theorem admit_eq (w : W) (f : gate.Facts) (auth : RV) (evs : Slice RV) (now : Std.I64) :
     gate.admit ports w f auth evs now =
       ok (out (PepTable.table K (fun m => m.val) w (absF f) (absV auth) (evs.val.map absV) now.val)) := by
@@ -192,96 +199,61 @@ theorem admit_eq (w : W) (f : gate.Facts) (auth : RV) (evs : Slice RV) (now : St
     payload⟩ := f
   unfold gate.admit
   simp only [fold_evaluators_eq, bind_ok, meet_eq, is_defer_eq, permits_eq, is_contain_eq,
-    is_limit_eq, absV_toV]
+    is_limit_eq, absV_toV, ports]
   simp only [PepTable.table, PepTable.tail, absF, Pep.final]
-  -- rows 15, 16
-  by_cases h15 : Pep.meet (absV signed) (Pep.composeWith (absV auth) (evs.val.map absV)) = .defer
-  · simp [h15, out]
-  simp only [h15, decide_false, Bool.false_eq_true, if_false]
-  by_cases h16 : Pep.permitting (Pep.meet (absV signed) (Pep.composeWith (absV auth) (evs.val.map absV))) = false
-  · simp [h16, out]
-  have h16' : Pep.permitting (Pep.meet (absV signed) (Pep.composeWith (absV auth) (evs.val.map absV))) = true := by
-    simpa using h16
-  simp only [h16', Bool.not_true, Bool.false_eq_true, if_false]
-  -- 17
-  cases token with
-  | some c => simp [out]
-  | none =>
-  simp only
-  -- 18
-  by_cases h18 : now.val < issued_at.val
-  · have : issued_at > now := h18
-    simp [this, h18, out]
-  have h18' : ¬ issued_at > now := h18
-  simp only [h18', h18, if_false]
-  -- 19
-  cases expires_at with
-  | none => simp [out]
-  | some e =>
-  simp only [Option.map]
-  by_cases h19 : e.val ≤ now.val
-  · have : now ≥ e := h19
-    simp [this, h19, out]
-  have h19' : ¬ now ≥ e := h19
-  simp only [h19', h19, if_false]
-  -- 20
-  cases capability with
-  | some c => simp [out]
-  | none =>
-  simp only [ports, bind_ok]
-  -- 21
-  cases hr : w.revoked with
-  | none => simp [hr, out]
-  | some b =>
-  cases b with
-  | true => simp [hr, out]
-  | false =>
-  simp only [hr]
-  cases hm : w.minEpoch with
-  | none => simp [hm, out]
-  | some m =>
-  simp only [hm]
-  by_cases hep : epoch.val < m.val
-  · have : epoch < m := hep
-    simp [this, hep, out]
-  have hep' : ¬ epoch < m := hep
-  simp only [hep', hep, if_false]
-  -- 22
-  by_cases h22 : Pep.meet (absV signed) (Pep.composeWith (absV auth) (evs.val.map absV)) = .contain ∧
-      contain_ok = false
-  · obtain ⟨hc1, hc2⟩ := h22
-    simp [hc1, hc2, out]
-  simp only [h22, if_false]
-  have h22' : (decide (Pep.meet (absV signed) (Pep.composeWith (absV auth) (evs.val.map absV)) = .contain) &&
-      !contain_ok) = false := by
-    cases contain_ok <;> simp_all
-  simp only [h22', Bool.false_eq_true, if_false]
-  -- 23, payload, 24, 25
-  by_cases h23 : ((decide (Pep.meet (absV signed) (Pep.composeWith (absV auth) (evs.val.map absV)) = .limit) ||
-      (decide (absV signed = .limit) || decide (absV auth = .limit) || PepTable.anyLimit (evs.val.map absV))) &&
-      !has_transformed) = true
-  · simp only [h23, if_true]
-    simp only [Bool.or_assoc] at h23 ⊢
-    simp [h23, out]
-  simp only [Bool.not_eq_true] at h23
-  simp only [Bool.or_assoc] at h23 ⊢
-  simp only [h23, Bool.false_eq_true, if_false]
-  cases payload with
-  | some c => simp [out]
-  | none =>
-  simp only
-  cases ha : w.auditUp with
-  | false => simp [ha, out]
-  | true =>
-  simp only [ha, Bool.not_true, Bool.false_eq_true, if_false, bind_ok]
-  cases hs : w.store with
-  | up =>
-    simp only [hs]
-    by_cases ht : (Pep.trySpend w.spent w.id e.val).2 = true
-    · simp [ht, out, hs]
-    · simp [ht, out, hs]
-  | down => simp [out, hs]
-  | invalid => simp [out, hs]
+  -- The effective verdict, the LIMIT flags and the I/O answers become case variables, so that
+  -- every test in both the code and the table is decided by a case and closes by evaluation.
+  generalize Pep.meet (absV signed) (Pep.composeWith (absV auth) (evs.val.map absV)) = E
+  generalize decide (absV signed = Pep.Verdict.limit) = s
+  generalize decide (absV auth = Pep.Verdict.limit) = a
+  generalize PepTable.anyLimit (evs.val.map absV) = L
+  -- rows 15, 16 (DEFER, DENY): decided by E alone
+  cases E <;> close_or_skip
+  -- row 17 (token), 18 (not yet valid), 19 (expired: none or now >= exp)
+  all_goals rcases token with _ | c
+  all_goals close_or_skip
+  all_goals by_cases h18 : now.val < issued_at.val
+  all_goals try have h18' : issued_at > now := h18
+  all_goals try have h18' : ¬ issued_at > now := h18
+  all_goals close_or_skip
+  all_goals rcases expires_at with _ | e
+  all_goals close_or_skip
+  all_goals by_cases h19 : e.val ≤ now.val
+  all_goals try have h19' : now ≥ e := h19
+  all_goals try have h19' : ¬ now ≥ e := h19
+  all_goals close_or_skip
+  -- row 20 (capability), 21 (revocation, epoch)
+  all_goals rcases capability with _ | c
+  all_goals close_or_skip
+  all_goals cases hr : w.revoked with
+    | none => skip
+    | some b => cases b
+  all_goals close_or_skip
+  all_goals cases hm : w.minEpoch with
+    | none => skip
+    | some m => skip
+  all_goals close_or_skip
+  all_goals by_cases hep : epoch.val < m.val
+  all_goals try have hep' : epoch < m := hep
+  all_goals try have hep' : ¬ epoch < m := hep
+  all_goals close_or_skip
+  -- row 22 (CONTAIN), 23 (LIMIT without payload)
+  all_goals cases contain_ok
+  all_goals close_or_skip
+  all_goals cases has_transformed
+  all_goals cases s
+  all_goals cases a
+  all_goals cases L
+  all_goals close_or_skip
+  -- payload row, 24 (audit intent), 25 (the one-time spend)
+  all_goals rcases payload with _ | c
+  all_goals close_or_skip
+  all_goals cases ha : w.auditUp
+  all_goals close_or_skip
+  all_goals cases hs : w.store
+  all_goals close_or_skip
+  all_goals by_cases ht : (Pep.trySpend w.spent w.id e.val).2 = true
+  all_goals simp [*, out, K, Pep.permitting, PepTable.spendWorld]
 
 /-! ## (3) The PepOblig facts, stated directly on the extracted code -/
 
@@ -325,6 +297,28 @@ theorem admit_grant_iff (w : W) (f : gate.Facts) (auth : RV) (evs : Slice RV) (n
     · intro hv
       have := key.mpr ⟨hv.1, hv.2⟩
       cases this
+
+/-- Expiry on the shipped code: a grant needs `expires_at = Some e`, `issued_at <= now` and
+    `now < e` (the PEP clock strictly before the expiry). -/
+theorem admit_grant_unexpired (w : W) (f : gate.Facts) (auth : RV) (evs : Slice RV) (now : Std.I64)
+    (v : RV) (w' : W) (h : gate.admit ports w f auth evs now = ok (core.result.Result.Ok v, w')) :
+    ∃ e, f.expires_at = some e ∧ f.issued_at.val ≤ now.val ∧ now.val < e.val := by
+  rw [admit_eq] at h
+  have h' := Result.ok_injective h
+  generalize ht : PepTable.table K (fun m => m.val) w (absF f) (absV auth) (evs.val.map absV) now.val = t at h'
+  obtain ⟨t1, t2⟩ := t
+  cases t1 with
+  | ok u =>
+    obtain ⟨exp, hexp, hiss, hlt⟩ := PepTable.table_grant_unexpired K (fun m => m.val) w (absF f)
+      (absV auth) (evs.val.map absV) now.val u (by rw [ht])
+    have hiss' : f.issued_at.val ≤ now.val := hiss
+    have hexp' : f.expires_at.map (fun e => e.val) = some exp := hexp
+    cases hfe : f.expires_at with
+    | none => simp [hfe] at hexp'
+    | some e =>
+      simp [hfe] at hexp'
+      exact ⟨e, rfl, hiss', by omega⟩
+  | error c => simp [out] at h'
 
 /-- `Pep.final_permitting` on the shipped code: a grant needs the signed, the authority and every
     evaluator verdict to permit. -/

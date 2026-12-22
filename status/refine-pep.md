@@ -20,6 +20,34 @@ against the world model in `verif/pep-refine/PepTable.lean`.
 `Refinement.lean` is written against the Aeneas output shapes seen for the chain layer and has
 NOT been elaborated: it needs the extraction (round 1 CI prints the real shapes in the probe).
 
+## Round 2 (2026-12-22): CI run 51045074049 on 9517bd1, and the fixes
+
+Every red step in round 1 came from workflow scripting. No proof step returned a verdict:
+
+| Job / step | Round-1 failure (from run.log) | Fix |
+|---|---|---|
+| model | the hole grep matched the word "admit" in two PepTable comments | `verif/pep-refine/no_holes.py`: removes comments and strings, then looks for `sorry`/`admit`/`axiom`/`native_decide`/`implemented_by`/`extern` in code (`gate.admit` is a name, not a hole); tested on files with planted holes |
+| verus mutants | `bash -e` stopped the loop after the first mutant: `no_spent_check` was KILLED (`19 verified, 1 errors`), and Verus's exit code 1 then ended the step | `set +e` in the loop |
+| aeneas extraction | all 16 variants extracted (charon 0, aeneas 0, sorry 0, 0 externals). The gate line `grep -c ... \|\| echo missing` printed `0` plus `missing` because grep exits 1 at count 0 | `count_sorry` helper; same fix in the Lean mutant loop |
+| aeneas refinement | the same comment false positive ran before `lake build`, so the proof never ran | build first, then hole check; both exits reported |
+| aeneas lean4checker | `leanprover/lean4checker` has no tag past v4.29 | the Lean 4.36 toolchain ships `bin/leanchecker` (local: rc=0 on PepTable, rc=1 on a missing module); the workflow uses it on DosPep.Refinement, PepTable, DosPep.Funs, plus a check that it can fail |
+| aeneas Lean mutants | `bash -e` + `lake build` failing = abort | `set +e` |
+
+Typecheck of the shipped extraction passed in round 1 (`Build completed successfully`); the probe
+confirmed the shapes `Refinement.lean` assumes (`gate.Ports` field order, loop state
+`(acc, limit, i)`, `Facts` fields). `admit_eq` is rewritten as staged case splits: the effective
+verdict and the LIMIT flags become case variables, and each goal closes by evaluation. This
+copes with Aeneas copying the continuation into both arms of `if contain` and `if limit`.
+
+Expiry (model red-team: the stack obligation lacked `t < exp`). The spec refined against already
+had it (`Pre`: `issuedAt <= now`, `expiresAt = some exp`, `now < exp`; `Pep.step` refuses at
+`exp <= max clock n`). It is now an explicit theorem: `PepTable.table_grant_unexpired`,
+`table_expired_refused`, `witness_last_valid_tick` (9999 granted, 10000 = exp refused), and on
+the extracted code `admit_grant_unexpired`. F3-COMPOSE should add the clause to `PepOblig` from
+these. Local: PepTable 0 errors; 18 theorems, axioms only propext / Quot.sound /
+Classical.choice. The in-memory high-water clock (restart replay) is outside this layer's proof:
+the theorems take the clock value `now` as given, and the Rust side is checked separately.
+
 ## Evidence (local)
 
 Tests (`cargo +1.96.0-x86_64-pc-windows-gnu test -p dos-pep -- --nocapture`, target dir on C:
@@ -60,7 +88,7 @@ verus mutants killed 15/15
 | 5 | BITES | partly | 15/15 mutants killed under Verus locally; Lean side and CI runs pending |
 | 6 | NON-VACUOUS | partly | PepTable `witness_*` (permit, replay refused, deny, store down, expired; local); Verus `lemma_witnesses`; Lean witnesses on the extraction need CI |
 | 7 | GATED | NOT MET | refine-pep.yml runs on pushes to refine/pep and PRs touching the covered paths; it is not yet a required check |
-| 8 | REPRODUCIBLE | partly | Aeneas/Charon/Lean/Verus/lean4checker pinned in the workflow; one command per tool documented; no single top-level script yet |
+| 8 | REPRODUCIBLE | partly | Aeneas/Charon/Lean (incl. its leanchecker)/Verus pinned in the workflow; one command per tool documented; no single top-level script yet |
 | 9 | COMPOSED | NOT MET | `Stack.lean`'s `PepOblig` hypothesis is not yet replaced (F3-COMPOSE; needs this layer green first) |
 | 10 | INDEPENDENTLY REVIEWED | NOT MET | no red-team / verifier yet |
 
