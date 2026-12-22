@@ -482,25 +482,92 @@ theorem disavs_verdict_spec : ∀ (l : dos_consent.legit.Disavs) (issued now : S
     · simp [concRef]
     · cases al <;> cases nt <;> simp [i64_le_iff, ih, concRef] <;> (try split) <;> simp_all [concRef]
 
+/-- Shared closing tactic for the judge steps: split every `if`/`match` on both sides and let the
+    step specs and the abstraction equations decide each branch. -/
+macro "fdk_judge_close" : tactic =>
+  `(tactic| (repeat' (first | split | simp_all [term_rule_spec, caps_stale_spec, caps_hold_spec, revocs_verdict_spec,
+          disavs_verdict_spec, i64_le_iff, i64_lt_iff, u64_le_iff, absReq, absRender, absMF,
+          absMFct, absCapsF, absFraud, absRevsF, absUses, absDissF, absPrin, concRef, not_le,
+          not_lt, bind_ok', Option.map])))
+
+theorem judge_uses_spec (f : RecordFacts) :
+    dos_consent.legit.judge_uses f =
+      ok ((match (absFacts f).uses with
+        | .stale => some FdkJudge.Ref.SourcesStale
+        | .read u =>
+          if (absFacts f).maxUses ≤ u then some .UsesExhausted
+          else match (absFacts f).disavowals with
+            | .stale => some .SourcesStale
+            | .read dl => FdkJudge.diss dl (absFacts f).issued (absFacts f).now).map concRef) := by
+  fdk_unfold dos_consent.legit.judge_uses
+  rcases f with ⟨pm, pr, bd, mf, ic, aw, ia, pao, st, iss, sin, upt, now, caps, id, fr, rv, us, mu, dv⟩
+  simp only [absFacts]
+  cases us <;> cases dv <;> fdk_judge_close
+
+theorem judge_sources_spec (f : RecordFacts) :
+    dos_consent.legit.judge_sources f =
+      ok ((match (absFacts f).id with
+        | some e => some e
+        | none => match (absFacts f).fraud with
+          | .stale => some FdkJudge.Ref.SourcesStale
+          | .read true => some .FraudVoided
+          | .read false => match (absFacts f).revocations with
+            | .stale => some .SourcesStale
+            | .read rl => match FdkJudge.revs rl (absFacts f).now with
+              | some e => some e
+              | none => match (absFacts f).uses with
+                | .stale => some .SourcesStale
+                | .read u =>
+                  if (absFacts f).maxUses ≤ u then some .UsesExhausted
+                  else match (absFacts f).disavowals with
+                    | .stale => some .SourcesStale
+                    | .read dl => FdkJudge.diss dl (absFacts f).issued (absFacts f).now).map
+        concRef) := by
+  fdk_unfold dos_consent.legit.judge_sources
+  have hu := judge_uses_spec f
+  rcases f with ⟨pm, pr, bd, mf, ic, aw, ia, pao, st, iss, sin, upt, now, caps, id, fr, rv, us, mu, dv⟩
+  simp only [absFacts] at hu ⊢
+  cases id <;> cases fr <;> cases rv <;> fdk_judge_close
+
+theorem judge_caps_spec (f : RecordFacts) :
+    dos_consent.legit.judge_caps f = ok ((FdkJudge.judgeTail (absFacts f)).map concRef) := by
+  fdk_unfold dos_consent.legit.judge_caps
+  have hs := judge_sources_spec f
+  unfold FdkJudge.judgeTail
+  rcases f with ⟨pm, pr, bd, mf, ic, aw, ia, pao, st, iss, sin, upt, now, caps, id, fr, rv, us, mu, dv⟩
+  simp only [absFacts] at hs ⊢
+  cases caps <;> fdk_judge_close
+
+theorem judge_manifest_spec (f : RecordFacts) (m : dos_consent.legit.ManifestFacts) :
+    dos_consent.legit.judge_manifest f m =
+      ok ((FdkJudge.judgeManifest (absFacts f) (absMF m)).map concRef) := by
+  fdk_unfold dos_consent.legit.judge_manifest
+  have hc := judge_caps_spec f
+  unfold FdkJudge.judgeManifest
+  rcases m with ⟨ma, wa, rq, co, di, re⟩
+  simp only [absMF]
+  cases rq <;> cases re <;> fdk_judge_close
+
+theorem judge_terms_spec (f : RecordFacts) :
+    dos_consent.legit.judge_terms f = ok ((FdkJudge.judgeTerms (absFacts f)).map concRef) := by
+  fdk_unfold dos_consent.legit.judge_terms
+  unfold FdkJudge.judgeTerms
+  rcases f with ⟨pm, pr, bd, mf, ic, aw, ia, pao, st, iss, sin, upt, now, caps, id, fr, rv, us, mu, dv⟩
+  have hm := fun m => judge_manifest_spec
+    ⟨pm, pr, bd, mf, ic, aw, ia, pao, st, iss, sin, upt, now, caps, id, fr, rv, us, mu, dv⟩ m
+  simp only [absFacts] at hm ⊢
+  cases mf <;> fdk_judge_close
+
 /-- `judge_record` returns (no panic, no divergence) exactly the model judge's answer, for every
     input. -/
 theorem judge_record_spec (f : RecordFacts) :
     dos_consent.legit.judge_record f = ok ((FdkJudge.judge (absFacts f)).map concRef) := by
   fdk_unfold dos_consent.legit.judge_record
+  have ht := judge_terms_spec f
+  unfold FdkJudge.judge FdkJudge.waivesOf
   rcases f with ⟨pm, pr, bd, mf, ic, aw, ia, pao, st, iss, sin, upt, now, caps, id, fr, rv, us, mu, dv⟩
-  simp only [absFacts, FdkJudge.judge, FdkJudge.judgeTerms, FdkJudge.judgeManifest,
-    FdkJudge.judgeTail, FdkJudge.waivesOf]
-  cases pm <;> simp only [Bool.not_false, Bool.not_true, ite_true, ite_false, Option.map,
-    Bool.false_eq_true, concRef, ok.injEq]
-  all_goals first
-    | rfl
-    | (cases pr <;> simp [absPrin, concRef] <;> (try rename_i b; cases b) <;>
-        simp [concRef] <;> cases bd <;> simp [concRef] <;>
-        cases mf <;> simp [absMFct, absMF, concRef] <;>
-        repeat' (first | split | simp_all [term_rule_spec, caps_stale_spec, caps_hold_spec,
-          revocs_verdict_spec, disavs_verdict_spec, i64_le_iff, i64_lt_iff, u64_le_iff,
-          absReq, absRender, absCapsF, absFraud, absRevsF, absUses, absDissF, concRef, not_le,
-          not_lt]))
+  simp only [absFacts] at ht ⊢
+  cases pm <;> cases pr <;> cases bd <;> cases mf <;> fdk_judge_close
 
 /-- Soundness of the class: the class of what the extracted judge returns is the model's. -/
 theorem rust_judge_class (f : RecordFacts) :

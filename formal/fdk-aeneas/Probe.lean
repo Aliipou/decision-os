@@ -15,6 +15,11 @@ open Aeneas Aeneas.Std
 #print dos_consent.legit.revocs_verdict
 #print dos_consent.legit.disavs_verdict
 #print dos_consent.legit.judge_record
+#print dos_consent.legit.judge_terms
+#print dos_consent.legit.judge_manifest
+#print dos_consent.legit.judge_caps
+#print dos_consent.legit.judge_sources
+#print dos_consent.legit.judge_uses
 #print dos_consent.legit.gate_core
 #print dos_consent.legit.class_of
 #print dos_consent.legit.outcome_refusal

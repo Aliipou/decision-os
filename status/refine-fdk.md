@@ -29,14 +29,14 @@ commits only. Design: `design/refine-fdk.md`. Round 2: E-F3-1 and E-F3-2 done (E
 | same | `rust_refines_decideN` | under `ClassifyFaithful`, the extracted gate returns exactly `decideN`'s outcome | **needs CI** |
 | same | `judge_record_spec`, `term_rule_spec`, `len_within_spec`, `*_verdict_spec`, `rust_judge_waiver`, `rust_judge_classifies` | the extracted judge returns the model judge's answer; under `FactsFaithful` its class is `classify` | **needs CI** |
 | same | `meet_spec`, `rust_meet_*`, `witness_*` | meet and concrete outcomes on the extraction | **needs CI** |
-| Verus (`legit.rs`, `verdict.rs`) | ensures of every function above | `== s_*` specs plus DENY absorbing, ALLOW iff, stale rule, judge E-B7 clause | locally: **86 verified, 0 errors** |
+| Verus (`legit.rs`, `verdict.rs`) | ensures of every function above | `== s_*` specs plus DENY absorbing, ALLOW iff, stale rule, judge E-B7 clause | locally: **91 verified, 0 errors** |
 
 ## Evidence (local, this machine, round 2)
 ```
 $ verus lib.rs ... (verif-inputs/fdk-verus; Verus 0.2026.12.20.7c69201)
-verification results:: 86 verified, 0 errors
+verification results:: 91 verified, 0 errors
 $ 9 mutants (mutate.py --list), each: mutate + verus
-every one: "verification results:: 85 verified, 1 errors"  (9/9 killed)
+every one: "verification results:: 90 verified, 1 errors"  (9/9 killed)
 $ lean (4.36.0) CoreV2, FdkSpec, FdkJudge -> no error, no warning
 $ check_axioms.py (#print axioms of all FdkSpec + FdkJudge theorems)
 axiom check: 70 theorems, only ['Classical.choice', 'Quot.sound', 'propext']
@@ -51,6 +51,13 @@ CI run 51044717878 (538eed3): rust, lean-model, verus SUCCESS; aeneas FAILED at 
 Aeneas at the pinned rev emits Lean module headers (`public import DosConsent.Types`) and `wire.sh`
 matched only `^import`, so `prefix()` returned nothing and `set -e` exited silently. Fixed (both
 forms accepted, failures now print the line and the imports).
+CI run 51094806051 (2ecc9f0): rust, lean-model, verus (86/0) SUCCESS; wiring fixed; aeneas FAILED
+because the generated `Funs.lean` did not parse (540:89 "expected '=>'", every variant): the single
+long early-return chain of `judge_record` made Aeneas nest the Lean 30+ levels and wrap a match
+pattern (`DisavsFact.Read` / `l2 =>`) onto the next line, which the indentation-sensitive `match`
+syntax rejects. Fixed by splitting the judge into shallow steps `judge_terms`, `judge_manifest`,
+`judge_caps`, `judge_sources`, `judge_uses` (same checks, same order; Verus spec per step,
+`Refinement.lean` spec per step). Verus now 91 verified, 0 errors.
 
 ## Behaviour equivalence of the rewrite (owner-approved direction, E-F3-4)
 `gate::equiv` (`crates/dos-consent/src/gate_equiv.rs`) holds `decide_reference` and
@@ -94,7 +101,7 @@ tag. `Probe.lean` prints the generated definitions on every run so the next roun
 |---|---|---|---|
 | 1 | SPEC | MET locally | `FdkSpec.gate` exact bridge to `decideN`; `FdkJudge.judge` bridge to `classify` |
 | 2 | REFINEMENT both directions | NOT MET until CI | `Refinement.lean` (gate, judge, meet) written against the generated shapes; unchecked |
-| 3 | SECOND METHOD | MET locally (CI verus job passed on 538eed3) | Verus 86 verified, 0 errors |
+| 3 | SECOND METHOD | MET locally (CI verus job passed on 538eed3) | Verus 91 verified, 0 errors |
 | 4 | NO HOLES | PARTIAL | model: 70 theorems, standard axioms; Refinement axioms/lean4checker need CI; `FactsFaithful` + `WF` remain |
 | 5 | BITES | PARTIAL | Verus 9/9 locally; Aeneas mutants need CI |
 | 6 | NON-VACUOUS | MET for the model; extraction witnesses need CI | `*_witnesses`, `witness_*` |

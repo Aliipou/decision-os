@@ -668,6 +668,17 @@ pub fn judge_record(f: &RecordFacts) -> Option<Refusal> {
     if f.inalienable_class || !f.at_will || waives {
         return Some(Refusal::InalienableRight);
     }
+    judge_terms(f)
+}
+
+// The judge is split into shallow steps (Lean `judgeTerms`, `judgeManifest`, `judgeTail`): one
+// long early-return chain makes Aeneas emit Lean nested so deep that its line wrapping breaks the
+// indentation-sensitive `match` syntax (refine-fdk CI run 51094806051).
+
+/// The checks after the waiver, before the manifest (Lean `judgeTerms`).
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == s_judge_terms(*f)))]
+fn judge_terms(f: &RecordFacts) -> Option<Refusal> {
     if f.is_actor {
         return Some(Refusal::PersonIsActor);
     }
@@ -683,10 +694,16 @@ pub fn judge_record(f: &RecordFacts) -> Option<Refusal> {
     if f.now >= f.upto {
         return Some(Refusal::Expired);
     }
-    let m = match &f.manifest {
-        ManifestFact::Present(m) => m,
-        _ => return Some(Refusal::ManifestMissing),
-    };
+    match &f.manifest {
+        ManifestFact::Present(m) => judge_manifest(f, m),
+        _ => Some(Refusal::ManifestMissing),
+    }
+}
+
+/// The manifest checks (Lean `judgeManifest`).
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == s_judge_manifest(*f, *m)))]
+fn judge_manifest(f: &RecordFacts, m: &ManifestFacts) -> Option<Refusal> {
     if !m.matching {
         return Some(Refusal::ManifestMismatch);
     }
@@ -708,8 +725,15 @@ pub fn judge_record(f: &RecordFacts) -> Option<Refusal> {
         RenderFact::Digest(false) => return Some(Refusal::RenderingMismatch),
         RenderFact::Digest(true) => {}
     }
+    judge_caps(f)
+}
+
+/// Capacity at issue and now (Lean `judgeTail`, first part).
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == s_judge_tail(*f)))]
+fn judge_caps(f: &RecordFacts) -> Option<Refusal> {
     match &f.caps {
-        CapsFact::Stale => return Some(Refusal::SourcesStale),
+        CapsFact::Stale => Some(Refusal::SourcesStale),
         CapsFact::Read(l) => {
             if caps_stale(l) {
                 return Some(Refusal::SourcesStale);
@@ -717,8 +741,15 @@ pub fn judge_record(f: &RecordFacts) -> Option<Refusal> {
             if !(caps_hold(l, f.issued) && caps_hold(l, f.now)) {
                 return Some(Refusal::NoCapacity);
             }
+            judge_sources(f)
         }
     }
+}
+
+/// The id, fraud findings and revocations (Lean `judgeTail`, middle part).
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == s_judge_sources(*f)))]
+fn judge_sources(f: &RecordFacts) -> Option<Refusal> {
     if let Some(e) = f.id {
         return Some(e);
     }
@@ -728,13 +759,18 @@ pub fn judge_record(f: &RecordFacts) -> Option<Refusal> {
         FraudFact::Read(false) => {}
     }
     match &f.revocations {
-        RevocsFact::Stale => return Some(Refusal::SourcesStale),
-        RevocsFact::Read(l) => {
-            if let Some(e) = revocs_verdict(l, f.now) {
-                return Some(e);
-            }
-        }
+        RevocsFact::Stale => Some(Refusal::SourcesStale),
+        RevocsFact::Read(l) => match revocs_verdict(l, f.now) {
+            Some(e) => Some(e),
+            None => judge_uses(f),
+        },
     }
+}
+
+/// Uses and disavowals (Lean `judgeTail`, last part).
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == s_judge_uses(*f)))]
+fn judge_uses(f: &RecordFacts) -> Option<Refusal> {
     match f.uses {
         UsesFact::Stale => return Some(Refusal::SourcesStale),
         UsesFact::Read(u) => {
@@ -954,7 +990,13 @@ pub open spec fn s_judge(f: RecordFacts) -> Option<Refusal> {
         _ => false,
     }) {
         Some(Refusal::InalienableRight)
-    } else if f.is_actor {
+    } else {
+        s_judge_terms(f)
+    }
+}
+
+pub open spec fn s_judge_terms(f: RecordFacts) -> Option<Refusal> {
+    if f.is_actor {
         Some(Refusal::PersonIsActor)
     } else if f.per_act_only && f.standing {
         Some(Refusal::StandingNotAllowed)
@@ -1013,32 +1055,44 @@ pub open spec fn s_judge_tail(f: RecordFacts) -> Option<Refusal> {
             Some(Refusal::SourcesStale)
         } else if !(s_caps_hold(l, f.issued) && s_caps_hold(l, f.now)) {
             Some(Refusal::NoCapacity)
-        } else if f.id is Some {
-            f.id
-        } else if f.fraud == FraudFact::Stale {
-            Some(Refusal::SourcesStale)
-        } else if f.fraud == FraudFact::Read(true) {
-            Some(Refusal::FraudVoided)
         } else {
-            match f.revocations {
-                RevocsFact::Stale => Some(Refusal::SourcesStale),
-                RevocsFact::Read(rl) => if s_revocs(rl, f.now) is Some {
-                    s_revocs(rl, f.now)
-                } else if f.uses == UsesFact::Stale {
-                    Some(Refusal::SourcesStale)
-                } else if (match f.uses {
-                    UsesFact::Read(u) => u >= f.max_uses,
-                    _ => false,
-                }) {
-                    Some(Refusal::UsesExhausted)
-                } else {
-                    match f.disavowals {
-                        DisavsFact::Stale => Some(Refusal::SourcesStale),
-                        DisavsFact::Read(dl) => s_disavs(dl, f.issued, f.now),
-                    }
-                },
-            }
+            s_judge_sources(f)
         },
+    }
+}
+
+pub open spec fn s_judge_sources(f: RecordFacts) -> Option<Refusal> {
+    if f.id is Some {
+        f.id
+    } else if f.fraud == FraudFact::Stale {
+        Some(Refusal::SourcesStale)
+    } else if f.fraud == FraudFact::Read(true) {
+        Some(Refusal::FraudVoided)
+    } else {
+        match f.revocations {
+            RevocsFact::Stale => Some(Refusal::SourcesStale),
+            RevocsFact::Read(rl) => if s_revocs(rl, f.now) is Some {
+                s_revocs(rl, f.now)
+            } else {
+                s_judge_uses(f)
+            },
+        }
+    }
+}
+
+pub open spec fn s_judge_uses(f: RecordFacts) -> Option<Refusal> {
+    if f.uses == UsesFact::Stale {
+        Some(Refusal::SourcesStale)
+    } else if (match f.uses {
+        UsesFact::Read(u) => u >= f.max_uses,
+        _ => false,
+    }) {
+        Some(Refusal::UsesExhausted)
+    } else {
+        match f.disavowals {
+            DisavsFact::Stale => Some(Refusal::SourcesStale),
+            DisavsFact::Read(dl) => s_disavs(dl, f.issued, f.now),
+        }
     }
 }
 
