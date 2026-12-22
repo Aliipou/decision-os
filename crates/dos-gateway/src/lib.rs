@@ -201,16 +201,21 @@ fn build(
 ) -> Result<Proxy, String> {
     let sink = open_audit(&s.audit, &s.secret, s.lock.as_deref())?;
     let (policy, ask_timeout) = engine_of(&s);
-    let engine = with_consent(&s, Arc::clone(&policy), consent);
-    let mediator = match path {
-        GatePath::Legacy => None,
+    let (engine, mediator): (Arc<dyn DecisionEngine>, _) = match path {
+        GatePath::Legacy => (with_consent(&s, policy, consent), None),
         GatePath::Trusted => {
-            let tp = trusted_path_of(&s, policy.clone())?;
+            // The minter is the one decision that counts on this path, so it asks the
+            // consent-wrapped engine: a call that needs consent is never signed without a
+            // valid consent record, and the use is spent there, once. The proxy's own
+            // pre-check asks the policy alone; if it also spent the use, a one-use consent
+            // would be gone before the minter asked.
+            let tp = trusted_path_of(&s, with_consent(&s, Arc::clone(&policy), consent))?;
             // The minter accepts only approvals from this gateway's own store.
-            Some(match &s.approvals {
+            let tp = match &s.approvals {
                 Some(dir) => tp.with_approvals(dir, ask_timeout + trusted::APPROVAL_SLACK),
                 None => tp,
-            })
+            };
+            (policy, Some(tp))
         }
     };
     let mut proxy = Proxy::new(engine, &s.server_name).with_audit(Arc::new(CoreAudit::new(sink)));
@@ -253,12 +258,13 @@ pub fn build_model_proxy_with_consent(
 fn model_proxy(
     s: GatewaySettings,
     upstream: &str,
-    _consent: Option<ConsentWiring>,
+    consent: Option<ConsentWiring>,
 ) -> Result<Arc<model::ModelProxy>, String> {
     let upstream = model::Upstream::parse(upstream)?;
     let sink = open_audit(&s.audit, &s.secret, s.lock.as_deref())?;
-    let (engine, _) = engine_of(&s);
-    let path = trusted_path_of(&s, engine)?;
+    let (policy, _) = engine_of(&s);
+    // The minter asks the consent-wrapped engine (see `build`).
+    let path = trusted_path_of(&s, with_consent(&s, policy, consent))?;
     Ok(Arc::new(model::ModelProxy {
         upstream,
         path,
