@@ -1,9 +1,9 @@
 //! Linux implementation of the OS boundary. Before the thread: the plan (paths, uid range,
-//! gid) and the uid lease. Order on the throwaway thread: network namespace, the
+//! gid) and, under the start lock, a uid of the range that owns no process. Order on the throwaway thread: network namespace, the
 //! inheritable-fd check, Landlock, seccomp, then the spawn with the uid/gid drop and the
-//! three PEP pipes at fds 0, 1, 2. Each step refuses; on refusal the lease is released.
+//! three PEP pipes at fds 0, 1, 2. Each step refuses; nothing is left behind on refusal.
 
-use super::{BoundaryError, Confined, OsBoundary, UidLease, seccomp};
+use super::{BoundaryError, Confined, OsBoundary, SPAWN_LOCK, free_uid, seccomp};
 use landlock::{
     ABI, Access, AccessFs, AccessNet, BitFlags, CompatLevel, Compatible, LandlockStatus,
     PathBeneath, PathFd, Ruleset, RulesetAttr, RulesetCreatedAttr, RulesetStatus, Scope,
@@ -191,13 +191,14 @@ fn busy_uids() -> Result<BTreeSet<u32>, BoundaryError> {
     Ok(busy)
 }
 
-/// Reserves a uid from the configured range for one tool, or refuses.
-fn lease(b: &OsBoundary) -> Result<UidLease, BoundaryError> {
+/// A uid from the configured range that owns no process, or refuses. Call with
+/// `SPAWN_LOCK` held.
+fn pick_uid(b: &OsBoundary) -> Result<u32, BoundaryError> {
     let (lo, hi) = b.uids;
-    UidLease::take(lo, hi, &busy_uids()?).ok_or_else(|| {
+    free_uid(lo, hi, &busy_uids()?).ok_or_else(|| {
         cfg_err(format!(
-            "no free tool uid in {lo}..={hi}: every uid is held by a running tool or owns a \
-             process; refusing to share a uid between tools"
+            "no free tool uid in {lo}..={hi}: every uid owns a process (a running tool, a \
+             descendant or a zombie); refusing to share a uid between tools"
         ))
     })
 }
@@ -329,7 +330,7 @@ fn landlock(plan: &Plan) -> Result<i32, BoundaryError> {
 fn confine_and_spawn(
     plan: &Plan,
     b: &OsBoundary,
-    lease: UidLease,
+    uid: u32,
     args: &[String],
 ) -> Result<Confined, BoundaryError> {
     nix::sched::unshare(nix::sched::CloneFlags::CLONE_NEWNET)
@@ -352,7 +353,7 @@ fn confine_and_spawn(
         .env("TMPDIR", &plan.workdir)
         .envs(b.env.iter().map(|(k, v)| (k, v)))
         .current_dir(&plan.workdir)
-        .uid(lease.uid())
+        .uid(uid)
         .gid(b.gid)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -363,8 +364,7 @@ fn confine_and_spawn(
     Ok(Confined {
         child,
         landlock_abi: abi,
-        uid: lease.uid(),
-        lease,
+        uid,
     })
 }
 
@@ -374,12 +374,17 @@ pub(super) fn spawn(
     args: &[String],
 ) -> Result<Confined, BoundaryError> {
     let plan = plan(b, prog)?;
-    let lease = lease(b)?;
+    // Held until the tool runs as its uid (std's spawn returns after execve), so the next
+    // start sees that uid in use.
+    let _start = SPAWN_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let uid = pick_uid(b)?;
     let b = b.clone();
     let args = args.to_vec();
     let t = std::thread::Builder::new()
         .name("dos-confine".into())
-        .spawn(move || confine_and_spawn(&plan, &b, lease, &args))
+        .spawn(move || confine_and_spawn(&plan, &b, uid, &args))
         .map_err(|e| BoundaryError::Spawn(format!("cannot start the confinement thread: {e}")))?;
     t.join()
         .map_err(|_| BoundaryError::Spawn("the confinement thread failed".into()))?

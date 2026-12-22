@@ -167,16 +167,14 @@ impl Proxy {
         let Some((prog, args)) = argv.split_first() else {
             return 2;
         };
-        // The tool's uid lease is held until `run` returns, after `finish` has waited for
-        // (or killed) the tool, so no other tool gets its uid while it runs.
-        let (mut child, _uid_lease) = if let Some(b) = &self.boundary {
+        let mut child = if let Some(b) = &self.boundary {
             match b.spawn(std::path::Path::new(prog), args) {
                 Ok(c) => {
-                    let (mut child, lease) = c.into_parts();
+                    let mut child = c.child;
                     if let Some(err) = child.stderr.take() {
                         relay_stderr(&self.server, err);
                     }
-                    (child, Some(lease))
+                    child
                 }
                 Err(e) => {
                     // Mandatory boundary: refuse, audit, never fall back to an unconfined run.
@@ -201,7 +199,7 @@ impl Proxy {
                 .stderr(Stdio::inherit())
                 .spawn()
             {
-                Ok(c) => (c, None),
+                Ok(c) => c,
                 Err(e) => {
                     eprintln!("decision-os: cannot start MCP server {argv:?}: {e}");
                     return 127;

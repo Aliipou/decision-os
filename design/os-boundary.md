@@ -197,9 +197,10 @@ its PEP. Not trusted: the tool and everything it executes.
   live there. `/proc` is not readable.
 - If std's `setgroups(0)` failed silently, the child keeps the gateway's supplementary groups;
   the CI test checks `/proc/<child>/status`.
-- A uid is freed when the gateway drops the tool's `Confined` (or the lease from
-  `into_parts`) and no process owns it any more. A descendant that outlives its tool keeps
-  its uid busy, so the next spawn picks another uid or refuses.
+- A uid counts as in use while any process owns it (read from `/proc`; a descendant that
+  outlived its tool and an unreaped zombie count). Starts are serialised within one gateway
+  process. Two gateway processes sharing one uid range can race (not covered: give each
+  gateway its own range).
 - Windows host, macOS: no enforcement (refuse). Kernel bugs, side channels (timing, cache,
   `/proc` metadata of other processes beyond read roots), and denial of service (CPU,
   memory) are not covered.
