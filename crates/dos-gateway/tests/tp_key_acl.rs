@@ -11,7 +11,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use dos_gateway::trusted::{current_user_sid, ensure_kernel_key};
+use dos_gateway::trusted::{current_user_sid, dacl_sddl, ensure_kernel_key, owner_only_sddl};
 
 fn system32(exe: &str) -> PathBuf {
     let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
@@ -51,11 +51,15 @@ fn tp_key_acl_01_the_kernel_key_is_owner_only_and_not_inherited() {
     assert!(ace.starts_with(&format!("{}:", whoami())), "{got:?}");
     assert!(ace.contains("(f)") && !ace.contains("(i)"), "{got:?}");
     assert!(current_user_sid().unwrap().starts_with("S-1-"));
-    // Non-vacuity: a file created the plain way in the same directory inherits entries.
+    // Non-vacuity: a file created the plain way in the same directory is not owner-only
+    // (inherited entries locally; explicit SYSTEM and Administrators from the default DACL
+    // on the CI runner, where nothing is inheritable).
     let plain = dir.join("plain.txt");
     std::fs::write(&plain, "x").unwrap();
-    let inherited = aces(&plain);
-    assert!(inherited.iter().any(|a| a.contains("(I)")), "{inherited:?}");
+    let sid = current_user_sid().unwrap();
+    let plain_sddl = dacl_sddl(&plain).unwrap();
+    assert!(!owner_only_sddl(&plain_sddl, &sid), "{plain_sddl}");
+    assert!(aces(&plain).len() > 1, "{:?}", aces(&plain));
     // The key is still the one created: a second call reads it, never rewrites it.
     assert_eq!(ensure_kernel_key(&dir).unwrap(), seed);
     assert_eq!(aces(&key).len(), 1);
