@@ -40,6 +40,7 @@ dos-audit = { path = "../dos-audit" }
 landlock = "=0.4.8"
 seccompiler = "=0.5.0"
 nix = { version = "=0.32.0", features = ["sched", "fs", "user", "ptrace", "process", "signal"] }
+libc = "0.2.186"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 nix = { version = "=0.32.0", features = ["user", "fs"] }

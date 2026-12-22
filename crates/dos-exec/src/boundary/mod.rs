@@ -1,6 +1,10 @@
 //! The OS boundary for tool processes (MEDIATION-01). Design: `design/os-boundary.md`.
 //!
-//! STUB: the API only, so the tests can be seen failing before the implementation.
+//! On Linux x86_64 a tool runs in a new network namespace, a Landlock domain (fs ABI >= 3
+//! required; TCP and scopes when the kernel has them), under a seccomp-bpf allowlist, as a
+//! separate uid/gid, with a cleared environment. All of it is set up on a throwaway thread
+//! (these are per-thread and inherited by children), through safe wrappers: no `unsafe`.
+//! Every failure refuses. Elsewhere `spawn` refuses with [`BoundaryError::Unsupported`].
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -95,9 +99,27 @@ impl OsBoundary {
         self
     }
 
-    /// Starts `prog` (an absolute path) inside the boundary, or refuses.
+    /// Starts `prog` (an absolute path) inside the boundary, or refuses. On `Err` no tool
+    /// process exists. There is no unconfined fallback.
     pub fn spawn(&self, prog: &Path, args: &[String]) -> Result<Confined, BoundaryError> {
-        let _ = (prog, args);
-        Err(BoundaryError::Unsupported("not implemented".into()))
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        {
+            linux::spawn(self, prog, args)
+        }
+        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+        {
+            let _ = (prog, args, &self.workdir, self.uid, self.gid);
+            Err(BoundaryError::Unsupported(format!(
+                "strict mode needs Linux on x86_64 (this is {} {}); \
+                 no tool is started without the OS boundary",
+                std::env::consts::OS,
+                std::env::consts::ARCH
+            )))
+        }
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod linux;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod seccomp;

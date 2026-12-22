@@ -167,17 +167,43 @@ impl Proxy {
         let Some((prog, args)) = argv.split_first() else {
             return 2;
         };
-        let mut child = match Command::new(prog)
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-        {
-            Ok(c) => c,
-            Err(e) => {
-                eprintln!("decision-os: cannot start MCP server {argv:?}: {e}");
-                return 127;
+        let mut child = if let Some(b) = &self.boundary {
+            match b.spawn(std::path::Path::new(prog), args) {
+                Ok(c) => {
+                    let mut child = c.child;
+                    if let Some(err) = child.stderr.take() {
+                        relay_stderr(&self.server, err);
+                    }
+                    child
+                }
+                Err(e) => {
+                    // Mandatory boundary: refuse, audit, never fall back to an unconfined run.
+                    eprintln!("decision-os: refusing to start MCP server {argv:?}: {e}");
+                    let ev = AuditEvent {
+                        tool: format!("{}/os-boundary", self.server),
+                        verdict: "DENY",
+                        reason: e.to_string(),
+                        executed: false,
+                    };
+                    if let Err(a) = self.audit.record(&ev) {
+                        eprintln!("decision-os: audit write failed for a refusal: {a}");
+                    }
+                    return 126;
+                }
+            }
+        } else {
+            match Command::new(prog)
+                .args(args)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::inherit())
+                .spawn()
+            {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("decision-os: cannot start MCP server {argv:?}: {e}");
+                    return 127;
+                }
             }
         };
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
@@ -236,6 +262,19 @@ impl Proxy {
         inner.wait_done();
         finish(&inner, child)
     }
+}
+
+/// A confined tool's stderr is a channel through the gateway, not straight to the
+/// gateway's stderr: every line is prefixed, so a tool cannot forge gateway messages.
+fn relay_stderr(server: &str, err: std::process::ChildStderr) {
+    let server = server.to_owned();
+    let _ = thread::Builder::new()
+        .name("dos-tool-stderr".into())
+        .spawn(move || {
+            for line in BufReader::new(err).split(b'\n').map_while(Result::ok) {
+                eprintln!("[tool {server}] {}", String::from_utf8_lossy(&line));
+            }
+        });
 }
 
 fn finish(inner: &Inner, mut child: Child) -> i32 {
