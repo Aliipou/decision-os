@@ -413,6 +413,10 @@ or out of range). Choose:
 2. Strict refusal before `observe_now`: approve editing the tests above to call
    `observe_now(NOW)` first.
 
+**DECIDED (owner, 2026-12-22): option 1.** The host wall clock is trusted at startup; the
+existing tests are unchanged. Documented limit: before the first `observe_now`, the registry's
+notion of time is only as good as the host clock.
+
 ## E-A4 (ws/revocation): policy choices to confirm
 
 1. A disqualified key kills chains where it is a subject, not only where it is an issuer.
