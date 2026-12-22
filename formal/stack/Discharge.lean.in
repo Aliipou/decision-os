@@ -233,7 +233,6 @@ def modelImpl (db : CoreV2.DB) (env : Authority.Env) (rightOf : Nat → Authorit
   PSt := PepDurable.State
   pInit := ⟨[], volReset, volReset⟩
   pMark := fun st => st.mark
-  pNow := PepDurable.now
   pSpend := pepSpend kSign
   POp := PepDurable.Op
   pTick := fun st t o => (PepDurable.step st t o).1
@@ -257,6 +256,13 @@ variable (db : CoreV2.DB) (env : Authority.Env) (rightOf : Nat → Authority.Rig
   (exec : Decision Sig → CoreV2.Action → Prop) (fpExec : CoreV2.Action → Nat)
   (AOp : Type) (permits : AOp → Bool) (world : AOp → Option CoreV2.Action)
 
+/-- The Rust clock `Pep::clock` (`PepDurable.now` = max(now, in-memory mark, durable mark)) is an
+    admissible PEP clock for `Reach.spend` (RT2-1): at or above the caller's time, and at or
+    above the durable mark at the read. -/
+theorem rust_clock_admissible (st : PepDurable.State) (t : Int) :
+    t ≤ PepDurable.now st t ∧ st.mark ≤ PepDurable.now st t :=
+  ⟨Int.le_max_left _ _, PepDurable.now_ge_mark st t⟩
+
 /-- DISCHARGED (model): PepOblig over the durable clock, from `Pep.final_permitting` (DENY
     absorbing), `PepDurable.grant_unexpired`, `now_ge_mark`, `grant_held`, `step_held` (GC
     only below the durable mark) and `held_refuses`. -/
@@ -270,10 +276,11 @@ theorem pep_oblig :
       obtain ⟨hs, ha, he⟩ := Pep.final_permitting _ _ _ hc.2.1
       have hl := he (toPep d.body.legit) (List.mem_cons_self ..)
       rw [toPep_permitting] at hs ha hl
+      have hu := (PepDurable.grant_unexpired st t d.body.tok d.body.exp h).1
       exact ⟨hc.1, hl, ha, hs, hc.2.2.1, hc.2.2.2,
-        (PepDurable.grant_unexpired st t d.body.tok d.body.exp h).1⟩
+        Int.lt_of_le_of_lt (Int.le_max_left _ _) hu,
+        Int.lt_of_le_of_lt (PepDurable.now_ge_mark st t) hu⟩
     · cases h
-  now_mark := fun st t => PepDurable.now_ge_mark st t
   held_new := by
     intro st t d av fa f h
     cases f with
@@ -403,6 +410,7 @@ end StackDischarge
 #print axioms StackDischarge.auth_dos_oblig
 #print axioms StackDischarge.auth_revoked_refuses
 #print axioms StackDischarge.pep_oblig
+#print axioms StackDischarge.rust_clock_admissible
 #print axioms StackDischarge.persist_model
 #print axioms StackDischarge.audit_oblig
 #print axioms StackDischarge.pep_nonvacuous

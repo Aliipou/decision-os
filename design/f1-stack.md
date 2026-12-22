@@ -1,4 +1,4 @@
-# F1/F2: stack-wide specification of "No Unauthorized Effect" (revision 2)
+# F1/F2: stack-wide specification of "No Unauthorized Effect" (revision 3)
 
 **A proof is valid only for the exact implementation and assumptions it covers.** Everything
 below is a statement about Lean models at named commits. None of it is a proof about the Rust
@@ -10,9 +10,15 @@ proven findings (RT-1..RT-4) and eight arguments. Each is fixed in the model or 
 explicit assumption in the ledger below. Every red-team theorem is re-proved as REFUTED against
 the new model.
 
+Revision 3 answers red-team round 2 (`rt/f1-stack` 3bf213c, `formal/stack/RedTeam2.lean`):
+RT2-1 (stale PEP clock), RT2-2 (permit lifetime), the unformalized fairness of E-F1-1 (now the
+ALARM reading), the chain-at-grant-time race (an S3 gap, below), Mediation stated plainly as an
+assumption, and necessity counterexamples for the security-critical obligations.
+
 ## What is proved
 
 Target (ROADMAP-2): `∀ e, Executed(e) ⇒ Legitimate(e) ∧ Authorized(e) ∧ SpentOnce(e) ∧ Audited(e)`.
+Revision 3 proves the weaker, honest Audited: `Audited(e) ∨ AlarmRaised(e)` (E-F1-1 revised).
 
 `Stack.no_unauthorized_effect`: for every implementation `I` meeting the eleven hypotheses
 (table below), every reachable configuration `c` whose trace has no fingerprint collision
@@ -23,18 +29,39 @@ decision `d` earlier in the trace such that:
 |---|---|
 | bound | the effect carries `d.tok`; `d.fp = fp a`; `sign d` precedes the effect |
 | Legitimate | `d.legit` permits (not DENY), and `Legit S a` (owner is the principal or consented) |
-| Authorized | the grant of `d` at PEP clock `te` immediately follows, in the same call, an authority check of `a` at the same `te` that accepted fault-free, under the revocation list of the trace before the grant; and `AuthValid`: the chain grants `a`, is within an anchored root, `te < chain expiry`, no link revoked |
-| SpentOnce | that grant precedes the effect; `te < d.exp` (unexpired at grant, under the PEP clock, which is at or above the durable mark); `GrantedOnce` (no other grant of `d.tok` anywhere); no earlier effect carries `d.tok` |
-| Audited | exactly one matching audit entry `(tok, fp a)` in the log, OR `(tok, fp a)` is a pending record in the durable reconciliation store |
+| Authorized | the grant of `d` to a call at caller time `t` immediately follows, in the same call, an authority check of `a` at the call's PEP clock `te` (`t ≤ te`) that accepted fault-free, under the revocation list of the trace before the grant; and `AuthValid`: the chain grants `a`, is within an anchored root, `te < chain expiry`, no link revoked. A fact AT THE GRANT INSTANT (A-SYNC) |
+| SpentOnce | that grant precedes the effect; `t ≤ te < d.exp` (unexpired at the caller's time and the PEP clock; the store also refused unless its own durable mark was `< d.exp`); `GrantedOnce` (no other grant of `d.tok` anywhere); no earlier effect carries `d.tok` |
+| permit lifetime | no `crash` between the grant and the effect (the permit is volatile, single-use, and dies with its process) |
+| Audited ∨ Alarm | exactly one matching audit entry `(tok, fp a)` in the log, OR the alarm `(tok, fp a)` is open: a pending record in the durable reconciliation store |
 
 Also: no effect carries the token of a signed decision that does not permit.
 
-Audited is completed by three theorems (decision E-F1-1 in ESCALATION.md):
-`pending_until_audited` (a pending record leaves the store only as an audit entry),
-`recon_resolves` / `eventually_audited` (fault-free reconcile steps alone reach a state where
-every effect so far has exactly one audit entry), and `auditFail_needs_fault` (a write is
-reported failed only under a fault). Under weak fairness of the reconciler (ledger A-FAIR),
-every effect is eventually audited exactly once.
+The alarm reading (E-F1-1, revised in revision 3): `audited_or_alarm` states the disjunction
+on its own; `alarm_survives_crash` (the alarm is durable); `pending_until_audited` (an alarm
+closes only by becoming exactly its audit entry); the alarm list is the store itself, the model of
+the intents without an outcome that `dos_pep::unknown_outcomes` lists (visible);
+`auditFail_needs_fault` (a write is reported failed only under a fault). NO liveness is claimed:
+no Rust code resolves pending records today. `recon_resolves` / `resolution_possible` show only
+that resolution is always possible (fault-free reconcile steps close every alarm). The liveness
+version returns after task T-RECON (a Rust reconciler that re-writes outcomes for
+`unknown_outcomes`, plus a fairness argument for it).
+
+Necessity (section 12b of Stack.lean). Weakening a hypothesis to `True` and watching the proof
+break (status file) shows only that the hypothesis is USED. Necessity is shown by
+counterexamples: an instance that meets every other obligation (and `FpNoCollision`), violates
+one, and reaches a configuration where `NoUnauthorizedEffect` is false:
+
+| Theorem | Obligation dropped | What goes wrong |
+|---|---|---|
+| `without_pep_clock` | `PepOblig.grant`'s clock clause (RT2-1's stale store) | token with expiry 100 granted to a call at caller time 500, effect runs |
+| `without_pep_record` | `PepOblig.refuse` (spent records ignored) | one token granted twice, two effects |
+| `without_auth_oblig` | `AuthOblig` (check accepts what the chain does not grant) | effect whose chain scope is resource 9, action on resource 7 |
+| `without_durable_mark` | `PersistOblig` (restart loses the mark; all of `PepOblig` holds) | grant, effect, GC, crash, second grant, second effect |
+| `without_mediation` | `Mediation` | a permitted operation has a direct world effect |
+| `without_failclosed` | `FailClosed` | a timed-out FDK answers ALLOW, illegitimate effect |
+
+The other hypotheses (`FdkOblig`, `KernelOblig`, `ExecOblig`, `CanonOblig`, `AuditOblig`,
+`EufCma`, `FpNoCollision`) are shown USED only; no necessity counterexample is claimed for them.
 
 ## Files
 
@@ -63,11 +90,15 @@ down), `crash` (at any time: loses `ready` and `staged`; the store recovers by `
 `prepare`, `effect`, `auditOk`, `auditFail`, `agent`.
 
 - `spend`: any PEP process presents any decision whose signature the adversary knows, for any
-  action and credential, at any caller time `t`, under any fault. The call's clock is
-  `te = pNow pep t` (Rust: `max(t, in-memory mark, durable mark)`). The authority layer is
+  action and credential, at any caller time `t`, under any fault. The call's PEP clock `te` is
+  ANY value with `t ≤ te` (RT2-1). Rust's `Pep::clock` = `max(now, in-memory mark, durable
+  mark)` is one admissible value (`StackDischarge.rust_clock_admissible`). `te` is deliberately
+  not tied to the store state at the spend: this covers the cross-process race in which another
+  process's purge raises the durable mark between Rust's clock read and `try_spend_at`. The store
+  must refuse on its own mark (`PepOblig.grant` gives `pMark st < exp`). The authority layer is
   consulted AT `te` under the current revocation list: `av = authEval (revs tr) cr te a f`.
-  The event pair `auth a cr te f av`, `spend pid d te f g` is recorded. A grant hands one permit
-  `d` to the executor.
+  The event pair `auth a cr te f av`, `spend pid d t f g` is recorded (`t` = caller time). A
+  grant hands one permit `d` to the executor.
 - The executor works in three separate steps. `prepare` consumes the permit and writes the
   durable pending record `(tok, fp)`. `auditOk` writes a pending record to the sink and resolves
   it. `effect` runs a prepared action. Write-ahead audit is prepare, auditOk, effect. "Effect,
@@ -84,11 +115,11 @@ down), `crash` (at any time: loses `ready` and `staged`; the store recovers by `
 | `FdkOblig` | FDK legitimacy | fault-free permitting verdict ⇒ `Legit` | `StackDischarge.fdk_core_oblig` (CoreV2) | refine/fdk: `Refinement.rust_refines_decideN`, `gate_core_refines` / `gate_core_complete` (extracted gate = `decideN`; needs CI); the link from decideN to CoreV2 `evaluate` (open) |
 | `AuthOblig` | Sluicegate / dos-authority chain | fault-free accept under revocation list `R` at `t` ⇒ `AuthValid` (grants, anchored, `t < exp`, no link in `R`) | `StackDischarge.auth_dos_oblig` (expiry and revocation from `Authority.verify_parts`); `StackSg.sg_auth_oblig` | sluicegate `Refinement.validate_chain_refines` / `validate_chain_complete` (dag.rs = `chainOk`, CI, 87b219a); the engine's revocation check refined to the bridge's revocation conjunct (open); dos-authority `verify_chain` to `Authority.verify` (open) |
 | `KernelOblig` | decision signing | signed body bound to the fp of an action with a legitimacy event; a permitting authority verdict backed by an auth event; fresh token | none (OPEN) | the issuer (owner question 1) |
-| `PepOblig` | PEP spend | fault-free grant ⇒ kernel signature, every verdict permits, grant-time authority verdict true, action fp = decision fp, `pNow < exp`; `pMark ≤ pNow`; a grant creates the record; `Held` (record OR `exp ≤ durable mark`) survives every op; held ⇒ refused | `StackDischarge.pep_oblig` from `Pep.final_permitting`, `PepDurable.grant_unexpired`, `now_ge_mark`, `grant_held`, `step_held`, `held_refuses` | refine/pep: `PepTable.table_grant_unexpired`, `table_expired_refused`, `table_grant_permitting`, `table_held_refuses`, `table_keeps_held`, `Refinement.admit_grant_iff`, `admit_grant_unexpired`, `admit_keeps_held` (CI). It must be rebased on fix/pep-durable-clock, so that the clock it refines is `max(now, high_water, durable mark)` (today `clock_max_eq` covers only the in-memory mark) and the store operation is `try_spend_at` |
+| `PepOblig` | PEP spend | fault-free grant at PEP clock `te` ⇒ kernel signature, every verdict permits, grant-time authority verdict true, action fp = decision fp, `te < exp` AND durable mark `< exp`; a grant creates the record; `Held` (record OR `exp ≤ durable mark`) survives every op; held ⇒ refused | `StackDischarge.pep_oblig` from `Pep.final_permitting`, `PepDurable.grant_unexpired`, `now_ge_mark`, `grant_held`, `step_held`, `held_refuses` | refine/pep: `PepTable.table_grant_unexpired`, `table_expired_refused`, `table_grant_permitting`, `table_held_refuses`, `table_keeps_held`, `Refinement.admit_grant_iff`, `admit_grant_unexpired`, `admit_keeps_held` (CI). It must be rebased on fix/pep-durable-clock, so that the clock it refines is `max(now, high_water, durable mark)` (today `clock_max_eq` covers only the in-memory mark) and the store operation is `try_spend_at` |
 | `PersistOblig` | persistence | `Held` survives restart (records AND durable mark) | `StackDischarge.persist_model` = `PepDurable.restart_held` | fix/pep-durable-clock store tests (`dos-store/tests/clock.rs`, `dos-pep/tests/durable_clock.rs`, `rt4_restart_replay.rs`); a proof that the file/sqlite mark write is durable and in one transaction with the records (TLA+/Loom, open) |
 | `FailClosed` | failure semantics | any fault ⇒ FDK DENY, authority false, no grant | `StackDischarge.failclosed_model` | refine/pep store-down/unavailable rows (`table_store_down`); the FDK and chain fault paths (open) |
 | `ExecOblig` | executor | local check: `fpExec a = d.fp` | none (OPEN) | `dos-exec/src/proxy.rs`, `dos-pep/src/lib.rs::execute` (fingerprint compare; the effect closure runs once per `Permit`) |
-| `Mediation` | OS boundary | a permitted operation has no direct world effect | none in this repo | PR #37 (task/os-boundary f492d29): `Boundary.confined_permitted_not_world`, main result `confined_external_effects_via_pep` / `confined_external_effects_via_pep_r3` under `Enforces` / `EnforcesR3` (kernel enforcement is ledger A-OS) |
+| `Mediation` | OS boundary | a permitted operation has no direct world effect | NONE: an explicit ASSUMPTION (A-MED). It restates PR #37's claim; nothing here proves it | PR #37 (task/os-boundary f492d29): `Boundary.confined_permitted_not_world`, main result `confined_external_effects_via_pep` / `confined_external_effects_via_pep_r3` under `Enforces` / `EnforcesR3` (kernel enforcement is ledger A-OS) |
 | `CanonOblig` | canonicalization | `fpExec = S.fp` | none (OPEN) | `dos-core/src/canon.rs`, `fingerprint.rs` against the oracle |
 | `AuditOblig` | audit sink | the log starts empty; a successful write appends exactly the entry; a fault-free write succeeds | `StackDischarge.audit_oblig` (hash chain valid by `Audit.append_valid`) | `dos-audit/src/sink.rs::FileSink::append` refined to `Audit.mk` (open); `dos-pep/src/audit.rs::intent` is the durable pending record written before the effect, and `unknown_outcomes` is the reconciler (open) |
 | `EufCma` | signatures | symbolic: `kSign` injective and disjoint from adversary keys | hypothesis | ledger A-EUF |
@@ -109,7 +140,10 @@ Only these assumptions remain. Items marked IRREDUCIBLE are on the owner's irred
 | A-OS | the OS kernel enforces the confinement primitives (Landlock ABI 3, seccomp, uids) | discharge of `Mediation` by PR #37 | IRREDUCIBLE |
 | A-ATOM | the spent store's `try_spend_at` (records + durable mark) is one linearizable transaction, also across processes that share the store | semantics of the `spend` step | LIMITING: open (TLA+/Loom, F3-persistence) |
 | A-DUR | the durable mark and the records survive a crash (fsync/rename for the file store, `synchronous=FULL` for sqlite) | `PersistOblig` in Rust | LIMITING: the model proves the rule; the Rust needs a durability proof or fault-injection evidence |
-| A-FAIR | weak fairness of the reconciler, and a sink that is eventually up | completes Audited (E-F1-1) | LIMITING: a liveness property, not provable in this safety model. Operationally an unresolved pending record is a durable alarm |
+| A-MED | complete mediation: an operation the OS boundary permits has no direct world effect | `Mediation`, hypothesis of the top theorem | LIMITING: an explicit assumption until PR #37 (`confined_external_effects_via_pep`) merges and a bridge proves `Mediation` for the boundary model; `without_mediation` shows it is necessary |
+| A-SYNC | the effect runs synchronously with its grant (Rust: the effect closure runs inside the `execute` call that spent the token) | RT2-2: Authorized/SpentOnce are stated at the grant instant | DECIDED: the model proves the permit cannot cross a crash (`Ev.crash ∉ s`) and is used once. Expiry or revocation AFTER the grant instant does not retract a running call, in the model and in Rust. A re-check at the effect was not chosen: Rust does not do it, and it would only shrink the window (the effect itself takes time) |
+| G-CHAIN-RACE | S3 GAP: the chain's expiry and revocation are evaluated at the clock read `te`, before `try_spend_at` raises the mark. #42's verifier: `clock()` clamps `now` up to the durable mark before `check::run`, so the gap is only a cross-process race (another process's purge raises the mark between the read and the spend) | `te` free in `Reach.spend` (the race is inside the model); the token is refused on the raised mark, the chain is valid at `te` only | OPEN, S3: Authorized holds at `te`, which may lie below the store's mark at the spend. Closing it needs a re-check of the chain at the spend's mark inside the store transaction, or the race bounded by A-ATOM |
+| A-FAIR | (retired from the theorem) weak fairness of a reconciler, and a sink that is eventually up | would give liveness of Audited | NOT USED: E-F1-1 now uses the alarm reading. Returns with task T-RECON (a Rust reconciler for `unknown_outcomes`) |
 | A-REVFRESH | the revocation set the authority check reads is the current revocation state at the call (no propagation delay) | `spend` passes `revs tr` | LIMITING: open. With a delayed revocation list, the theorem's "unrevoked at te" is relative to the delayed list |
 | A-1EXP | one expiry per token id (Pep.lean's assumption) | discharged at stack level by `KernelOblig` (fresh tokens) and `EufCma` | not an assumption of the stack theorem |
 | OUT-KEY | key rotation and key compromise | not modelled | OUT OF SCOPE: one kernel key `kSign` for the whole run. A compromised kernel key means `aSign = kSign`, which `EufCma` excludes |
@@ -121,9 +155,9 @@ Only these assumptions remain. Items marked IRREDUCIBLE are on the owner's irred
 
 | Item | Change | Lean |
 |---|---|---|
-| RT-1: expiry not in the claim | the conclusion has `te < d.exp`; `PepOblig.grant` requires `pNow st t < exp`; the spend event records `te = pNow` | `rt1_expired_token_effect_refuted`, `rt1_expired_spend_refused` |
+| RT-1: expiry not in the claim | the conclusion has `te < d.exp`; `PepOblig.grant` requires `te < exp` at the PEP clock (revision 2: `pNow`; revision 3: any `te ≥ t`) | `rt1_expired_token_effect_refuted`, `rt1_expired_spend_refused` |
 | RT-2: stale authority | authority is consulted at grant time `te` under `revs tr`; `AuthOblig` yields `te < exp` and no revoked link | `rt2_stale_authority_effect_refuted`, `rt2_every_grant_within_chain_validity`, `StackDischarge.auth_revoked_refuses` |
-| RT-3: recon forever | durable store `recon`, resolving step `auditOk`, `auditFail` only on a failing write | `rt3_recon_only_refuted`, `pending_until_audited`, `recon_resolves`, `eventually_audited`, `auditFail_needs_fault` |
+| RT-3: recon forever | durable store `recon`, resolving step `auditOk`, `auditFail` only on a failing write | `rt3_recon_only_refuted`, `pending_until_audited`, `recon_resolves`, `resolution_possible` (was `eventually_audited`), `auditFail_needs_fault` |
 | RT-4: clock not durable | `Held` = record OR `exp ≤ durable mark`; a durable PEP model; restart keeps the mark | `PepDurable.rt4_restart_double_grant_refused`, `rt4_purge_crash_window_refused`, `rt4_persist_holds`, `rt4_without_durable_mark` |
 | CrashModel deletes a transition | executor split into prepare / auditOk / effect; a crash at any point | `inv_reach` (cases `crash`, `prepare`, `effect`) |
 | ExecOblig assumes global atomicity | weakened to the local fingerprint check; once per token comes from the single permit | `ExecOblig`, `Inv.ready`, `Inv.staged` |
@@ -133,6 +167,12 @@ Only these assumptions remain. Items marked IRREDUCIBLE are on the owner's irred
 | Spec.kind unused | removed, together with the "all effect kinds" claim | |
 | Key rotation/compromise | ledger OUT-KEY | |
 | Multi-effect actions | ledger OUT-MULTI | |
+| RT2-1: stale PEP clock | the PEP clock `te ≥ t` (caller time) is a precondition of `spend`; `PepOblig.grant` needs `te < exp` and mark `< exp`; the spend event records `t` | `rt2_1_stale_clock_refuted`, `rt2_1_grant_before_expiry_at_caller_time`, `without_pep_clock` (stale store fails `PepOblig`) |
+| RT2-2: permit has no lifetime | A-SYNC: synchronous effect, `Ev.crash ∉ s` in the conclusion; the red-team's trace is within the stated semantics | `rt2_2_effect_after_mark_raise_in_semantics`, `rt2_2_crash_kills_permit`, `Live` |
+| A-FAIR not formalized | alarm reading, liveness claim dropped, task T-RECON | `audited_or_alarm`, `alarm_survives_crash`, `resolution_possible` |
+| chain at grant time | `te` free in `spend`; ledger G-CHAIN-RACE (S3) | `Reach.spend`, `PepOblig.grant` |
+| Mediation a restatement | ledger A-MED | `Mediation` docstring |
+| "weakening breaks the proof" overclaimed | necessity counterexamples; the claim is softened for the rest | section 12b |
 
 ## Two approaches for the file layout, and the choice
 
@@ -150,7 +190,8 @@ full disk. The new PEP model is its own standalone file (`formal/pep/PepDurable.
   authority layer's function, evaluated at the PEP's clock. In Rust the PEP receives
   `req.authority` per call (`Pep.final`'s authority argument). That the gateway computes it at
   the PEP's clock is a gateway obligation of the refinement.
-- Times are integers. The PEP clock (`pNow`) is the only clock the conclusion uses.
+- Times are integers. The conclusion uses the caller's time `t` and the PEP clock `te ≥ t` of the
+  granting call.
 - The decision-time `auth` step keeps an adversary-chosen time; the theorem does not rely on it.
 - `FpNoCollision` quantifies over the actions that appear in the trace's legitimacy checks,
   authority checks and effects.
