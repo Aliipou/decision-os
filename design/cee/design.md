@@ -185,3 +185,10 @@ exists, and the code half fails at C1. Any novelty claim must wait for C1 and N1
 12. A2: open PR from `task/constitution`; then A4 execution-time axiom evaluator.
 13. Owner decisions batch: TQ8 (agent host / signer isolation, C4, F3), TP-E19 (A3),
     E6-vs-TP-E31 (B4), sluicegate WASM sandbox in or out of CEE scope (C5).
+
+## Owner decisions (2026-12-22, owner: "go by all recommendations")
+- E33: YES. The trusted path becomes the default (`GatePath::Trusted`) once #17 merges; Legacy is kept only for the legacy tests, then retired.
+- TQ8: YES. The signer and the audit log run under a separate OS account/process from the agent host (C4, F3).
+- TP-E19: a separate constitution signing key and `Domain::Constitution` tag. Operational keys can never sign a constitution amendment (A3).
+- E6 vs TP-E31: TP-E31. Per-owner cumulative ceilings are in scope and enforced in the PEP (B4); E6.3's "out of scope" is superseded.
+- Sluicegate WASM sandbox: IN CEE scope (C5). Fuel, StoreLimits memory caps, bounded output, real host functions or deny-by-default.
