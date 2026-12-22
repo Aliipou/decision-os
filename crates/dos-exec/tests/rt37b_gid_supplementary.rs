@@ -34,7 +34,10 @@ fn mode(p: &Path, m: u32) {
 }
 
 fn read_as(work: &Path, probe: &Path, gid: u32, secret: &Path, roots: &Path) -> Option<String> {
-    let b = OsBoundary::new(work, NOBODY, gid).allow_read(roots);
+    // Its own uid: another test's leftover tool may hold nobody.
+    let b = OsBoundary::new(work, NOBODY, gid)
+        .uid_range(61201, 61201)
+        .allow_read(roots);
     match b.spawn(
         probe,
         &["read".to_owned(), secret.to_string_lossy().into_owned()],
