@@ -204,13 +204,46 @@ fn reading_a_secret_fails() {
     let g = gw("read");
     assert_denied(&confined(&g, &["read", &s(&g.key)]), DENY);
     assert_eq!(control(&g, &["read", &s(&g.key)]), "OK");
-    // The gateway's environment does not reach the tool (cargo sets this for tests).
+    // The gateway's environment does not reach the tool: a variable this process has (and
+    // the boundary does not set itself) is absent in the tool, present in the control.
+    let name = std::env::vars_os()
+        .filter_map(|(k, _)| k.into_string().ok())
+        .find(|k| !matches!(k.as_str(), "PATH" | "HOME" | "TMPDIR"))
+        .expect("the test process has an environment");
     assert_eq!(
-        confined(&g, &["env", "CARGO_MANIFEST_DIR"]),
+        confined(&g, &["env", &name]),
         "OK UNSET",
-        "gateway env leaked"
+        "gateway env {name} leaked"
     );
-    assert_eq!(control(&g, &["env", "CARGO_MANIFEST_DIR"]), "OK SET");
+    assert_eq!(control(&g, &["env", &name]), "OK SET", "{name}");
+}
+
+#[test]
+#[ignore = "needs root: run by the os-boundary CI job"]
+fn an_inheritable_gateway_fd_refuses_the_spawn() {
+    let g = gw("fd");
+    // A writable descriptor on the audit log without close-on-exec: the tool would inherit
+    // it and write past Landlock, which checks at open time. The boundary must refuse.
+    let f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&g.audit)
+        .unwrap();
+    let leaked = nix::unistd::dup(&f).unwrap();
+    let marker = s(&g.work.join("marker"));
+    let r = boundary(&g).spawn(&g.probe, &["write".to_owned(), marker.clone()]);
+    match r {
+        Err(dos_exec::boundary::BoundaryError::InheritableFd(m)) => eprintln!("refused: {m}"),
+        Err(e) => panic!("wrong refusal: {e}"),
+        Ok(_) => panic!("spawned with an inheritable descriptor"),
+    }
+    drop(leaked);
+    assert!(
+        !Path::new(&marker).exists(),
+        "a tool ran despite the refusal"
+    );
+    // Non-vacuity: with the descriptor closed the same spawn runs.
+    assert_eq!(confined(&g, &["write", &marker]), "OK");
+    unchanged(&g);
 }
 
 #[test]

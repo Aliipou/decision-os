@@ -54,6 +54,8 @@ fn unprivileged_gateway_refuses_and_runs_nothing() {
     let r = spawn_marker(&b, &marker);
     let e = r.expect_err("an unprivileged gateway must refuse strict mode");
     eprintln!("refused: {e}");
+    // The first layer is the network namespace, which needs CAP_SYS_ADMIN.
+    assert!(matches!(e, BoundaryError::Netns(_)), "{e}");
     assert!(!marker.exists(), "a tool process ran despite the refusal");
 }
 

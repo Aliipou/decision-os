@@ -1,5 +1,6 @@
 //! Linux implementation of the OS boundary. Order on the throwaway thread: network
-//! namespace, Landlock, seccomp, then the spawn with the uid/gid drop. Each step refuses.
+//! namespace, the inheritable-fd check, Landlock, seccomp, then the spawn with the uid/gid
+//! drop. Each step refuses.
 
 use super::{BoundaryError, Confined, OsBoundary, seccomp};
 use landlock::{
@@ -269,6 +270,8 @@ fn confine_and_spawn(
 ) -> Result<Confined, BoundaryError> {
     nix::sched::unshare(nix::sched::CloneFlags::CLONE_NEWNET)
         .map_err(|e| BoundaryError::Netns(format!("unshare(CLONE_NEWNET): {e}")))?;
+    // Before Landlock, which makes /proc unreadable to this thread.
+    check_fds()?;
     let abi = landlock(plan)?;
     seccomp::install().map_err(BoundaryError::Seccomp)?;
     // std drops supplementary groups (setgroups(0)) only when the real uid is 0.
@@ -305,7 +308,6 @@ pub(super) fn spawn(
     args: &[String],
 ) -> Result<Confined, BoundaryError> {
     let plan = plan(b, prog)?;
-    check_fds()?;
     let b = b.clone();
     let args = args.to_vec();
     let t = std::thread::Builder::new()
