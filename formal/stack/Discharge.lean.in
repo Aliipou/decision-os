@@ -1,0 +1,359 @@
+/-! # Discharge of the stack obligations by the existing Decision OS models
+
+Everything above this point in the generated `Discharge.lean` is copied verbatim by
+`formal/stack/assemble.py` from (decision-os, commit recorded in the generated header):
+  formal/stack/Stack.lean, formal/core-v2/CoreV2.lean, formal/authority/Authority.lean,
+  formal/pep/Pep.lean, formal/audit/Audit.lean.
+No existing proof is rewritten. New lemmas below are marked NEW.
+
+A discharge here is a MODEL proof: it shows the model of a layer meets the stack obligation.
+It is not a proof about the Rust code (IMPLEMENTATION_REFINED stays false until F3).
+-/
+
+namespace StackDischarge
+
+open Stack
+
+/-! ## Verdict lattice: Stack.Verdict and Pep.Verdict are the same lattice -/
+
+def toPep : Stack.Verdict → Pep.Verdict
+  | .allow => .allow | .limit => .limit | .contain => .contain | .defer => .defer | .deny => .deny
+
+def ofPep : Pep.Verdict → Stack.Verdict
+  | .allow => .allow | .limit => .limit | .contain => .contain | .defer => .defer | .deny => .deny
+
+theorem ofPep_toPep (v : Stack.Verdict) : ofPep (toPep v) = v := by cases v <;> rfl
+theorem toPep_ofPep (v : Pep.Verdict) : toPep (ofPep v) = v := by cases v <;> rfl
+
+theorem toPep_permitting (v : Stack.Verdict) : Pep.permitting (toPep v) = Stack.permitting v := by
+  cases v <;> rfl
+
+/-! ## FDK / legitimacy: CoreV2 (spec/formal-core-v2.md) -/
+
+def ofOutcome : CoreV2.Outcome → Stack.Verdict
+  | .allow => .allow
+  | .deny _ => .deny
+  | .defer _ => .defer
+
+/-- The stack specification read off a CoreV2 fact base: the owner of a resource is the first
+    title for it; consent is CoreV2's `ValidConsent`; the fingerprint is the action id (the id
+    CoreV2 consents bind to). -/
+def coreSpec (db : CoreV2.DB) : Spec where
+  Act := CoreV2.Action
+  fp := fun a => a.id
+  principal := fun a => a.principal
+  res := fun a => a.res
+  right := fun a => a.op
+  kind := fun _ => .toolCall
+  owner := fun r => (db.titles.find? (fun t => t.1 == r)).map Prod.snd
+  Consents := fun p a => CoreV2.ValidConsent db p a
+
+/-- The FDK layer as the model has it: CoreV2 `evaluate`, failing closed on any fault. -/
+def coreFdk (db : CoreV2.DB) (a : CoreV2.Action) (f : Fault) : Stack.Verdict :=
+  if f = .none then ofOutcome (CoreV2.evaluate db a) else .deny
+
+/-- DISCHARGED (model): FdkOblig, from `CoreV2.evaluate_allow_iff`. -/
+theorem fdk_core_oblig (db : CoreV2.DB) : FdkOblig (coreSpec db) (coreFdk db) := by
+  intro a h
+  have he : CoreV2.evaluate db a = .allow := by
+    simp only [coreFdk, if_pos rfl] at h
+    cases hc : CoreV2.evaluate db a with
+    | allow => rfl
+    | deny r => rw [hc] at h; cases h
+    | defer r => rw [hc] at h; cases h
+  obtain ⟨_, _, hown, _, _, hcons⟩ := (CoreV2.evaluate_allow_iff db a).mp he
+  have hres : a.res ∈ CoreV2.Res a := List.mem_cons_self ..
+  cases hf : db.titles.find? (fun t => t.1 == a.res) with
+  | none =>
+    obtain ⟨t, ht, ht1⟩ := hown.2 a.res hres
+    have := List.find?_eq_none.mp hf t ht
+    simp [ht1] at this
+  | some t =>
+    have hm : t ∈ db.titles := List.mem_of_find?_eq_some hf
+    have hp : t.1 = a.res := by simpa using List.find?_some hf
+    refine ⟨t.2, ?_, ?_⟩
+    · show (db.titles.find? (fun t => t.1 == a.res)).map Prod.snd = some t.2
+      rw [hf]; rfl
+    · have := hcons.1 t hm (by rw [hp]; exact hres)
+      exact this
+
+/-! ## Authority: dos-authority chain (formal/authority/Authority.lean) -/
+
+def capView (env : Authority.Env) (rightOf : Nat → Authority.Right) (c : Authority.Cap) :
+    GrantView :=
+  ⟨env.trustedRoot c.kid, fun r => rightOf r ∈ c.rights,
+    fun x => Authority.scopeCovers c.scope (.exact [x]) = true⟩
+
+def dosLeaf (env : Authority.Env) (rightOf : Nat → Authority.Right) (chain : List Authority.Cap) :
+    GrantView :=
+  match chain.getLast? with
+  | some l => capView env rightOf l
+  | none => ⟨false, fun _ => False, fun _ => False⟩
+
+/-- The authority check as the model has it: `Authority.grants` (verify_chain + the leaf holds
+    the right and covers the resource), failing closed on any fault. -/
+def dosAuthEval (S : Spec) (env : Authority.Env) (rightOf : Nat → Authority.Right)
+    (chain : List Authority.Cap) (t : Int) (a : S.Act) (f : Fault) : Bool :=
+  decide (f = .none) && Authority.grants env t chain (rightOf (S.right a)) [S.res a]
+
+/-- NEW: a verified chain has a trusted root (the `trustedRoot` conjunct of `verify`). -/
+theorem verify_trusted (env : Authority.Env) (now : Int) (root : Authority.Cap)
+    (rest : List Authority.Cap) (h : Authority.verify env now (root :: rest) = true) :
+    env.trustedRoot root.kid = true := by
+  simp only [Authority.verify, Bool.and_eq_true] at h
+  exact h.1.1.1.1.2
+
+/-- DISCHARGED (model): AuthOblig, from `Authority.chain_narrower_root`,
+    `Authority.last_cons_mem`, `Authority.covers_trans`. -/
+theorem auth_dos_oblig (S : Spec) (env : Authority.Env) (rightOf : Nat → Authority.Right) :
+    AuthOblig S (dosAuthEval S env rightOf) (dosLeaf env rightOf) := by
+  intro chain t a h
+  have hg : Authority.grants env t chain (rightOf (S.right a)) [S.res a] = true := by
+    simpa [dosAuthEval] using h
+  cases chain with
+  | nil => rw [Authority.empty_chain_grants_nothing] at hg; cases hg
+  | cons root rest =>
+    have hg' := hg
+    simp only [Authority.grants, Bool.and_eq_true] at hg'
+    obtain ⟨hv, hl⟩ := hg'
+    cases hlast : (root :: rest).getLast? with
+    | none => rw [hlast] at hl; cases hl
+    | some leaf =>
+      rw [hlast] at hl
+      simp only [Bool.and_eq_true] at hl
+      have hr : rightOf (S.right a) ∈ leaf.rights := of_decide_eq_true hl.1
+      have hview : dosLeaf env rightOf (root :: rest) = capView env rightOf leaf := by
+        simp only [dosLeaf, hlast]
+      rw [hview]
+      have hnar : leaf = root ∨ Authority.Narrower leaf root := by
+        cases Authority.last_cons_mem root rest leaf hlast with
+        | inl e => exact Or.inl e
+        | inr m => exact Or.inr (Authority.chain_narrower_root env t root rest hv leaf m)
+      refine ⟨hr, hl.2, capView env rightOf root, verify_trusted env t root rest hv, ?_, ?_⟩
+      · intro r hrl
+        rcases hnar with e | n
+        · rw [← e]; exact hrl
+        · exact n.1 _ hrl
+      · intro x hx
+        rcases hnar with e | n
+        · rw [← e]; exact hx
+        · have hx' : ∃ q ∈ leaf.scope, Authority.covers q (.exact [x]) = true :=
+            of_decide_eq_true hx
+          obtain ⟨q, hq, hqc⟩ := hx'
+          obtain ⟨u, hu, huq⟩ := n.2.1 q hq
+          exact decide_eq_true ⟨u, hu, Authority.covers_trans u q _ huq hqc⟩
+
+/-! ## PEP spend: formal/pep/Pep.lean -/
+
+/-- NEW: a granted spend leaves the token held (first half of the proof of
+    `Pep.no_second_grant`, stated on its own). -/
+theorem grant_held (st : Pep.State) (n : Int) (id : Nat) (exp : Int) (f : Bool)
+    (h : (Pep.step st n (Pep.Op.spend id exp f)).2 = true) :
+    Pep.Held id exp (Pep.step st n (Pep.Op.spend id exp f)).1 := by
+  by_cases hn : exp ≤ max st.clock n
+  · simp [Pep.step, hn] at h
+  · by_cases hp : Pep.present st.spent id = true
+    · simp [Pep.step, hn, Pep.trySpend, hp] at h
+    · have hp' : Pep.present st.spent id = false := by simpa using hp
+      simp only [Pep.step, hn, Pep.trySpend, hp']
+      exact Or.inl (List.mem_cons_self ..)
+
+/-- The PEP as the model has it: verify the kernel signature, compose the verdicts with
+    `Pep.final` (meet of signed, authority and evaluators), then the store's one-time spend
+    `Pep.step`. A storage fault is `Pep.Op.storeDown`; any other fault refuses. -/
+def pepSpend {Sig : Type} [DecidableEq Sig] (kSign : Body → Sig) (st : Pep.State) (t : Int)
+    (d : Decision Sig) : Fault → Pep.State × Bool
+  | .none =>
+    if d.sig = kSign d.body ∧ Pep.permitting (Pep.final (toPep d.body.verdict)
+        (toPep d.body.authority) [toPep d.body.legit]) = true
+    then Pep.step st t (Pep.Op.spend d.body.tok d.body.exp false) else (st, false)
+  | .storage => Pep.step st t Pep.Op.storeDown
+  | .timeout => (st, false)
+  | .cryptoErr => (st, false)
+
+/-! ## Audit: formal/audit/Audit.lean -/
+
+def AuditLog {Hash : Type} (M : Audit.Model (Nat × Nat) Hash) : Type :=
+  { l : List (Audit.Entry (Nat × Nat) Hash) // Audit.Valid M l }
+
+/-- Append by the sink: the log stays a valid hash chain (`Audit.append_valid`). -/
+def auditAppend {Hash : Type} (M : Audit.Model (Nat × Nat) Hash) (l : AuditLog M)
+    (e : Nat × Nat) : AuditLog M :=
+  ⟨l.1 ++ [Audit.mk M l.1 e], Audit.append_valid M l.2 e⟩
+
+/-! ## The model stack: discharged layers plugged in, open layers as parameters -/
+
+def modelImpl (db : CoreV2.DB) (env : Authority.Env) (rightOf : Nat → Authority.Right)
+    {Hash : Type} (M : Audit.Model (Nat × Nat) Hash)
+    (Sig : Type) [DecidableEq Sig] (kSign aSign : Body → Sig)
+    (kernel : List (Ev CoreV2.Action (List Authority.Cap) Sig) → Body → Prop)
+    (exec : List (Ev CoreV2.Action (List Authority.Cap) Sig) → Decision Sig → CoreV2.Action → Prop)
+    (fpExec : CoreV2.Action → Nat) (direct : CoreV2.Action → Bool) (crashWindow : Bool) :
+    Impl (coreSpec db) where
+  fdk := coreFdk db
+  Cred := List Authority.Cap
+  authEval := dosAuthEval (coreSpec db) env rightOf
+  leaf := dosLeaf env rightOf
+  Sig := Sig
+  kSign := kSign
+  aSign := aSign
+  kernel := kernel
+  PSt := Pep.State
+  pInit := Pep.st0
+  pSpend := pepSpend kSign
+  POp := Pep.Op
+  pTick := fun st t o => (Pep.step st t o).1
+  pRecover := fun st => st
+  Held := fun st tok e => Pep.Held tok e st
+  exec := exec
+  fpExec := fpExec
+  LSt := AuditLog M
+  lInit := ⟨[], Audit.Valid.nil⟩
+  lAppend := auditAppend M
+  lEntries := fun l => l.1.map (fun e => e.body)
+  direct := direct
+  crashWindow := crashWindow
+
+section
+variable (db : CoreV2.DB) (env : Authority.Env) (rightOf : Nat → Authority.Right)
+  {Hash : Type} (M : Audit.Model (Nat × Nat) Hash) (Sig : Type) [DecidableEq Sig]
+  (kSign aSign : Body → Sig)
+  (kernel : List (Ev CoreV2.Action (List Authority.Cap) Sig) → Body → Prop)
+  (exec : List (Ev CoreV2.Action (List Authority.Cap) Sig) → Decision Sig → CoreV2.Action → Prop)
+  (fpExec : CoreV2.Action → Nat) (direct : CoreV2.Action → Bool) (crashWindow : Bool)
+
+/-- DISCHARGED (model): PepOblig, from `Pep.final_permitting` (DENY absorbing),
+    `Pep.step_held`, `Pep.held_refuses`, `Pep.store_down_refuses` and NEW `grant_held`. -/
+theorem pep_oblig :
+    PepOblig (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec direct crashWindow) where
+  grant := by
+    intro st t d h
+    simp only [modelImpl, pepSpend] at h
+    split at h
+    · rename_i hc
+      obtain ⟨hs, ha, he⟩ := Pep.final_permitting _ _ _ hc.2
+      have hl := he (toPep d.body.legit) (List.mem_cons_self ..)
+      rw [toPep_permitting] at hs ha hl
+      exact ⟨hc.1, hl, ha, hs⟩
+    · cases h
+  held_new := by
+    intro st t d f h
+    cases f with
+    | none =>
+      simp only [modelImpl, pepSpend] at h ⊢
+      split at h
+      · rename_i hc; simp only [hc, and_self, if_true]; exact grant_held _ _ _ _ _ h
+      · cases h
+    | storage =>
+      simp only [modelImpl, pepSpend] at h
+      rw [(Pep.store_down_refuses st t).1] at h; cases h
+    | timeout => cases h
+    | cryptoErr => cases h
+  held_spend := by
+    intro st t d f tok e h
+    cases f with
+    | none =>
+      simp only [modelImpl, pepSpend]
+      split
+      · exact Pep.step_held _ _ _ _ _ h
+      · exact h
+    | storage => exact Pep.step_held _ _ _ _ _ h
+    | timeout => exact h
+    | cryptoErr => exact h
+  held_tick := fun st t o tok e h => Pep.step_held tok e st t o h
+  refuse := by
+    intro st t d f h
+    cases f with
+    | none =>
+      simp only [modelImpl, pepSpend]
+      split
+      · exact Pep.held_refuses _ _ _ _ _ h
+      · rfl
+    | storage => exact (Pep.store_down_refuses st t).1
+    | timeout => rfl
+    | cryptoErr => rfl
+
+/-- Persistence in the MODEL: `Pep.State` is the durable store itself, so recovery is the
+    identity. This says nothing about dos-store durability (OPEN at implementation level). -/
+theorem persist_model :
+    PersistOblig (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec direct crashWindow) :=
+  fun _ _ _ h => h
+
+/-- Fail-closed in the MODEL: by the wrappers above; the storage fault through
+    `Pep.store_down_refuses`. -/
+theorem failclosed_model :
+    FailClosed (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec direct crashWindow) := by
+  intro f hf
+  refine ⟨fun a => by simp [modelImpl, coreFdk, hf], fun c t a => by simp [modelImpl, dosAuthEval, hf], ?_⟩
+  intro st t d
+  cases f with
+  | none => exact absurd rfl hf
+  | storage => exact (Pep.store_down_refuses st t).1
+  | timeout => rfl
+  | cryptoErr => rfl
+
+/-- DISCHARGED (model): AuditOblig. The log state is a valid hash chain by `Audit.append_valid`
+    (so `Audit.fork_free`, `Audit.anchor_binds` apply to it); its entries are exactly the
+    appended ones, in order. -/
+theorem audit_oblig :
+    AuditOblig (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec direct crashWindow) :=
+  ⟨rfl, fun l e => by simp [modelImpl, auditAppend, Audit.mk]⟩
+
+/-- Every reachable audit log of the model stack is a valid hash chain. -/
+theorem audit_log_valid
+    (l : (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec direct crashWindow).LSt) :
+    Audit.Valid M l.1 := l.2
+
+/-- END-TO-END COMPOSITION over the model stack: with the FDK, authority, PEP, persistence,
+    fail-closed and audit obligations discharged by the models above, the top theorem holds
+    under exactly the OPEN obligations (kernel signing, executor, mediation, canonicalization)
+    and the named hypotheses (EUF-CMA, fingerprint collision resistance, crash model). -/
+theorem model_no_unauthorized_effect
+    (hK : KernelOblig (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec direct crashWindow))
+    (hX : ExecOblig (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec direct crashWindow))
+    (hM : Mediation (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec direct crashWindow))
+    (hCan : CanonOblig (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec direct crashWindow))
+    (hE : EufCma (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec direct crashWindow))
+    (hFp : FpCR (coreSpec db))
+    (hC : CrashModel (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec direct crashWindow)) :
+    ∀ c, Reach (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec direct crashWindow) c →
+      NoUnauthorizedEffect (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec direct crashWindow) c :=
+  no_unauthorized_effect _ (fdk_core_oblig db) (auth_dos_oblig (coreSpec db) env rightOf) hK
+    (pep_oblig db env rightOf M Sig kSign aSign kernel exec fpExec direct crashWindow)
+    (persist_model db env rightOf M Sig kSign aSign kernel exec fpExec direct crashWindow)
+    (failclosed_model db env rightOf M Sig kSign aSign kernel exec fpExec direct crashWindow) hX hM hCan
+    (audit_oblig db env rightOf M Sig kSign aSign kernel exec fpExec direct crashWindow) hE hFp hC
+
+end
+
+/-! ## Non-vacuity of the discharged layers: each accepts something and refuses something -/
+
+theorem fdk_nonvacuous :
+    permitting (coreFdk CoreV2.db0 CoreV2.a0 .none) = true ∧
+    permitting (coreFdk CoreV2.db0 { CoreV2.a0 with chain := [] } .none) = false := by
+  refine ⟨?_, ?_⟩
+  · have h : CoreV2.evaluate CoreV2.db0 CoreV2.a0 = .allow := by decide
+    simp [coreFdk, h, ofOutcome, permitting]
+  · simp [coreFdk, CoreV2.witness_deny_no_grant, ofOutcome, permitting]
+
+theorem auth_nonvacuous :
+    Authority.grants Authority.wEnv 10 [Authority.wRoot, Authority.wChild] Authority.Right.read
+      [7, 8, 9] = true ∧
+    Authority.verify Authority.wEnv 10
+      [Authority.wRoot, { Authority.wChild with rights := [.read, .execute] }] = false :=
+  ⟨Authority.witness_grants, Authority.witness_amplifying_rejected⟩
+
+theorem pep_nonvacuous :
+    (Pep.step Pep.st0 5 (Pep.Op.spend 1 100 false)).2 = true ∧
+    Pep.anyGrant 1 100 (Pep.step Pep.st0 5 (Pep.Op.spend 1 100 true)).1
+      [(6, .gc), (7, .storeDown), (8, .spend 1 100 false), (200, .gc),
+       (201, .spend 1 100 false)] = false :=
+  ⟨Pep.witness_first_granted, Pep.witness_replay_refused⟩
+
+end StackDischarge
+
+#print axioms StackDischarge.model_no_unauthorized_effect
+#print axioms StackDischarge.fdk_core_oblig
+#print axioms StackDischarge.auth_dos_oblig
+#print axioms StackDischarge.pep_oblig
+#print axioms StackDischarge.audit_oblig

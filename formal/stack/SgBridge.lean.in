@@ -1,0 +1,76 @@
+/-! # Discharge of AuthOblig by the Sluicegate chain model (FreedomKernel, Lean 4.14)
+
+Above: the stack specification (Stack.lean sections 1-6, verbatim) and the Sluicegate models
+Chain.lean and ChainBundle.lean (verbatim). The theorem below proves the stack's `AuthOblig`
+for the authority check "dag.rs `validate_chain` accepts (model `chainOk`), the leaf covers the
+action's resource and holds its right bit" (engine.rs layer-2 `capOk`, single right), using
+`ChainBundle.chainOk_sound` (which carries `Chain.walk_sound`). The crypto oracle stays a
+parameter (a hypothesis, not an axiom). MODEL proof only: it covers the rules of the bundle
+model (dag.rs rules as of sluicegate c3db4f0, model file on refine/aeneas-validate-chain),
+not the dag.rs on sluicegate main.
+-/
+
+namespace StackSg
+
+open Stack FreedomKernel.Chain FreedomKernel.ChainBundle
+
+/-- The Rust input shape of `validate_chain`: the bundle and the leaf proof. -/
+structure SgCred (H : Type) where
+  bundle : List (Proof H)
+  leaf : Proof H
+
+variable {H : Type} [DecidableEq H]
+
+/-- The authority check as the Sluicegate model has it, failing closed on any fault. -/
+def sgAuthEval (O : Oracle H) (enc : H → Nat) (m : Nat) (S : Spec) (c : SgCred H) (t : Int)
+    (a : S.Act) (f : Fault) : Bool :=
+  decide (f = .none) && chainOk O c.bundle m t.toNat c.leaf &&
+    decide (enc c.leaf.resource = S.res a) && decide (S.right a < 64) &&
+    c.leaf.rights.getLsbD (S.right a)
+
+def sgLeaf (enc : H → Nat) (c : SgCred H) : GrantView :=
+  ⟨true, fun i => i < 64 ∧ c.leaf.rights.getLsbD i = true, fun x => x = enc c.leaf.resource⟩
+
+/-- DISCHARGED (model): AuthOblig, from `ChainBundle.chainOk_sound` and `Chain.noExcess_bits`.
+    The anchored root is the root node the walk reaches (`isRoot`, root signature checked). -/
+theorem sg_auth_oblig (O : Oracle H) (enc : H → Nat) (henc : ∀ a b, enc a = enc b → a = b)
+    (m : Nat) (S : Spec) : AuthOblig S (sgAuthEval O enc m S) (sgLeaf enc) := by
+  intro c t a h
+  simp only [sgAuthEval, Bool.and_eq_true, decide_eq_true_eq] at h
+  obtain ⟨⟨⟨⟨_, hok⟩, hres⟩, hlt⟩, hbit⟩ := h
+  obtain ⟨r, _, hroot, hex, hrr, _⟩ := chainOk_sound O enc henc c.bundle m t.toNat c.leaf hok
+  refine ⟨⟨hlt, hbit⟩, hres.symm, ⟨r.isRoot, fun i => i < 64 ∧ r.rights.getLsbD i = true,
+    fun x => x = r.resource⟩, hroot, ?_, ?_⟩
+  · intro i hi
+    exact ⟨hi.1, noExcess_bits hex i hi.1 hi.2⟩
+  · intro x hx
+    show x = r.resource
+    rw [hx]; exact hrr
+
+/-- Non-vacuity: the check accepts the witness chain of ChainBundle at time 50 and refuses the
+    same chain at time 101 (expired), and refuses under a fault. -/
+def sgS : Spec where
+  Act := Nat
+  fp := fun a => a
+  principal := fun _ => 1
+  res := fun _ => 3
+  right := fun a => a
+  kind := fun _ => .toolCall
+  owner := fun _ => some 1
+  Consents := fun _ _ => False
+
+theorem sg_nonvacuous :
+    sgAuthEval okOracle (fun n => n) 1 sgS ⟨[rootP, childP], childP⟩ 50 (0 : Nat) .none = true ∧
+    sgAuthEval okOracle (fun n => n) 1 sgS ⟨[rootP, childP], childP⟩ 101 (0 : Nat) .none = false ∧
+    sgAuthEval okOracle (fun n => n) 1 sgS ⟨[rootP, childP], childP⟩ 50 (0 : Nat) .timeout = false := by
+  have h1 := witness_permit
+  have h2 := witness_deny_expired
+  refine ⟨?_, ?_, ?_⟩
+  · simp only [sgAuthEval, show (50 : Int).toNat = 50 from rfl, h1]; decide
+  · simp only [sgAuthEval, show (101 : Int).toNat = 101 from rfl, h2]; decide
+  · simp [sgAuthEval]
+
+end StackSg
+
+#print axioms StackSg.sg_auth_oblig
+#print axioms StackSg.sg_nonvacuous
