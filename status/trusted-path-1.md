@@ -228,10 +228,23 @@ Worktree `D:\dos-wt\tp17`, base head 086533d, Windows gnu 1.96.0.
   ```
   After the fix: `tp_consent` 4 passed (01 refused with no signed intent; 02 signed with a
   valid consent, and the one-use consent refuses the second call).
-- **S3-2 (a) kernel.key ACL.** Windows: created with an explicit owner-only ACL (temp file,
-  `icacls /inheritance:r /grant:r *<SID>:(F)`, then the seed, then hard link), wherever the
-  home is; no ACL, no key. `tp_key_acl_01` (one ACE, the current user, `(F)`, not `(I)`; a
-  plain file in the same dir does inherit). Doc corrected (`design/trusted-path-1.md`).
+- **S3-2 (a) kernel.key ACL.** Windows: created with an owner-only DACL wherever the home
+  is (temp file; new protected DACL with one full-control entry for the current user via
+  PowerShell `SetAccessControl`; read back with `icacls /save`, must be exactly
+  `D:P..(A;;FA;;;<SID>)`; then the seed, then hard link); no DACL, no key. At every load the
+  DACL is re-checked and a key that is not owner-only is refused. Doc corrected
+  (`design/trusted-path-1.md`). The first version (`icacls /inheritance:r /grant:r`) passed
+  locally but failed on CI, which is why it was replaced:
+  ```
+  test (windows-latest), run 51049894983:
+  tp_key_acl_01_the_kernel_key_is_owner_only_and_not_inherited ... FAILED
+  ["NT AUTHORITY\SYSTEM:(F)", "BUILTIN\Administrators:(F)", "runnervm8z2it\runneradmin:(F)"]
+  ```
+  (where nothing is inheritable, a new file gets SYSTEM and Administrators from the creator's
+  default DACL as explicit entries, which `/inheritance:r` does not remove). Tests:
+  `tp_key_acl_01`, `tp_key_acl_r2_01` (SDDL check, all platforms), `tp_key_acl_r2_02` (the
+  CI condition reproduced: parent with nothing inheritable), `tp_key_acl_r2_03` (a widened
+  key is refused at load; the untouched key loads).
 - **(b)** The stale "No red-team or verifier round yet" line is corrected.
 - **(c)** No Kani harness for mint exists; `design/trusted-path.md` now names the proptest
   `never_signs_a_non_permitting_result` and says the harness is open work.
@@ -255,8 +268,10 @@ scripts/check-protected.sh   (protected paths: unchanged)                       
 
 ### NOT covered (round 2)
 
-- An existing `kernel.key` is not re-checked on Windows: one whose ACL was widened later is
-  still used. The ACL is only tested on Windows (`#![cfg(windows)]`).
+- The Windows DACL check needs `powershell.exe`, `icacls.exe` and `whoami.exe` in
+  `%SystemRoot%\System32` (fails closed without them) and runs them at every key load. An
+  owner-only DACL does not stop an administrator or a process of the same user (mode A).
+  The Windows tests run only on Windows (`cfg(windows)`).
 - The MCP proxy pre-check on the trusted path does not run the consent gate, so its own
   `ALLOW` entry can precede a minter refusal for missing consent (the call is refused and
   audited as `refused`). A consent-required call whose policy answer is Ask still prompts a

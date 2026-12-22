@@ -78,12 +78,16 @@ later moves `TrustedPath` behind IPC without touching the proxies.
 `<home>/kernel/kernel.key` holds the decision signing seed (32 bytes, hex), created on first
 use with `create_new_file` (atomic, never overwritten). On Unix the directory is 0700 and the
 file 0600, and a key file readable by group or others is refused at load. On Windows the key
-is created with an explicit owner-only ACL wherever the home is: an empty temporary file is
-restricted with `icacls <tmp> /inheritance:r /grant:r *<SID>:(F)` (the SID from
-`whoami /user`, both run from `%SystemRoot%\System32`, never a `PATH` lookup), then the
-seed is written and the file is hard-linked into place; if the ACL cannot be set, no key is
-created and no proxy starts. An existing key is not re-checked on Windows (not covered: a key
-whose ACL was widened later is still used). In mode A the
+is created with an owner-only DACL wherever the home is: an empty temporary file gets a new,
+protected DACL with one full-control entry for the current user (PowerShell
+`FileSecurity`/`SetAccessControl`, path passed in an environment variable), the DACL is read
+back with `icacls /save` and must be exactly `D:P..(A;;FA;;;<SID>)` (SID from
+`whoami /user`; every tool run from `%SystemRoot%\System32`, never a `PATH` lookup), then the
+seed is written and the file is hard-linked into place. If that fails, no key is created and
+no proxy starts. Removing only inherited entries is not enough: where nothing is inheritable
+a new file gets SYSTEM and Administrators from the creator's default DACL (seen on the
+windows-latest CI runner). At every load the DACL is read back and a key that is not
+owner-only is refused, as a group/other-readable key is on Unix. In mode A the
 agent's OS user can read this key; mode A defends against the model, not against a hostile
 local process. Custody moves to mode B (kernel service under its own account, parent design
 2.6 and PRs 14 to 17), and the owner key of E18 is a separate key provisioned in PR 5.
@@ -110,7 +114,7 @@ local process. Custody moves to mode B (kernel service under its own account, pa
 |---|---|
 | Composed verdict DENY or DEFER | no signature; refused, audited (`kind: refused`, `code: not_permitting`) |
 | Composed verdict LIMIT or CONTAIN | no signature (no obligation producer); refused, audited |
-| Kernel key missing and cannot be created, unreadable, wrong length, group/other readable (Unix), owner-only ACL cannot be set at creation (Windows) | no proxy starts (exit 2) |
+| Kernel key missing and cannot be created, unreadable, wrong length, group/other readable (Unix), owner-only DACL cannot be set at creation or is not owner-only at load (Windows) | no proxy starts (exit 2) |
 | Spent store cannot open | no proxy starts |
 | Spent store fails at spend | PEP `spent_store_unavailable`, nothing runs |
 | Replay of a decision (same process or after restart) | PEP `already_spent` |

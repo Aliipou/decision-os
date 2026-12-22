@@ -37,10 +37,11 @@ pub fn kernel_dir(audit: &Path) -> PathBuf {
 
 /// The kernel signing seed in `dir/kernel.key`, created on first use (never overwritten).
 /// On Unix the directory is created 0700 and a key readable by group or others is refused.
-/// On Windows the key is created with an explicit owner-only ACL (inheritance removed, one
-/// full-control entry for the current user's SID), set before the seed is written, wherever
-/// `dir` is; if the ACL cannot be set, no key is created. A key that already exists is not
-/// re-checked on Windows. Custody moves to mode B later.
+/// On Windows the key is created with an owner-only DACL (protected, nothing inherited or
+/// kept, one full-control entry for the current user's SID), set before the seed is
+/// written, wherever `dir` is; if it cannot be set, no key is created. At every load the
+/// DACL is read back (`icacls /save`) and a key that is not owner-only is refused, as on
+/// Unix. Custody moves to mode B later.
 pub fn ensure_kernel_key(dir: &Path) -> Result<[u8; 32], String> {
     let mut b = std::fs::DirBuilder::new();
     b.recursive(true);
@@ -72,6 +73,16 @@ pub fn ensure_kernel_key(dir: &Path) -> Result<[u8; 32], String> {
                 "{} is readable by other users (mode {:o}); refusing to use it",
                 path.display(),
                 mode & 0o777
+            ));
+        }
+    }
+    #[cfg(windows)]
+    {
+        let sddl = dacl_sddl(&path)?;
+        if !owner_only_sddl(&sddl, &current_user_sid()?) {
+            return Err(format!(
+                "{} is not owner-only (DACL {sddl}); refusing to use it",
+                path.display()
             ));
         }
     }
@@ -110,26 +121,104 @@ pub fn current_user_sid() -> Result<String, String> {
     }
 }
 
-/// Replaces the ACL of `path` with one full-control entry for the current user, with
-/// inheritance removed (`icacls <path> /inheritance:r /grant:r *<SID>:(F)`).
+/// The script `restrict_to_owner` runs: a new, protected DACL (nothing inherited, nothing
+/// kept) with one full-control entry for the user the process runs as, on the file named by
+/// `DOS_KEY_PATH` (the path is never part of the command text).
+#[cfg(windows)]
+const OWNER_ONLY_PS: &str = "$ErrorActionPreference='Stop'; \
+$a=New-Object System.Security.AccessControl.FileSecurity; \
+$a.SetAccessRuleProtection($true,$false); \
+$u=[System.Security.Principal.WindowsIdentity]::GetCurrent().User; \
+$a.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($u,\
+[System.Security.AccessControl.FileSystemRights]::FullControl,\
+[System.Security.AccessControl.AccessControlType]::Allow))); \
+[System.IO.File]::SetAccessControl($env:DOS_KEY_PATH,$a)";
+
+/// Replaces the DACL of `path` with exactly one full-control entry for the current user,
+/// protected from inheritance, then checks the result: `icacls /save` must report the SDDL
+/// `D:P..(A;;FA;;;<SID>)` and nothing else. Removing only inherited entries is not enough:
+/// a file created where nothing is inheritable gets explicit entries from the creator's
+/// default DACL (SYSTEM, Administrators), which the CI run of 2026-12-22 showed.
 #[cfg(windows)]
 pub fn restrict_to_owner(path: &Path) -> Result<(), String> {
     let sid = current_user_sid()?;
-    let out = std::process::Command::new(system32("icacls.exe"))
-        .arg(path)
-        .args(["/inheritance:r", "/grant:r"])
-        .arg(format!("*{sid}:(F)"))
+    let ps = system32("WindowsPowerShell\\v1.0\\powershell.exe");
+    let st = std::process::Command::new(ps)
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+        ])
+        .args(["-Command", OWNER_ONLY_PS])
+        .env("DOS_KEY_PATH", path)
         .output()
-        .map_err(|e| format!("cannot run icacls: {e}"))?;
-    if out.status.success() {
+        .map_err(|e| format!("cannot run powershell: {e}"))?;
+    if !st.status.success() {
+        return Err(format!(
+            "cannot restrict {} to its owner (exit {:?})",
+            path.display(),
+            st.status.code()
+        ));
+    }
+    let sddl = dacl_sddl(path)?;
+    if owner_only_sddl(&sddl, &sid) {
         Ok(())
     } else {
         Err(format!(
-            "cannot restrict {} to its owner (icacls exit {:?})",
-            path.display(),
-            out.status.code()
+            "{} is not owner-only after restricting it ({sddl})",
+            path.display()
         ))
     }
+}
+
+/// The DACL of `path` as SDDL (`icacls <path> /save <tmp>`, UTF-16LE).
+#[cfg(windows)]
+pub fn dacl_sddl(path: &Path) -> Result<String, String> {
+    let mut save = path.as_os_str().to_os_string();
+    save.push(".sddl");
+    let save = PathBuf::from(save);
+    let _ = std::fs::remove_file(&save);
+    let st = std::process::Command::new(system32("icacls.exe"))
+        .arg(path)
+        .arg("/save")
+        .arg(&save)
+        .output()
+        .map_err(|e| format!("cannot run icacls: {e}"))?;
+    let bytes = std::fs::read(&save);
+    let _ = std::fs::remove_file(&save);
+    let bytes = bytes.map_err(|e| format!("cannot read the saved ACL: {e}"))?;
+    if !st.status.success() {
+        return Err(format!("icacls /save failed (exit {:?})", st.status.code()));
+    }
+    let units: Vec<u16> = bytes
+        .chunks_exact(2)
+        .filter_map(|c| <[u8; 2]>::try_from(c).ok())
+        .map(u16::from_le_bytes)
+        .collect();
+    let text = String::from_utf16(&units).map_err(|_| "the saved ACL is not UTF-16")?;
+    text.lines()
+        .map(str::trim)
+        .find(|l| l.starts_with("D:"))
+        .map(str::to_owned)
+        .ok_or_else(|| "no DACL in the saved ACL".into())
+}
+
+/// `D:<flags with P>(A;;FA;;;<sid>)` and nothing more: protected, one allow-full-control
+/// entry for `sid`, no other entry, no SACL or other section.
+pub fn owner_only_sddl(sddl: &str, sid: &str) -> bool {
+    let Some(rest) = sddl.strip_prefix("D:") else {
+        return false;
+    };
+    let Some(open) = rest.find('(') else {
+        return false;
+    };
+    let (flags, aces) = rest.split_at(open);
+    flags.contains('P')
+        && flags
+            .bytes()
+            .all(|b| matches!(b, b'P' | b'A' | b'I' | b'R'))
+        && aces == format!("(A;;FA;;;{sid})")
 }
 
 /// Creates `path` holding `hex` with an owner-only ACL: an empty temporary file is created,
