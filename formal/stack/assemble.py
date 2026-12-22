@@ -7,6 +7,7 @@ existing models by hand, this script concatenates them byte for byte:
 
   formal/stack/Discharge.lean  (Lean 4.36, committed, checked by CI like every formal file)
       = Stack.lean + core-v2/CoreV2.lean + authority/Authority.lean + pep/Pep.lean
+        + pep/PepDurable.lean
         + audit/Audit.lean + Discharge.lean.in
 
   SgBridge.lean (Lean 4.14, NOT committed: the Sluicegate FreedomKernel models are Lean 4.14
@@ -35,6 +36,7 @@ DOS_SOURCES = [
     "core-v2/CoreV2.lean",
     "authority/Authority.lean",
     "pep/Pep.lean",
+    "pep/PepDurable.lean",
     "audit/Audit.lean",
 ]
 
