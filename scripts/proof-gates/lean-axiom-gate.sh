@@ -9,7 +9,12 @@
 #   3. fail if any declaration depends on an axiom other than propext, Classical.choice,
 #      Quot.sound (sorryAx, Lean.ofReduceBool from native_decide, a custom `axiom`, ...) unless
 #      the pair "<declaration> <axiom>" is in the committed allowlist;
-#   4. fail if the file has zero user theorems or fewer than its committed floor.
+#   4. fail if the file has zero user theorems or fewer than its committed floor;
+#   5. re-check every declaration of the compiled module with the kernel (leanchecker, shipped
+#      with and pinned by the Lean toolchain), so a declaration added with kernel checking
+#      switched off (set_option debug.skipKernelTC, run_cmd addDecl) fails;
+#   6. belt and braces: refuse source that turns kernel checks off or runs meta code
+#      (debug.* options, run_cmd/run_elab/run_meta, addDecl, #eval).
 # A pass needs BOTH exit code 0 from Lean AND the checker's own "PROOF-GATE OK" line, so a
 # checker that never ran cannot pass.
 #
@@ -18,7 +23,7 @@
 #   lean-axiom-gate.sh --floor N --allowlist FILE FILE.lean...    explicit floor (self-tests)
 set -uo pipefail
 
-floors="" allowlist="" floor="" all=""
+floors="" allowlist="" floor="" all="" scan=1
 files=()
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -26,6 +31,7 @@ while [ $# -gt 0 ]; do
     --allowlist) allowlist="$2"; shift 2 ;;
     --floor) floor="$2"; shift 2 ;;
     --all) all="$2"; shift 2 ;;
+    --no-source-scan) scan=0; shift ;;   # self-test only: prove the kernel re-check alone rejects
     *) files+=("$1"); shift ;;
   esac
 done
@@ -42,6 +48,8 @@ allow_lean="$(grep -vE '^\s*(#|$)' "$allowlist" | awk '{printf "%s(`%s, `%s)", (
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 libdir="$(lean --print-libdir)"
+leanchecker="$(lean --print-prefix)/bin/leanchecker"
+[ -e "$leanchecker" ] || [ -e "$leanchecker.exe" ] || { echo "PROOF-GATE FAIL: leanchecker not found at $leanchecker" >&2; exit 1; }
 fail=0
 total=0
 
@@ -58,12 +66,28 @@ for f in "${files[@]}"; do
   fi
   if [ "$min" -lt 1 ]; then min=1; fi   # zero theorems is never a pass
 
+  if [ $scan -eq 1 ] && grep -nE 'debug\.skipKernelTC|set_option[[:space:]]+debug\.|\brun_(cmd|elab|meta|tac)\b|\baddDecl\b|#eval' "$f" >&2; then
+    echo "PROOF-GATE FAIL: $f turns kernel checks off or runs meta code (lines above)" >&2
+    fail=1; continue
+  fi
+
   rm -rf "$work/src" "$work/lib"; mkdir -p "$work/src" "$work/lib"
   cp "$f" "$work/src/ProofGateUnderTest.lean"
   if ! lean -R "$work/src" -o "$work/lib/ProofGateUnderTest.olean" "$work/src/ProofGateUnderTest.lean"; then
     echo "PROOF-GATE FAIL: $f does not elaborate" >&2
     fail=1; continue
   fi
+
+  leanpath="$work/lib:$libdir"
+  if command -v cygpath >/dev/null 2>&1; then leanpath="$(cygpath -w "$work/lib");$libdir"; fi  # Git Bash on Windows
+  # Kernel re-check of every declaration the module adds (not --fresh: the toolchain's own
+  # Init/Lean .oleans are trusted; everything this file contributes is replayed).
+  if ! kout="$(cd "$work" && LEAN_PATH="$leanpath" "$leanchecker" ProofGateUnderTest 2>&1)"; then
+    echo "$kout"
+    echo "PROOF-GATE FAIL: $f fails the kernel re-check (leanchecker)" >&2
+    fail=1; continue
+  fi
+  echo "PROOF-GATE KERNEL OK: leanchecker replayed every declaration of $f"
 
   cat > "$work/Check.lean" <<EOF
 import Lean
@@ -106,8 +130,6 @@ def proofGateFloor : Nat := $min
     logInfo m!"PROOF-GATE OK theorems={thms} floor={proofGateFloor} constants={md.constants.size}"
 EOF
 
-  leanpath="$work/lib:$libdir"
-  if command -v cygpath >/dev/null 2>&1; then leanpath="$(cygpath -w "$work/lib");$libdir"; fi  # Git Bash on Windows
   out="$(cd "$work" && LEAN_PATH="$leanpath" lean Check.lean 2>&1)"; rc=$?
   echo "$out" | sed -E 's/^[^ ]*Check\.lean:[0-9]+:[0-9]+: //'
   if [ $rc -ne 0 ] || ! echo "$out" | grep -qE 'PROOF-GATE OK theorems=[1-9][0-9]*'; then

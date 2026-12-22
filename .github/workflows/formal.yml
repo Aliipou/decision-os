@@ -44,7 +44,9 @@ jobs:
       # The axiom gate asks Lean, not the file text, which declarations each file defines:
       # every constant of the compiled module goes through Lean.collectAxioms, and a file
       # with zero theorems or fewer than its committed floor fails (no vacuous pass).
-      - name: Gate self-test (must reject sorry, custom axiom, namespace decoy, native_decide, zero theorems)
+      # Every declaration is also replayed through the kernel (leanchecker from the pinned
+      # toolchain), and source that turns kernel checks off or runs meta code is refused.
+      - name: Gate self-test (must reject sorry, custom axiom, namespace decoy, native_decide, zero theorems, skipKernelTC)
         run: bash scripts/proof-gates/self-test-lean.sh
       - name: Every file checks and every theorem uses only standard axioms
         run: |

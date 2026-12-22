@@ -8,9 +8,9 @@ fx="$here/fixtures/lean"
 allow="$here/fixtures/empty-allowlist.txt"
 fail=0
 
-expect_reject() {  # fixture, expected message (regex)
+expect_reject() {  # fixture, expected message (regex), [extra gate flags]
   local out rc
-  out="$(bash "$gate" --floor 1 --allowlist "$allow" "$fx/$1" 2>&1)"; rc=$?
+  out="$(bash "$gate" --floor 1 --allowlist "$allow" ${3:-} "$fx/$1" 2>&1)"; rc=$?
   if [ $rc -ne 0 ] && echo "$out" | grep -qE "$2"; then
     echo "SELF-TEST ok: $1 rejected (exit $rc; matched '$2')"
   else
@@ -25,6 +25,11 @@ expect_reject CustomAxiom.lean      'depends on non-standard axioms .*AxiomFixtu
 expect_reject NamespaceComment.lean 'depends on non-standard axioms .*Hidden\.cheat'
 expect_reject NativeDecide.lean     'depends on non-standard axioms .*native_decide'
 expect_reject NoTheorems.lean       '0 theorem\(s\), below the floor'
+# Verifier's bypass (draft PR #41, copied unchanged): debug.skipKernelTC + run_cmd addDecl adds
+# a theorem of False that collectAxioms reports as axiom-free. Rejected by the source scan,
+# and, with the scan switched off, by the kernel re-check alone.
+expect_reject SkipKernel.lean       'turns kernel checks off or runs meta code'
+expect_reject SkipKernel.lean       'fails the kernel re-check' --no-source-scan
 
 out="$(bash "$gate" --floor 3 --allowlist "$allow" "$fx/Good.lean" 2>&1)"; rc=$?
 if [ $rc -eq 0 ] && echo "$out" | grep -q 'PROOF-GATE OK theorems=3'; then
