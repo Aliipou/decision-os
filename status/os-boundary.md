@@ -90,6 +90,104 @@ PR #37 checks at d98add6:
   fail the same check.
 - Python macOS jobs were still queued when this was written; unrelated to this change.
 
+## Round 2: red-team finding RT37-1 (S1) and suspicions
+
+**Finding.** A confined tool could `connect()` to any world-connectable pathname `AF_UNIX`
+socket (seccomp allowed `socket(AF_UNIX)` + `connect`; the netns scopes only abstract names;
+Landlock refuses pathname `connect` only from ABI 9; CI kernel ABI 8). Red-team test
+`crates/dos-exec/tests/rt37_unix_socket.rs`, brought in **unchanged** (commit cd96d96, sha256
+`1e3d6fc127dac1e55502883f2da75e0182777c8e6af2de1e24572aee7426a18d`, equal to
+`origin/rt/os-boundary-37`), run by a new step of the `os-boundary` job. Red-team run:
+https://github.com/Aliipou/decision-os/actions/runs/50969208036 ("confined output: OK
+CONNECTED; accepted 0 -> 2").
+
+**Fix (capability channel, no ambient authority).**
+- seccomp refuses `socket`, `connect`, `bind`, `listen`, `accept`, `accept4`, `sendto`,
+  `sendmsg`, `sendmmsg`, `recvmsg`, `recvmmsg`, `shutdown`, `get/setsockopt`,
+  `getsockname`, `getpeername`, `inotify_*` (and `fanotify_*`, as before) with EPERM.
+  `socketpair` only for `AF_UNIX` + `SOCK_SEQPACKET`, and `recvfrom`: std's
+  `Command::spawn` on Linux reports exec errors over that pair (found by CI, run
+  50971793763: every confined spawn failed EPERM when `socketpair` was refused). The pair is
+  anonymous, cannot be bound or connected, and a seqpacket socket ignores destination
+  addresses. A stream pair is refused (tested).
+- The only channel to the PEP: the pipes at fd 0 (requests), 1 (replies), 2 (log), created
+  by the gateway before confinement; no other descriptor is inheritable (spawn refuses).
+  **Deviation from the brief**: pipes at 0-2, not a `socketpair` at a fixed fd: a fixed fd
+  needs `dup2` in `pre_exec` (`unsafe`, dos-exec is `forbid(unsafe_code)`); pipes carry no
+  `SCM_RIGHTS`; the unchanged red-team test reads the child's stdout as `ChildStdout`. Design
+  section "Capability channel" explains.
+- Tool gid must differ from the gateway's real and effective gid (Config refusal).
+- Distinct uid per concurrent tool: `OsBoundary::uid_range(lo, hi)`. Under a start lock the
+  first uid of the range that owns no process in `/proc` (running tool, surviving descendant,
+  unreaped zombie) is used; none free refuses. Chosen over filtering `kill`/`tgkill` to the
+  own process group because a filter cannot know the tool's pids at install time and
+  `raise`/`abort` and shells need `tgkill`/`kill` on their own children; separate uids make
+  the kernel refuse every cross-tool signal (and ptrace is refused anyway).
+- Tool stderr: `proxy::tool_stderr_line` escapes C0 (incl. CR, TAB, ESC), DEL, C1, bidi
+  controls and U+2028/2029 after the `[tool <server>]` prefix.
+- Design: "no socket exit" overclaim removed; capability channel documented.
+- Lean (`formal/os-boundary/Boundary.lean`): resource classes `ipcPath` (pathname IPC
+  endpoint) and `inheritedFd`; operations carry a `Via` and kernel semantics `Reaches`;
+  `Enforces` now states what ABI 3 enforces (`seccomp_no_sockaddr`, `seccomp_no_sysv`,
+  `seccomp_no_watch`, `landlock_path`, `creds_pid`, `fd_world_inherited`,
+  `inherited_only_pep`, `inherit`, `reach`); the old `landlock_fs` / `seccomp_netns_net` /
+  `seccomp_netns_ipc` are gone. Theorems: `confined_external_effects_via_pep` (re-proved),
+  `confined_permitted_not_world`, `reach_all_confined`, `rt37_connect_not_permitted`,
+  `old_hyps_hold_yet_rt37_escapes` (round-1 hypotheses all hold of the RT37 kernel, yet a
+  permitted confined op has a non-PEP external effect), `old_landlock_fs_refuted_by_rt37`,
+  `strict_start_never_free`, `demo_enforces`, `witness_pep_reachable`,
+  `witness_unconfined_escapes`, `witness_rt37_refused`. No sorry. Axioms (CI, Lean 4.36.0,
+  run 50975395831): only `propext` or none.
+
+**Tests first** (commit 89467d6, stubs only), red run
+https://github.com/Aliipou/decision-os/actions/runs/50970583804: seccomp unit
+`sockets_and_file_watches_are_refused` FAILED; `os_boundary_refuse_ids` 0/2 (Netns instead of
+Config); `os_boundary_capability` 0/4 ("uids: A 61001 B 61001", inotify "OK", unixconnect
+"OK"); `rt37_unix_socket` FAILED ("OK CONNECTED"). rust-strict red too:
+https://github.com/Aliipou/decision-os/actions/runs/50970583825.
+
+**Green** at 6602056 (code identical to 697d2d6):
+- os-boundary https://github.com/Aliipou/decision-os/actions/runs/50975389985 (push) and
+  https://github.com/Aliipou/decision-os/actions/runs/50975395871 (pull_request): unit 6/6,
+  refusals 5/5, uid/gid refusals 2/2, root suite 11/11, capability 4/4 ("uids: A 61001 B
+  61002", "kill A from another tool: ERR 1", "tool fds: [(0, pipe:[..]), (1, pipe:[..]), (2,
+  pipe:[..])]", every socket attempt "ERR 1"), rt37 1/1 ("confined output: OK FAIL socket
+  Operation not permitted; accepted 1 -> 1").
+- formal https://github.com/Aliipou/decision-os/actions/runs/50975395831 success (axioms
+  printed per theorem).
+- rust-strict https://github.com/Aliipou/decision-os/actions/runs/50975395887 success: test on
+  ubuntu, macos, windows; MSRV; doc; cargo-deny; cargo-audit; source policy; fuzz smokes.
+- protected-paths https://github.com/Aliipou/decision-os/actions/runs/50975395940 failure,
+  pre-existing only: "oracle/ differs from oracle-v1 (frozen)" (base drift, as in round 1).
+
+**Disclosed changes to my own round-2 tests**: the fd test first read `/proc/<pid>/fd` with
+`unwrap` on `read_link` (failed in the red run, before the fix existed); it now waits for the
+probe image and prints an unreadable link instead of panicking: the assertion (exactly fds
+0, 1, 2, all pipes) is unchanged. The seccomp unit test first listed `socketpair` and
+`recvfrom` as refused; after CI showed std's spawn needs them, it asserts `socketpair` is
+allowed only under its one AF_UNIX/SEQPACKET rule, and `recvfrom` is allowed. The round-1
+unit test's check that `socket` is conditional was replaced by "refused outright".
+
+**Red-team test is racy (not changed, reported).** `rt37_unix_socket.rs` samples `before`
+after the `alive` run and expects `after == before`; the unconfined control's connection is
+accepted by a 10 ms polling thread, so if the `alive` spawn is faster than that poll the
+control's accept lands after `before` and the test fails although the confined tool did not
+connect. Seen at 697d2d6: push run 50974200114 passed ("accepted 1 -> 1"), pull_request run
+50974207235 failed ("confined output: OK FAIL socket Operation not permitted; accepted 0 ->
+1"), same code. A diagnostic copy with timestamps (temporary branch, deleted) showed the
+control accepted 5 ms after it finished. Suggested fix for the red team: wait until the
+control connection is accepted before sampling `before`.
+
+**Also found**: `formal.yml` takes the first line matching `^namespace ` as the namespace; a
+wrapped comment line starting with "namespace" made it print axioms for `leave.*`, which
+failed silently and the step passed (run 50974206863 printed nothing for Boundary.lean). Fixed
+in the Lean file (6602056); the gate script itself is protected and unchanged, so the gap
+remains for other files.
+
+**rustfmt**: `rt37_unix_socket.rs` is not rustfmt-clean (one `assert!` line); kept unchanged
+on purpose, so `scripts/gate-fast.sh` `cargo fmt --check` will flag it until the red team
+reformats it.
+
 ## Changes to my own new tests after the first green-path run (disclosed)
 
 Run 50938701051 found two weaknesses in the tests I wrote; both were strengthened, not
@@ -116,6 +214,19 @@ fd 142, which the fd check refused first).
 - **Inherited fds**: a non-CLOEXEC fd refuses the spawn; a gateway launched by a client that
   leaks fds (as the GitHub runner does) cannot use strict mode until it closes them.
 - **aarch64**: refuses (syscall table is x86_64 only).
-- **No red-team or verifier round yet** (repo process steps 3 to 5).
+- **Round 2 is not yet re-reviewed**: a fresh red-team and verifier are still to run.
+- **10-point bar (MASTERPIECE-BAR)**: not met. Met: 1 spec (Lean model, round 2), 4 no holes
+  (no sorry, standard axioms; lean4checker not run), 6 non-vacuous (`demo_enforces`,
+  witnesses). Not met: 2 refinement and 3 second method (no Aeneas/Verus link from the Rust
+  to the model; the hypotheses are tested, not proved), 5 mutants of the boundary logic not
+  run, 7 no CI rule that a change to `boundary/` requires a proof re-run beyond `formal`
+  running on every PR, 8 no single pinned reproduce command for the formal + root tests, 9
+  not composed into `no_unauthorized_effect`, 10 not independently reviewed.
+- **Two gateway processes sharing one uid range** can race on the same free uid (starts are
+  serialised only within one process). Give each gateway its own range.
+- **The anonymous `socketpair(AF_UNIX, SOCK_SEQPACKET)`** is allowed (std's spawn); it gives no
+  name, but it is socket surface in the kernel.
+- **Landlock ABI 9 pathname-socket scoping** is not used (CI kernel is ABI 8); seccomp is the
+  only layer against pathname sockets, DAC the second.
 - Earlier uncommitted Windows low-integrity attempt found in the worktree was preserved on
   local branch `wip/os-boundary-win-2026-12-17` (66c7414), not reviewed, not part of this PR.
