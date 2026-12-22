@@ -1022,7 +1022,7 @@ theorem without_failclosed :
 end Stack
 -- ===== END formal/stack/Stack.lean =====
 
--- ===== BEGIN verbatim formal/core-v2/CoreV2.lean (sha256 424a09dd5f368c54b9dbc8d6584a59cbea1d6c31bba1de48b550ff603ef018b2) =====
+-- ===== BEGIN verbatim formal/core-v2/CoreV2.lean (sha256 c76fb4181bd3b6c67fce34426a1fe3984a97650ff433526da31e438ad52cba01) =====
 /-
 Lean 4 model of Formal Core v2 (spec/formal-core-v2.md). Core Lean only, no Mathlib, no unfinished proofs.
 
@@ -2845,7 +2845,7 @@ example : Ask.consent 2 (reqFp oA.request) ∈ asksFor db1 (evs1 oA.request) {} 
 end CoreV2
 -- ===== END formal/core-v2/CoreV2.lean =====
 
--- ===== BEGIN verbatim formal/authority/Authority.lean (sha256 cf75a10a13c2a9acbd668f7212bb8f9b1d9d8e8583a0c8e78b02a51471e8a673) =====
+-- ===== BEGIN verbatim formal/authority/Authority.lean (sha256 b90e6e66ccd3e1d6fe70c3cf92b52e7dbbaa7bac2479ac3bbe99f49b4fbab12a) =====
 /-
 Lean 4 model of capability attenuation and the delegation chain of crates/dos-authority
 (design/authority.md, `chain.rs::verify_chain`, `chain.rs::check_attenuation`,
@@ -3269,7 +3269,7 @@ theorem unknown_anchor_refused (env : Env) (anchor : Nat → Option Anchor) (now
 end Authority
 -- ===== END formal/authority/Authority.lean =====
 
--- ===== BEGIN verbatim formal/pep/Pep.lean (sha256 745fea25277346106265355779172fb1055ccc491a151eaa4d3b68efa0e5c919) =====
+-- ===== BEGIN verbatim formal/pep/Pep.lean (sha256 4fe23987af57c1439ec18c8e5399a09802ea97ba85096f4878de9ae204a002dd) =====
 /-
 Lean 4 model of two parts of crates/dos-pep (design/pep.md, `check.rs` rows 15 and 16,
 `lib.rs::execute`): the composition of the final verdict, and the one-time spend of the
@@ -3610,7 +3610,7 @@ theorem reuse_after_expiry_with_new_expiry :
 end Pep
 -- ===== END formal/pep/Pep.lean =====
 
--- ===== BEGIN verbatim formal/audit/Audit.lean (sha256 c7c5d07c7e901c71c037b90f7acd630057faa8039cc52e2b5f852cba2a8ac927) =====
+-- ===== BEGIN verbatim formal/audit/Audit.lean (sha256 4fb5e66c292f318db2e77716cab9c030c67e646a7a905246d3f55b7928153aa4) =====
 /-
 Lean 4 model of the audit chain (crates/dos-audit, design/audit.md, spec U-CHAIN-LOG).
 
