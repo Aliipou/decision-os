@@ -45,3 +45,8 @@ jobs:
         env:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo -E
         run: cargo test -p dos-exec --locked --test os_boundary_linux -- --ignored --test-threads=1 --nocapture
+      - name: Red-team RT37 (PR #37), as root, unchanged
+        if: ${{ !cancelled() }}
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo -E
+        run: cargo test -p dos-exec --locked --test rt37_unix_socket -- --ignored --test-threads=1 --nocapture
