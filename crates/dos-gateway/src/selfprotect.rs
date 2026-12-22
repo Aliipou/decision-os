@@ -183,7 +183,7 @@ fn strip_verbatim(s: &str) -> &str {
 }
 
 /// Starts with exactly two forward slashes and does not parse as `//host/share/...`, and is
-/// not a `//?/` or `//./` device path: on NT that is text (`// TODO`, `//cdn.example.com/x.js`),
+/// not a `//?/` or `//./` device path: on NT that is text (`// note`, `//cdn.example.com/x.js`),
 /// not a UNC path. UNC-ness is decided by the first two segments only (a valid host, a share,
 /// no whitespace in either, and something after them): whitespace later in the path
 /// (`//host/C$/x y/..`) does not make it text.
