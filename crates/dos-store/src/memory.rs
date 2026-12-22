@@ -43,6 +43,10 @@ impl MemorySpentStore {
 }
 
 impl SpentStore for MemorySpentStore {
+    fn time_ceiling(&self) -> Result<Option<i64>, StoreError> {
+        crate::wall_ceiling().map(Some)
+    }
+
     fn high_water(&self) -> Result<Option<i64>, StoreError> {
         Ok(*self.mark.lock().map_err(|_| StoreError::Unavailable)?)
     }

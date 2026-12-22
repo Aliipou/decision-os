@@ -180,10 +180,10 @@ fn far_future_now_does_not_move_the_durable_mark() {
     let env = Env::new();
     let dir = tmp_dir("farfuture");
     let far = wall_ms() + 24 * 3600 * 1000;
-    // Reaches the store (expiry later still): the store refuses the raise.
+    // Past the store's ceiling (wall + 5 min): refused before it can raise any mark.
     assert_eq!(
         call(&env, &file_store(&dir), &dec_for("x", FAR_EXPIRY), far),
-        Err(Code::SpentStoreUnavailable)
+        Err(Code::BadTime)
     );
     assert_eq!(file_store(&dir).high_water(), Ok(None));
     // After a restart the PEP works at the real time.

@@ -290,6 +290,10 @@ impl FileSpentStore {
 }
 
 impl SpentStore for FileSpentStore {
+    fn time_ceiling(&self) -> Result<Option<i64>, StoreError> {
+        crate::wall_ceiling().map(Some)
+    }
+
     fn high_water(&self) -> Result<Option<i64>, StoreError> {
         self.check_identity()?;
         self.read_clock()

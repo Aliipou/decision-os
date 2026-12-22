@@ -232,6 +232,10 @@ impl SqliteSpentStore {
 }
 
 impl SpentStore for SqliteSpentStore {
+    fn time_ceiling(&self) -> Result<Option<i64>, StoreError> {
+        crate::wall_ceiling().map(Some)
+    }
+
     fn high_water(&self) -> Result<Option<i64>, StoreError> {
         let conn = self.conn.lock().map_err(u)?;
         self.still_present()?;

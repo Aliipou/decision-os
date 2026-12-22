@@ -43,6 +43,26 @@ use the new API, so before the fix they do not compile; their behavioural core (
 restart, rolled-back `now`) is the RT-4 sequence, which fails before. Gate results: see the
 PR description.
 
+## Review round 1 (PR #42 verifier)
+
+- **RV42-1 (S2), fixed.** Before the fix, `Pep::clock()` raised the instance mark before the store's
+  `wall + 5 min` cap applied, so one far-future `now` made that instance refuse every
+  honest token. Test `crates/dos-pep/tests/rv42_memory_poison.rs` was added unchanged
+  (sha256 `6a968b97fc9351595da17ad7968a81e664bcf51869582b740061ebc0b31a82fd`). It failed
+  before ("honest token refused after far-future now: Some(Expired)", exit 101). The fix
+  adds a new defaulted `SpentStore::time_ceiling()` (durable stores: wall + 5 min). A
+  request `now` above it is refused as `bad_time` before it touches any mark.
+- **S3 design note: the mark can move between `clock()` and `try_spend_at`.** Another
+  process can raise the durable mark in that window, after the key, revocation and
+  capability checks ran at the earlier time. The token-expiry part was already closed (a
+  returned mark at or past the expiry refuses as `expired`). Now, when the returned mark
+  is later than the checked `now`, the whole pure check pipeline is re-run at the
+  returned mark, and any refusal it gives is the call's refusal. The token stays spent,
+  which fails closed. Tests: `crates/dos-pep/tests/durable_clock_race.rs`. The residual
+  is a lapse inside the spend's own critical section; the effect then runs at most once
+  and is audited.
+- The `tests/docs/__pycache__` `.pyc` committed by mistake is removed.
+
 ## Not done / residual risks
 
 - A `SpentStore` that keeps the default methods has no durable mark (today's behaviour).

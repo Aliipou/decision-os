@@ -116,13 +116,21 @@ impl<'a, K: KeyStore, R: RevocationSource, S: SpentStore, A: AuditSink> Pep<'a, 
 
     /// The time every check uses: `max(request now, this instance's mark, the store's
     /// durable mark)`. A rolled-back `now` is clamped up, never trusted (design/
-    /// pep-durable-clock.md, choice (b)). An unreadable durable mark is `Err` (refuse).
-    fn clock(&self, now: i64) -> Result<i64, StoreError> {
+    /// pep-durable-clock.md, choice (b)). A `now` past the store's ceiling (wall + 5
+    /// min) is refused as `bad_time` before it can raise this instance's mark (RV42-1);
+    /// an unreadable mark or ceiling refuses as `spent_store_unavailable`.
+    fn clock(&self, now: i64) -> Result<i64, Code> {
         if !check::in_range(now) {
             return Ok(now); // refused as bad_time; must not poison the high-water mark
         }
-        let durable = self.spent.high_water()?.unwrap_or(i64::MIN);
-        let now = now.max(durable);
+        let unavailable = |_| Code::SpentStoreUnavailable;
+        if let Some(ceiling) = self.spent.time_ceiling().map_err(unavailable)?
+            && now > ceiling
+        {
+            return Err(Code::BadTime);
+        }
+        let durable = self.spent.high_water().map_err(unavailable)?;
+        let now = now.max(durable.unwrap_or(i64::MIN));
         Ok(self.high_water.fetch_max(now, Ordering::SeqCst).max(now))
     }
 
@@ -140,12 +148,9 @@ impl<'a, K: KeyStore, R: RevocationSource, S: SpentStore, A: AuditSink> Pep<'a, 
         F: FnOnce(Permit<'_>) -> Result<T, E>,
     {
         let digests = Digests::of(req.decision, req.action, req.token_id);
-        let now = match self.clock(req.now_unix_ms) {
-            Ok(n) => n,
-            Err(_) => {
-                return Err(self.refuse(Code::SpentStoreUnavailable, req.now_unix_ms, &digests));
-            }
-        };
+        let now = self
+            .clock(req.now_unix_ms)
+            .map_err(|code| self.refuse(code, req.now_unix_ms, &digests))?;
         let checked = check::run(self.keys, self.revocations, req, now)
             .map_err(|code| self.refuse(code, now, &digests))?;
         let intent = audit::intent(self.audit, &checked, now, &digests)
@@ -158,19 +163,31 @@ impl<'a, K: KeyStore, R: RevocationSource, S: SpentStore, A: AuditSink> Pep<'a, 
         if let Ok(at) = &spent {
             self.high_water.fetch_max(at.high_water, Ordering::SeqCst);
         }
-        match spent {
-            Ok(at) if at.high_water < checked.expires_at && at.spend == Spend::First => {}
-            other => {
-                let code = match other {
-                    Ok(at) if at.high_water >= checked.expires_at => Code::Expired,
-                    Ok(_) => Code::AlreadySpent,
-                    Err(StoreError::InvalidInput) => Code::BadTokenId,
-                    Err(StoreError::Unavailable) => Code::SpentStoreUnavailable,
-                };
-                let audit =
-                    audit::outcome(self.audit, &intent.entry_hash, false, "not_run", Some(code));
-                return Err(Refusal { code, audit });
+        // Another process may have raised the mark since `clock`: every check is re-run
+        // at the returned mark, so a key, capability or revocation that lapsed in between
+        // refuses (the token is spent either way; refusing keeps it fail closed).
+        let recheck = match &spent {
+            Ok(at)
+                if at.spend == Spend::First
+                    && at.high_water > now
+                    && at.high_water < checked.expires_at =>
+            {
+                check::run(self.keys, self.revocations, req, at.high_water).err()
             }
+            _ => None,
+        };
+        let refused = match (spent, recheck) {
+            (Ok(at), _) if at.high_water >= checked.expires_at => Some(Code::Expired),
+            (Ok(_), Some(code)) => Some(code),
+            (Ok(at), None) if at.spend == Spend::First => None,
+            (Ok(_), None) => Some(Code::AlreadySpent),
+            (Err(StoreError::InvalidInput), _) => Some(Code::BadTokenId),
+            (Err(StoreError::Unavailable), _) => Some(Code::SpentStoreUnavailable),
+        };
+        if let Some(code) = refused {
+            let audit =
+                audit::outcome(self.audit, &intent.entry_hash, false, "not_run", Some(code));
+            return Err(Refusal { code, audit });
         }
         let permit = Permit {
             tool: &checked.tool,

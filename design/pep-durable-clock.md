@@ -112,7 +112,8 @@ above, a store mark cannot exceed `wall + 5 min` in any case.
 | Crash after the spend, mark write lost (older writer) | purge raises the mark itself before deleting |
 | Leftover `.tmp-` mark file | ignored; removed by the next purge |
 | Purge races a spend | serialized by the lock / transaction |
-| Request `now` far in the future | refused (`> wall + 5 min`); the mark is not raised |
+| Request `now` far in the future | `bad_time` (`> time_ceiling()`, wall + 5 min) before any mark moves (RV42-1) |
+| Mark raised by another process between clock read and spend | checks re-run at the returned mark; a lapse refuses |
 | Wall clock unreadable | refused |
 
 ## Test plan

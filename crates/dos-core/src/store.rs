@@ -54,6 +54,13 @@ pub trait SpentStore {
         Ok(None)
     }
 
+    /// The latest time the store accepts as a mark (for a durable store: the host wall
+    /// clock plus its skew allowance), or `None` for no bound. The PEP refuses a request
+    /// `now` above it before that `now` can raise any mark (RV42-1). Default: `None`.
+    fn time_ceiling(&self) -> Result<Option<i64>, StoreError> {
+        Ok(None)
+    }
+
     /// Spend at time `now_unix_ms`, in one atomic step with the mark: raise the mark to
     /// `max(mark, now)`; if the result is at or after `expires_at_unix_ms` the token is
     /// expired and nothing is created or extended; else spend as [`SpentStore::try_spend`].
