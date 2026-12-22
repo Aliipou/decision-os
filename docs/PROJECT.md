@@ -74,6 +74,7 @@ lines are everything under `tests/`. Tests are the results of one full workspace
 | `dos-decision` | gateway policy: TOML rules, profiles, learned choices | 2,116 | 494 | 32 | 0 | 0 |
 | `dos-exec` | stdio MCP proxy that gates every `tools/call` | 1,437 | 1,014 | 35 | 0 | 0 |
 | `dos-gateway` | wiring: policy engine, approvals, signed audit | 350 | 848 | 21 | 0 | 0 |
+| `dos-consent` (ws/consent, 2026-12-15, not in the totals) | consent v2: fingerprint-bound records, WYSIWYS rendering, disclosure, right class, capacity, revocation, fraud, duress | 1,416 | 2,124 | 28 (63 vectors) | 0 | 0 |
 | `dos-llm` | model gateway: OpenAI chat, Responses, Anthropic Messages | 1,908 | 292 | 9 | 0 | 0 |
 | `dos-install` | MCP client config wrap, unwrap, byte-exact restore | 2,573 | 914 | 30 | 0 | 0 |
 | `dos-ui` | loopback dashboard, approvals, shared home formats | 883 | 881 | 25 | 0 | 0 |
@@ -171,6 +172,10 @@ selftest, audit, jcs, meet, sign, policy, llm and install (merged from `task/ada
 | `formal/os-boundary/Boundary.lean` | OS boundary: confined effects only via the PEP channel | 7 |
 | **Total (Lean 4.36.0)** | | **75** |
 
+On `ws/consent` (not merged): `formal/core-v2/CoreV2.lean` gains a `ConsentV2` block of 39
+theorems (161 `theorem` declarations in the file, 2026-12-16) (consent v2 validity rule, `decideC_allow_iff`, WYSIWYS, inalienable, fraud,
+future-only revocation, duress), axioms standard only (`status/consent.md`).
+
 Plus 20 Kani harnesses on the real code (bounded), and Rocq/Iris models of the old
 delegation walk in `formal/iris/` (prior art, not built in CI).
 
@@ -185,6 +190,15 @@ but the Lean model of composition still does not state it.
 
 ## 7. State and open work
 
+- **Consent v2 (`ws/consent`, local, not pushed):** `dos-consent` and the gateway's
+  `ConsentEngine`; owner items E-B1 to E-B9 in `ESCALATION.md` (E-B7, E-B8 decided
+  2026-12-17). Review round 1 (bug-hunter, S3 B1-B3) fixed on 2026-12-16: all-or-nothing
+  consume with a durable `FileUseLog`, a high-water clock for consent decisions and
+  receipts, scan-order independent gate. Review round 2 (F1-F3) fixed on 2026-12-17: the use
+  log is OS-locked and re-read per spend (shared by processes), the high-water mark and the
+  received revocations/disavowals are persisted, decisions never precede the latest receipt,
+  and out-of-window clock readings are refused. A verified waiver now denies even with a
+  stale source (E-B7).
 - **PR #2** (`rust/integrate`) is a draft. Every check is green except the supply chain job.
 - **Open escalations** (16 entries, E1 to E16): E1 to E7, E9, E10, E13, E15 (when `verify_chain`
   becomes owned-only) and E16 need an owner decision. E14 is fixed (option 1, 9b92e58). The one

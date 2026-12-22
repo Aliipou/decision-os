@@ -224,6 +224,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "dos-consent"
+version = "0.1.0"
+dependencies = [
+ "dos-core",
+ "proptest",
+ "sha2",
+]
+
+[[package]]
 name = "dos-core"
 version = "0.1.0"
 dependencies = [
@@ -280,6 +289,7 @@ name = "dos-gateway"
 version = "0.1.0"
 dependencies = [
  "dos-audit",
+ "dos-consent",
  "dos-core",
  "dos-decision",
  "dos-exec",
