@@ -233,6 +233,7 @@ def modelImpl (db : CoreV2.DB) (env : Authority.Env) (rightOf : Nat → Authorit
   PSt := PepDurable.State
   pInit := ⟨[], volReset, volReset⟩
   pMark := fun st => st.mark
+  pNow := PepDurable.now
   pSpend := pepSpend kSign
   POp := PepDurable.Op
   pTick := fun st t o => (PepDurable.step st t o).1
@@ -256,9 +257,9 @@ variable (db : CoreV2.DB) (env : Authority.Env) (rightOf : Nat → Authority.Rig
   (exec : Decision Sig → CoreV2.Action → Prop) (fpExec : CoreV2.Action → Nat)
   (AOp : Type) (permits : AOp → Bool) (world : AOp → Option CoreV2.Action)
 
-/-- The Rust clock `Pep::clock` (`PepDurable.now` = max(now, in-memory mark, durable mark)) is an
-    admissible PEP clock for `Reach.spend` (RT2-1): at or above the caller's time, and at or
-    above the durable mark at the read. -/
+/-- The Rust clock `Pep::clock` (`PepDurable.now` = max(now, in-memory mark, durable mark)) meets
+    `PepOblig.clock` (RT2-1, RT3-1): at or above the caller's time and the durable mark. It is
+    the `clock` field of `pep_oblig` below. -/
 theorem rust_clock_admissible (st : PepDurable.State) (t : Int) :
     t ≤ PepDurable.now st t ∧ st.mark ≤ PepDurable.now st t :=
   ⟨Int.le_max_left _ _, PepDurable.now_ge_mark st t⟩
@@ -268,6 +269,7 @@ theorem rust_clock_admissible (st : PepDurable.State) (t : Int) :
     only below the durable mark) and `held_refuses`. -/
 theorem pep_oblig :
     PepOblig (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world) where
+  clock := rust_clock_admissible
   grant := by
     intro st t d av fa h
     simp only [modelImpl, pepSpend] at h
