@@ -74,6 +74,30 @@ line 158). Fixes:
   Simulated locally with stub `lake`: kill, outside-failure, survivor, tampered-proof and
   no-marker cases all classified correctly.
 
+## Round 4 (2026-12-22): CI run 51103793100 on 070ea35
+
+Green in CI: tests, model, Verus (real crate), Verus mutants 15/15. The loop proof
+(`fold_evaluators_spec`, `fold_evaluators_eq`) and the lattice lemmas now build. Remaining errors:
+- `admit_eq` `generalize`: the probe and the Aeneas source (rev 6aaefc2,
+  `Std/Primitives.lean`) show that Aeneas's do-elaborator turns `let (a, b) ← m` into
+  `bind m (Aeneas.Std.uncurry fun a b => ..)`. This prints like a tuple `let`, but neither
+  `simp only [bind_ok]` nor `dsimp only` reduces it. The reduction lemma is
+  `Aeneas.Std.uncurry_apply_pair`, now in the preprocessing set and in the closing macro.
+- Witnesses (`_` world placeholders): the computations moved into pure PepTable lemmas
+  `table_deny_wit` and `table_permit_then_replay` (checked locally, Lean 4.36: 0 errors).
+  The extracted-code witnesses carry them over through `admit_eq`. Concrete slices are back:
+  `Slice` is `mk leng (list : ListN α leng) bound`, so the closed witnesses use `Slice.new` and
+  `Slice.from [Deny]`. `witness_closed_permit_then_replay` (grant, then the replay refused) and
+  `witness_closed_deny` run on concrete facts `f0`, world `w0`, clock 50. Axiom list: 26 names.
+- Pipefail audit: GitHub's default shell is `bash -e` without pipefail. Every `run:` now sets
+  `-o pipefail` (16 blocks lacked it). The Axioms step captures Lean's exit explicitly, and a
+  failure withdraws `base_proof_ok`. The Probe step captures its exit (it was aborting under -e).
+  The mutant gating simulation (stub lake, bash -e) gives the same verdicts with pipefail.
+- Pending upstream (#42): dos-pep gains `time_ceiling()`, a re-check at the mark and
+  `try_spend_at`. Once #42 merges, the `Live` port in lib.rs and the `Ports::try_spend`
+  contract (Verus `spend_answer`, Lean `ports.try_spend`) must follow it, and the gate's spend
+  row needs re-proving against the new call.
+
 ## Evidence (local)
 
 Tests (`cargo +1.96.0-x86_64-pc-windows-gnu test -p dos-pep -- --nocapture`, target dir on C:

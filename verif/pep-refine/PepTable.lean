@@ -413,6 +413,39 @@ theorem table_keeps_held {C E : Type} (K : Codes C) (ev : E → Nat) (w : World 
 
 /-! ## Non-vacuity: concrete permit, replay and deny on the same world -/
 
+/-! ## Symbolic witnesses (used by the witnesses on the extracted code) -/
+
+/-- A live DENY evaluator refuses an ALLOW decision, for every world and every other fact. -/
+theorem table_deny_wit {C E : Type} (K : Codes C) (ev : E → Nat) (w : World E) (f : Facts C)
+    (now : Int) (hs : f.signed = .allow) :
+    (table K ev w f .allow [.deny] now).1 = .error K.verdictDeny := by
+  simp [table, hs, final, composeWith, meet, rank, permitting]
+
+/-- First presentation granted, the replay of the same token refused (AlreadySpent), for every
+    fact set that passes rows 15 to 24 and a store that has not seen the id. -/
+theorem table_permit_then_replay {C E : Type} (K : Codes C) (ev : E → Nat) (w : World E)
+    (f : Facts C) (now exp : Int) (m : E)
+    (hs : f.signed = .allow) (ht : f.token = none) (hi : f.issuedAt ≤ now)
+    (he : f.expiresAt = some exp) (hlt : now < exp) (hc : f.capability = none)
+    (hrev : w.revoked = some false) (hm : w.minEpoch = some m) (hep : ev m ≤ f.epoch)
+    (hp : f.payload = none) (haud : w.auditUp = true) (hst : w.store = .up)
+    (hfresh : present w.spent w.id = false) :
+    (table K ev w f .allow [] now).1 = .ok .allow ∧
+      (table K ev (table K ev w f .allow [] now).2 f .allow [] now).1 = .error K.alreadySpent := by
+  have hni : ¬ now < f.issuedAt := by omega
+  have hnl : ¬ exp ≤ now := by omega
+  have hne : ¬ f.epoch < ev m := by omega
+  have hts : trySpend w.spent w.id exp = (⟨w.id, exp⟩ :: w.spent, true) := by
+    simp [trySpend, hfresh]
+  have hheld : present (⟨w.id, exp⟩ :: w.spent) w.id = true := by simp [present]
+  have hts2 : trySpend (⟨w.id, exp⟩ :: w.spent) w.id exp = (⟨w.id, exp⟩ :: w.spent, false) := by
+    simp only [trySpend, hheld, if_true]
+  constructor
+  · simp [table, tail, spendWorld, hs, ht, hni, he, hnl, hc, hrev, hm, hne, hp, haud, hst, hts,
+      final, composeWith, meet, rank, permitting, anyLimit]
+  · simp [table, tail, spendWorld, hs, ht, hni, he, hnl, hc, hrev, hm, hne, hp, haud, hst, hts, hts2,
+      final, composeWith, meet, rank, permitting, anyLimit]
+
 instance {ε α : Type} [DecidableEq ε] [DecidableEq α] : DecidableEq (Except ε α)
   | .ok a, .ok b => if h : a = b then isTrue (h ▸ rfl) else isFalse (by intro e; cases e; exact h rfl)
   | .error a, .error b => if h : a = b then isTrue (h ▸ rfl) else isFalse (by intro e; cases e; exact h rfl)

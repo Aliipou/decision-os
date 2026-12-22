@@ -53,6 +53,7 @@ jobs:
       - name: Ghost code is erased in cargo builds (no vstd dependency, specs only under cfg(verus_keep_ghost))
         if: always()
         run: |
+          set -o pipefail   # a failing command before `| tee/tail/grep` must fail the step
           if grep -n "vstd\|verus" crates/dos-pep/Cargo.toml Cargo.lock; then echo "Verus in the build" >&2; exit 1; fi
           # every Verus construct in gate.rs/code.rs sits behind cfg(verus_keep_ghost)
           python3 - <<'PY'
@@ -80,6 +81,7 @@ jobs:
       - name: Install Lean
         if: always()
         run: |
+          set -o pipefail   # a failing command before `| tee/tail/grep` must fail the step
           curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
             | sh -s -- -y --default-toolchain "leanprover/lean4:v${LEAN_VERSION}"
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
@@ -107,6 +109,7 @@ jobs:
     steps:
       - name: Free disk space
         run: |
+          set -o pipefail   # a failing command before `| tee/tail/grep` must fail the step
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
           df -h /
       - uses: actions/checkout@v5
@@ -124,6 +127,7 @@ jobs:
       - name: Build Aeneas + Charon (pinned)
         if: always()
         run: |
+          set -o pipefail   # a failing command before `| tee/tail/grep` must fail the step
           if [ "${{ steps.toolcache.outputs.cache-hit }}" = "true" ] && [ -x "$HOME/aeneas/bin/aeneas" ]; then
             echo "reusing the cached build of aeneas $AENEAS_REV (cache key pins the revision)"; exit 0; fi
           eval "$(opam env --switch="$GITHUB_WORKSPACE" --set-switch)"
@@ -138,6 +142,7 @@ jobs:
       - name: Record tool versions
         if: always()
         run: |
+          set -o pipefail   # a failing command before `| tee/tail/grep` must fail the step
           cd "$HOME/aeneas"
           {
             echo "### Tools"
@@ -150,6 +155,7 @@ jobs:
       - name: Extract the shipped gate.rs and every mutant (one variant never aborts another)
         if: always()
         run: |
+          set -o pipefail   # a failing command before `| tee/tail/grep` must fail the step
           set +e
           # grep -c prints "0" and exits 1 when nothing matches; never append to its output
           count_sorry() { if [ -f "$1" ]; then grep -c '\bsorry\b' "$1"; true; else echo missing; fi; }
@@ -184,6 +190,7 @@ jobs:
       - name: Install elan
         if: always()
         run: |
+          set -o pipefail   # a failing command before `| tee/tail/grep` must fail the step
           curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
       - name: Restore Aeneas Lean library build
@@ -195,12 +202,14 @@ jobs:
       - name: Build the Aeneas Lean library (Mathlib cache)
         if: always()
         run: |
+          set -o pipefail   # a failing command before `| tee/tail/grep` must fail the step
           cd "$HOME/aeneas/backends/lean"
           lake exe cache get || true
           lake build
       - name: Wire extraction + model into lake libs
         if: always()
         run: |
+          set -o pipefail   # a failing command before `| tee/tail/grep` must fail the step
           cd "$HOME/aeneas/backends/lean"
           mkdir -p pepmodel
           # the SAME model files the model job checks, copied verbatim
@@ -229,13 +238,17 @@ jobs:
         if: always()
         continue-on-error: true
         run: |
+          set -o pipefail   # a failing command before `| tee/tail/grep` must fail the step
           cd "$HOME/aeneas/backends/lean"
           cp "$GITHUB_WORKSPACE/verif/pep-refine/Probe.lean" .
-          lake env lean Probe.lean > "$HOME/out/probe.log" 2>&1; echo "probe exit: $?" | tee -a "$GITHUB_STEP_SUMMARY"
+          # informational: a failing #check is not a verification failure
+          prc=0; lake env lean Probe.lean > "$HOME/out/probe.log" 2>&1 || prc=$?
+          echo "probe exit (informational): $prc" | tee -a "$GITHUB_STEP_SUMMARY"
           head -c 30000 "$HOME/out/probe.log"
       - name: Refinement proof (gating)
         if: always()
         run: |
+          set -o pipefail   # a failing command before `| tee/tail/grep` must fail the step
           cd "$HOME/aeneas/backends/lean"
           rm -f "$HOME/out/base_proof_ok"
           rc=0; lake build DosPep.Refinement > "$HOME/out/refinement.log" 2>&1 || rc=$?
@@ -251,23 +264,28 @@ jobs:
       - name: Axioms (only propext, Classical.choice, Quot.sound)
         if: always()
         run: |
+          set -o pipefail   # a failing command before `| tee/tail/grep` must fail the step
           cd "$HOME/aeneas/backends/lean"
           {
             echo 'import DosPep.Refinement'
             for t in admit_eq admit_total admit_grant_iff admit_grant_permitting admit_store_down \
                      admit_held_refuses admit_keeps_held witness_permit_then_replay witness_deny \
-                     fold_evaluators_eq meet_eq clock_max_val admit_grant_unexpired; do
+                     fold_evaluators_eq meet_eq clock_max_val admit_grant_unexpired \
+                     witness_closed_permit_then_replay witness_closed_deny; do
               echo "#print axioms dos_pep.refine.$t"
             done
             for t in table_grant_iff table_spent_pre table_spent_refused table_store_down \
                      table_held_refuses table_keeps_held table_grant_permitting \
-                     table_grant_unexpired table_expired_refused; do
+                     table_grant_unexpired table_expired_refused table_deny_wit table_permit_then_replay; do
               echo "#print axioms PepTable.$t"
             done
           } > Ax.lean
-          lake env lean Ax.lean 2>&1 | tee "$HOME/out/axioms.log" | tee -a "$GITHUB_STEP_SUMMARY"
-          if [ "$(grep -c "depends on axioms\|does not depend on any axioms" "$HOME/out/axioms.log")" != 22 ]; then rm -f "$HOME/out/base_proof_ok"; fi
-          test "$(grep -c "depends on axioms\|does not depend on any axioms" "$HOME/out/axioms.log")" = 22
+          arc=0; lake env lean Ax.lean > "$HOME/out/axioms.log" 2>&1 || arc=$?
+          tee -a "$GITHUB_STEP_SUMMARY" < "$HOME/out/axioms.log"
+          echo "axioms exit: $arc" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$arc" != 0 ]; then rm -f "$HOME/out/base_proof_ok"; exit 1; fi
+          if [ "$(grep -c "depends on axioms\|does not depend on any axioms" "$HOME/out/axioms.log")" != 26 ]; then rm -f "$HOME/out/base_proof_ok"; fi
+          test "$(grep -c "depends on axioms\|does not depend on any axioms" "$HOME/out/axioms.log")" = 26
           if grep -E "depends on axioms" "$HOME/out/axioms.log" | grep -vE "\[(propext|Classical\.choice|Quot\.sound)(, (propext|Classical\.choice|Quot\.sound))*\]$"; then
             echo "non-standard axiom" >&2; rm -f "$HOME/out/base_proof_ok"; exit 1; fi
       - name: leanchecker re-checks the kernel terms (the checker shipped in the Lean toolchain)
@@ -292,6 +310,7 @@ jobs:
       - name: Every mutant must break the refinement proof
         if: always()
         run: |
+          set -o pipefail   # a failing command before `| tee/tail/grep` must fail the step
           set +e   # a failing lake build is the expected outcome for a mutant; never abort the loop
           cd "$HOME/aeneas/backends/lean"
           # a mutant's failing build proves nothing unless the SAME proof built cleanly on the shipped
@@ -338,6 +357,7 @@ jobs:
       - name: Install the official Verus release and its pinned Rust toolchain
         if: always()
         run: |
+          set -o pipefail   # a failing command before `| tee/tail/grep` must fail the step
           curl -sSfL -o "$RUNNER_TEMP/verus.zip" \
             "https://github.com/verus-lang/verus/releases/download/release/${VERUS_VERSION}/verus-${VERUS_VERSION}-x86-linux.zip"
           unzip -q "$RUNNER_TEMP/verus.zip" -d "$HOME/verus"
@@ -353,12 +373,14 @@ jobs:
       - name: Trusted-base audit (no external_body, assume_specification, admit or assume in gate.rs)
         if: always()
         run: |
+          set -o pipefail   # a failing command before `| tee/tail/grep` must fail the step
           if grep -nE "external_body|assume_specification|admit\(|assume\(|verifier::external\b" crates/dos-pep/src/gate.rs; then exit 1; fi
           echo "uninterpreted world functions (the Ports contract):" | tee -a "$GITHUB_STEP_SUMMARY"
           grep -nE "uninterp spec fn" crates/dos-pep/src/gate.rs | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Every mutant must make Verus report a verification error (a compile error is not a kill)
         if: always()
         run: |
+          set -o pipefail   # a failing command before `| tee/tail/grep` must fail the step
           set +e   # a mutant makes verus exit 1 (that is the kill); never abort the loop on it
           killed=0; n=0
           for m in $(python3 verif/pep-refine/mutate.py --list); do
