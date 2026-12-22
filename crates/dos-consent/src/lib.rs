@@ -20,14 +20,19 @@
 //! real understanding) is an assumption (deviation D3), not something this crate decides.
 //!
 //! No I/O, no clock (time is a parameter), no `unsafe`, no panics on any input.
-#![no_std]
+// Unit tests link std: `gate_equiv.rs` mounts the integration-test world (`tests/common`).
+#![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 
 extern crate alloc;
+// `tests/common` names this crate `dos_consent`.
+#[cfg(test)]
+extern crate self as dos_consent;
 
 pub mod disclosure;
 pub mod error;
 pub mod gate;
+pub mod legit;
 pub mod record;
 pub mod render;
 pub mod request;

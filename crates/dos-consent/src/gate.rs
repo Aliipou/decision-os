@@ -24,6 +24,7 @@
 //! lower. Run it again at release time (a pending decision released after a revocation or a
 //! disavowal is then DEFER): the decision is a function of the sources at `now_ms`.
 
+use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -33,6 +34,9 @@ use dos_core::verdict::Verdict;
 
 use crate::disclosure::{Required, RiskCode, SignedDisclosure};
 use crate::error::Refusal;
+use crate::legit::{
+    GateOutcome, PersonScan, Persons, RecClass, Records, class_of, gate_core, outcome_refusal,
+};
 use crate::record::{
     Binding, FraudFinding, PrincipalKind, ReceivedDisavowal, ReceivedRevocation, RightClass,
     SignedCapacity, SignedConsent,
@@ -321,61 +325,52 @@ pub fn needed(n: &Needs) -> Vec<(String, bool)> {
     out
 }
 
-/// The consent gate (see the module documentation for the order).
-pub fn decide<R: Registry + ?Sized, S: ConsentSources + ?Sized>(
-    action: &Value,
-    needs: Option<&Needs>,
-    reg: &R,
-    src: &S,
-    now_ms: i64,
-) -> ConsentDecision {
-    let Ok(req) = Canonical::from_action(action) else {
-        return ConsentDecision::refuse(Refusal::MalformedRequest, None, Vec::new());
-    };
-    let Some(needs) = needs else {
-        return ConsentDecision::refuse(Refusal::NeedsUnknown, None, Vec::new());
-    };
-    if needs.right_class == RightClass::Inalienable {
-        return ConsentDecision::refuse(Refusal::InalienableRight, None, Vec::new());
-    }
-    let c = Ctx {
-        req: &req,
-        needs,
-        reg,
-        src,
-        now: now_ms,
-    };
+/// What the scan of the needed persons found, besides the verdict inputs.
+struct Scan {
+    /// The consent sources answered fresh (`current` is `Ok(true)`).
+    current: bool,
+    /// Every needed person, in order, for [`gate_core`].
+    persons: Persons,
+    /// The first valid consent of each person who has one, in order.
+    relied: Vec<Reliance>,
+    /// Every readable person without a valid consent, in order.
+    asks: Vec<String>,
+    /// Why the first such person's first refused record was refused.
+    detail: Option<Option<Refusal>>,
+}
+
+/// Reads every record of every needed person and classifies it ([`class_of`]). No rule is
+/// applied here: the order of the rules is [`gate_core`]'s alone.
+fn scan<R: Registry + ?Sized, S: ConsentSources + ?Sized>(c: &Ctx<'_, R, S>) -> Scan {
+    let current = matches!(c.src.current(c.now), Ok(true));
+    let mut people: Vec<PersonScan> = Vec::new();
     let mut relied = Vec::new();
     let mut asks = Vec::new();
-    let mut first: Option<(Refusal, Option<Refusal>)> = None;
-    // Every record of every needed person is scanned, then the rules apply in the Lean
-    // `decideN` order (`InalSigned` before `Stale`, E-B7): the verdict does not depend on
-    // which person or record is read first, and a verified waiver is DENY even when another
-    // record or source is unreadable.
-    let mut stale = !matches!(src.current(now_ms), Ok(true));
-    let mut inalienable = false;
-    for (person, per_act) in needed(needs) {
-        let recs = match src.consents(&person, &req.fingerprint, &req.scope) {
+    let mut first_detail: Option<Option<Refusal>> = None;
+    for (person, per_act) in needed(c.needs) {
+        let recs = match c.src.consents(&person, &c.req.fingerprint, &c.req.scope) {
             Ok(r) => r,
             Err(_) => {
-                stale = true;
+                people.push(PersonScan::Unreadable);
                 continue;
             }
         };
+        let mut classes: Vec<RecClass> = Vec::new();
         let mut ok = None;
         let mut detail = None;
-        let mut disavowed = false;
         for rec in &recs {
-            match check_record(&c, &person, rec, per_act) {
+            match check_record(c, &person, rec, per_act) {
                 // Keep scanning: a later signed waiver of an inalienable right still denies.
                 Ok(id) => {
+                    classes.push(RecClass::Valid);
                     ok.get_or_insert((id, rec.body.max_uses));
                 }
-                Err(Refusal::InalienableRight) => inalienable = true,
-                Err(Refusal::SourcesStale) => stale = true,
                 Err(e) => {
-                    disavowed |= e == Refusal::ConsentDisavowed;
-                    detail.get_or_insert(e);
+                    let class = class_of(e);
+                    if class == RecClass::Other || class == RecClass::Disavowed {
+                        detail.get_or_insert(e);
+                    }
+                    classes.push(class);
                 }
             }
         }
@@ -386,33 +381,82 @@ pub fn decide<R: Registry + ?Sized, S: ConsentSources + ?Sized>(
                 max_uses,
             }),
             None => {
-                let r = if disavowed {
-                    Refusal::ConsentDisavowed
-                } else {
-                    Refusal::ConsentMissing
-                };
-                first.get_or_insert((r, detail));
+                first_detail.get_or_insert(detail);
                 asks.push(person);
             }
         }
+        let mut list = Records::Nil;
+        for class in classes.into_iter().rev() {
+            list = Records::Cons(class, Box::new(list));
+        }
+        people.push(PersonScan::Read(list));
     }
-    if inalienable {
-        return ConsentDecision::refuse(Refusal::InalienableRight, None, Vec::new());
+    let mut persons = Persons::Nil;
+    for p in people.into_iter().rev() {
+        persons = Persons::Cons(p, Box::new(persons));
     }
-    if stale {
-        return ConsentDecision::refuse(Refusal::SourcesStale, None, Vec::new());
-    }
-    if let Some((r, d)) = first {
-        return ConsentDecision::refuse(r, d, asks);
-    }
-    ConsentDecision {
-        verdict: Verdict::Allow,
-        reason: None,
-        detail: None,
-        asks: Vec::new(),
-        relied_on: relied,
+    Scan {
+        current,
+        persons,
+        relied,
+        asks,
+        detail: first_detail,
     }
 }
+
+/// The consent gate (see the module documentation for the order). The verdict and reason
+/// are [`gate_core`]'s (proved in Lean on its Aeneas extraction and by Verus); this function
+/// only reads the sources and reports who was relied on or must be asked.
+pub fn decide<R: Registry + ?Sized, S: ConsentSources + ?Sized>(
+    action: &Value,
+    needs: Option<&Needs>,
+    reg: &R,
+    src: &S,
+    now_ms: i64,
+) -> ConsentDecision {
+    let req = Canonical::from_action(action).ok();
+    let inalienable_action = needs.is_some_and(|n| n.right_class == RightClass::Inalienable);
+    let found = match (&req, needs) {
+        (Some(req), Some(needs)) if !inalienable_action => Some(scan(&Ctx {
+            req,
+            needs,
+            reg,
+            src,
+            now: now_ms,
+        })),
+        _ => None,
+    };
+    let (current, persons) = match &found {
+        Some(f) => (f.current, &f.persons),
+        None => (false, &Persons::Nil),
+    };
+    let outcome = gate_core(
+        req.is_none(),
+        needs.is_some(),
+        inalienable_action,
+        current,
+        persons,
+    );
+    let Some(reason) = outcome_refusal(outcome) else {
+        return ConsentDecision {
+            verdict: Verdict::Allow,
+            reason: None,
+            detail: None,
+            asks: Vec::new(),
+            relied_on: found.map(|f| f.relied).unwrap_or_default(),
+        };
+    };
+    match (outcome, found) {
+        (GateOutcome::DeferMissing | GateOutcome::DeferDisavowed, Some(f)) => {
+            ConsentDecision::refuse(reason, f.detail.flatten(), f.asks)
+        }
+        _ => ConsentDecision::refuse(reason, None, Vec::new()),
+    }
+}
+
+#[cfg(test)]
+#[path = "gate_equiv.rs"]
+mod equiv;
 
 /// Records one use of every consent the ALLOW relied on, all or nothing
 /// ([`UseLog::try_use_all`]). `false` or an error means a consent was used up concurrently:

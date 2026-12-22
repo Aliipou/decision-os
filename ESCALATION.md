@@ -479,3 +479,34 @@ Owner items:
   lockout. (3) Accepted: the mark and receipt files are trusted storage with audit-log file
   permissions; the installer sets them (tracked under E-B4). (4) Do E-B4 wiring as the next
   consent task, after the verifier APPROVEs round 2. (5) Accepted as designed.
+
+## F3-FDK (refine/fdk, 2026-12-22): legitimacy layer refinement
+
+- **E-F3-1. The Rust gate and `CoreV2.decideN` can name a different DEFER reason.** With two
+  failing persons, Rust (`gate_core` = the pre-split `decide`) reports the FIRST failing person's
+  reason; Lean reports `disavowed` if ANY failing person was disavowed. Both are DEFER; ALLOW,
+  DENY and DEFER(stale) agree exactly (`FdkSpec.gate_bridge_exact`). Concrete case, machine-checked:
+  `FdkSpec.reason_discrepancy_witness` (person 3 has no record, person 2's consent is disavowed:
+  Rust `missing`, Lean `disavowed`). The refinement theorem is stated modulo exactly this
+  (`coarse`). Options: (1) change Rust to Lean's order-independent rule (a reason-only behaviour
+  change; the equivalence tests' reference would change with it); (2) change `decideN` to the
+  first failing person (a theorem change); (3) accept as documented. Recommended: (1), since the
+  gate's own documentation promises order independence. Not done: it changes behaviour.
+- **E-F3-2. Scope: `CoreV2.evaluate` has no Rust implementation.** The FDK obligation is
+  discharged on the model by `CoreV2.evaluate_allow_iff` (grants, chains, ownership, deny rules,
+  consents). The only Rust that implements part of it is the consent gate (`decideC`) and the
+  verdict meet; that is what this task refines. `check_record` (signatures, rendering, manifests,
+  capacity, revocation, fraud, disavowal) is NOT translated: its classification of each record is
+  the interface `FdkSpec.ClassifyFaithful` (a LIMITING PART under the 100/100 bar). Proposed next:
+  (a) an Aeneas-subset `check_record` core with Ed25519/SHA-256/render as opaque functions (the
+  chain-layer pattern), proving `ClassifyFaithful`; (b) a Rust `evaluate` for CoreV2 written in the
+  subset from the start. Owner decides the order.
+- **E-F3-3. Base branch.** `origin/rust/integrate` has no `dos-consent`. `refine/fdk` is
+  `origin/rust/integrate` fast-forwarded to `origin/ws/consent` (69e3c43, which already merged
+  integrate @ 18cd1e6), then this work. It cannot merge before `ws/consent`.
+- **E-F3-4. Owner sign-off on the code change (pre-approved direction).** `gate::decide` now
+  takes its verdict from `legit::gate_core` (Aeneas-subset rewrite); `dos-consent/src/lib.rs` is
+  `#![cfg_attr(not(test), no_std)]` so the unit tests can mount `tests/common` for the
+  equivalence tests; `verdict.rs` and `legit.rs` carry Verus attributes under
+  `cfg(verus_keep_ghost)` (erased by rustc in every cargo build); the workspace `check-cfg` lists
+  `verus_keep_ghost`. Old and new `decide` are identical on every tested input (status/refine-fdk.md).

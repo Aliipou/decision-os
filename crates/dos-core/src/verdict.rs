@@ -7,9 +7,18 @@
 //! Restrictiveness, least to most: `Allow < Limit < Contain < Defer < Deny`.
 //! `meet` returns the more restrictive operand, so `Deny` absorbs and `Allow` is the
 //! identity. Every function here is total and cannot panic.
+//!
+//! `meet` is proved twice on this file (status/refine-fdk.md): in Lean on its Aeneas extraction
+//! (`formal/fdk-aeneas/Refinement.lean`) and by Verus from the specs below. Every Verus
+//! annotation is gated on `cfg(verus_keep_ghost)`, which only the Verus driver sets, so cargo
+//! builds drop it before type checking.
+
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
 
 /// A verdict. There is deliberately no `Ord`: compare restrictiveness with [`meet`],
 /// never with `<`, whose direction a reader would have to guess.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[cfg_attr(kani, derive(kani::Arbitrary))]
 pub enum Verdict {
@@ -55,6 +64,8 @@ impl Verdict {
     }
 
     /// Restrictiveness rank, as oracle `_RANK` and Lean `rank`. Private on purpose.
+    #[cfg_attr(verus_keep_ghost, verus_verify)]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r as int == s_rank(self)))]
     const fn rank(self) -> u8 {
         match self {
             Verdict::Allow => 0,
@@ -81,6 +92,19 @@ pub fn parse(s: &str) -> Verdict {
 }
 
 /// The lattice meet: the more restrictive of `a` and `b`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        // DENY is absorbing (E2E-15).
+        a == Verdict::Deny || b == Verdict::Deny ==> r == Verdict::Deny,
+        // ALLOW is the identity.
+        a == Verdict::Allow ==> r == b,
+        b == Verdict::Allow ==> r == a,
+        // The meet selects an operand, at least as restrictive as both, and never amplifies.
+        r == a || r == b,
+        s_rank(r) >= s_rank(a) && s_rank(r) >= s_rank(b),
+        s_permitting(r) ==> s_permitting(a) && s_permitting(b),
+))]
 pub const fn meet(a: Verdict, b: Verdict) -> Verdict {
     if a.rank() >= b.rank() { a } else { b }
 }
@@ -100,6 +124,26 @@ pub fn compose<I: IntoIterator<Item = Verdict>>(verdicts: I) -> Verdict {
 pub fn compose_with<I: IntoIterator<Item = Verdict>>(authority: Verdict, evaluators: I) -> Verdict {
     evaluators.into_iter().fold(authority, meet)
 }
+
+// Verus specification: the restrictiveness order of spec/verdict.md, written out.
+#[cfg(verus_keep_ghost)]
+verus! {
+
+pub open spec fn s_rank(v: Verdict) -> int {
+    match v {
+        Verdict::Allow => 0,
+        Verdict::Limit => 1,
+        Verdict::Contain => 2,
+        Verdict::Defer => 3,
+        Verdict::Deny => 4,
+    }
+}
+
+pub open spec fn s_permitting(v: Verdict) -> bool {
+    v == Verdict::Allow || v == Verdict::Limit || v == Verdict::Contain
+}
+
+} // verus!
 
 /// Kani proofs. Run: `cargo kani -p dos-core`.
 #[cfg(kani)]

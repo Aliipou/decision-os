@@ -175,6 +175,12 @@ On `ws/consent` (not merged): `formal/core-v2/CoreV2.lean` gains a `ConsentV2` b
 theorems (161 `theorem` declarations in the file, 2026-12-16) (consent v2 validity rule, `decideC_allow_iff`, WYSIWYS, inalienable, fraud,
 future-only revocation, duress), axioms standard only (`status/consent.md`).
 
+On `refine/fdk` (local, not pushed, 2026-12-22): `formal/fdk-aeneas/FdkSpec.lean` (35 theorems:
+the consent gate's decision table, DENY absorbing, E-B7, a bridge to `CoreV2.decideN`; standard axioms,
+checked locally) and `Refinement.lean` (34 theorems over the Aeneas extraction of the shipped
+`dos-consent/src/legit.rs` and `dos_core::verdict::meet`; needs CI), plus Verus specs inside those Rust
+files (30 verified, 0 errors locally) and 5 mutants that must break both (`status/refine-fdk.md`).
+
 Plus 20 Kani harnesses on the real code (bounded), and Rocq/Iris models of the old
 delegation walk in `formal/iris/` (prior art, not built in CI).
 
@@ -198,6 +204,8 @@ but the Lean model of composition still does not state it.
   received revocations/disavowals are persisted, decisions never precede the latest receipt,
   and out-of-window clock readings are refused. A verified waiver now denies even with a
   stale source (E-B7).
+- **F3-FDK (`refine/fdk`, local):** legitimacy layer proved twice on the shipped Rust (Lean via
+  Aeneas: needs CI; Verus: green locally); escalations E-F3-1 to E-F3-4 (`status/refine-fdk.md`).
 - **PR #2** (`rust/integrate`) is a draft. Every check is green except the supply chain job.
 - **Open escalations** (16 entries, E1 to E16): E1 to E7, E9, E10, E13, E15 (when `verify_chain`
   becomes owned-only) and E16 need an owner decision. E14 is fixed (option 1, 9b92e58). The one
