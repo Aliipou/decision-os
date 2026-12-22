@@ -100,6 +100,7 @@ pub struct Proxy {
     server: String,
     max_parallel_calls: usize,
     max_pending_asks: usize,
+    boundary: Option<crate::boundary::OsBoundary>,
 }
 
 impl Proxy {
@@ -112,6 +113,7 @@ impl Proxy {
             server: slug(server),
             max_parallel_calls: 8,
             max_pending_asks: DEFAULT_MAX_PENDING_ASKS,
+            boundary: None,
         }
     }
 
@@ -133,6 +135,13 @@ impl Proxy {
     /// Bound on `Ask` calls waiting for approval at once (default 64); more are denied.
     pub fn with_max_pending_asks(mut self, n: usize) -> Self {
         self.max_pending_asks = n.max(1);
+        self
+    }
+
+    /// Run the server inside the OS boundary. Mandatory once set: if the boundary refuses,
+    /// the server is not started (`run` returns 126). Design: `design/os-boundary.md`.
+    pub fn with_os_boundary(mut self, b: crate::boundary::OsBoundary) -> Self {
+        self.boundary = Some(b);
         self
     }
 

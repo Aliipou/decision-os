@@ -1,0 +1,46 @@
+name: os-boundary
+
+# MEDIATION-01 (design/os-boundary.md): a real tool process under the Linux OS boundary
+# tries every effect it must not have, on a real kernel. The privileged tests need root
+# (separate uid, network namespace), so they are #[ignore] in the normal matrix and run
+# here through sudo. The refusal tests run unprivileged first.
+on:
+  push:
+    branches: [main, task/os-boundary]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    name: OS boundary (ubuntu, real kernel)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install the pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@9bdad043e88c75890e36ad3bbc8d27f0090dd609
+      - name: Kernel, LSMs and sysctls the boundary relies on
+        run: |
+          uname -a
+          echo "LSMs: $(cat /sys/kernel/security/lsm)"
+          for k in kernel.yama.ptrace_scope fs.protected_hardlinks fs.protected_symlinks \
+                   kernel.apparmor_restrict_unprivileged_userns kernel.unprivileged_userns_clone; do
+            sysctl "$k" 2>/dev/null || echo "$k: n/a"
+          done
+      - name: Build
+        run: cargo test -p dos-exec --locked --no-run
+      - name: Unit tests of the boundary
+        run: cargo test -p dos-exec --locked --lib boundary -- --nocapture
+      - name: Refusals, unprivileged (no tool process may run)
+        run: cargo test -p dos-exec --locked --test os_boundary_refuse -- --nocapture
+      - name: Boundary, as root (one real child per attack, with unconfined controls)
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo -E
+        run: cargo test -p dos-exec --locked --test os_boundary_linux -- --ignored --test-threads=1 --nocapture
