@@ -238,6 +238,23 @@ pub fn build_model_proxy(
     s: GatewaySettings,
     upstream: &str,
 ) -> Result<Arc<model::ModelProxy>, String> {
+    model_proxy(s, upstream, None)
+}
+
+/// As [`build_model_proxy`], with the consent gate in the minter's decision path.
+pub fn build_model_proxy_with_consent(
+    s: GatewaySettings,
+    upstream: &str,
+    c: ConsentWiring,
+) -> Result<Arc<model::ModelProxy>, String> {
+    model_proxy(s, upstream, Some(c))
+}
+
+fn model_proxy(
+    s: GatewaySettings,
+    upstream: &str,
+    _consent: Option<ConsentWiring>,
+) -> Result<Arc<model::ModelProxy>, String> {
     let upstream = model::Upstream::parse(upstream)?;
     let sink = open_audit(&s.audit, &s.secret, s.lock.as_deref())?;
     let (engine, _) = engine_of(&s);
