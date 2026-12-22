@@ -188,6 +188,59 @@ remains for other files.
 on purpose, so `scripts/gate-fast.sh` `cargo fmt --check` will flag it until the red team
 reformats it.
 
+## Round 3: red-team round 2 (RT37b-1..5)
+
+**Tests brought in unchanged** (commit c417251): `rt37b_fd_check_toctou.rs`,
+`rt37b_stderr_unbounded_line.rs`, `rt37b_gid_supplementary.rs`, `rt37b_uid_lockout.rs`,
+`rt37b_stderr_bidi_alm.rs`, `rt37_unix_socket_v2.rs`, `rt37b_socketpair_and_proc_probe.rs`,
+each sha256-equal to `origin/rt/os-boundary-37b` (c11074d). The red team's
+`.github/workflows/rt37b.yml` was not copied (it runs only on the red-team branch and expects
+FAIL); the `os-boundary` job runs every suite instead (commit ef08756). v2 runs in place of
+v1; `rt37_unix_socket.rs` (v1) is in the repo, unchanged, no longer run (its polling accept
+counter flaked, run 50974207235). Red-team evidence: runs 50978112709, 50978376813.
+
+**Before** (this branch, ef08756, tests only):
+https://github.com/Aliipou/decision-os/actions/runs/50980059530. v2 and the probe pass; all
+five findings fail (`FAILED: rt37b_fd_check_toctou`, `rt37b_stderr_unbounded_line`,
+`rt37b_gid_supplementary`, `rt37b_uid_lockout`; RT37b-5 both tests panicked). The red-team run
+50978376813 shows the messages: "LEAK6", "RSS grew by 128 MiB", supplementary gid "OK", "no
+free tool uid in 61101..=61102".
+
+**After** (80a8b32): https://github.com/Aliipou/decision-os/actions/runs/50981709539 (push)
+and 50981718446 (pull_request), every step green. Log lines:
+
+| Finding | Fix | After |
+|---|---|---|
+| RT37b-1 (S1) fd TOCTOU | the child execs the launcher `dos-confine-launch` first (by descriptor); it closes every fd >= 3, checks ids and groups, execs the tool. `check_fds` kept | `tool wrote into the gateway's descriptors: ""` (spawned, not refused: the race was exercised) |
+| RT37b-2 (S2) stderr unbounded | `relay_tool_lines`: 8 KiB read buffer, 64 KiB per line, rest dropped and counted, marker | `gateway RSS grew by 0 MiB for 128 MiB of newline-free stderr` |
+| RT37b-3 (S3) supplementary gid | `plan` refuses a gid in `getgroups()`; launcher refuses any supplementary group but its gid | `the tool gid 4242 is a supplementary group of the gateway`; control `ERR 13` |
+| RT37b-4 (S2) uid lockout | tools recorded (uid, pid, start time); uids of ended tools reclaimed (launcher `reap` as the uid: `kill(-1, SIGKILL)`); by the proxy when its tool ends, by `spawn` when the range is exhausted | `honest tool: started` |
+| RT37b-5 (S3) sanitiser | allow-list `shown_as_is`; Cf (whole format blocks), controls, separators, non-ASCII spaces, private use, noncharacters escaped | both pass; `checked 137721 code points` against `unicodedata 16.0.0` |
+
+RT37b-1 option: (c), a launcher binary, safe Rust, `#![forbid(unsafe_code)]`, 171 lines,
+**zero `unsafe`**. Options (a) and (b) need `pre_exec` (`unsafe`); the workspace forbids it
+and `check-rust-policy.sh` requires every crate to inherit that, so (b) would mean changing a
+gate or hiding a crate from it. Design: "Round 3" in `design/os-boundary.md`.
+
+New tests (mine): `confine_launch.rs` (launcher directly: unprivileged it refused with
+"supplementary group 4 present", the runner user's groups; as root that test skips because the
+root suites cover it; wrong ids and `reap` as root or another uid exit 126),
+`stderr_relay_bound.rs`, `stderr_unicode_cf.rs`. Local: `cargo clippy -p dos-exec
+--all-targets --target x86_64-unknown-linux-gnu -- -D warnings` and the Windows host build:
+`Finished`, no warnings; the Windows-runnable stderr tests pass (`checked 137721 code
+points`, Python 3 `unicodedata` 15.1.0).
+
+Lean (`formal/os-boundary/Boundary.lean`), new: `close_step_inherited_only_pep`,
+`inherited_only_pep_by_construction`, `EnforcesR3`, `EnforcesR3.toEnforces`,
+`confined_external_effects_via_pep_r3`, counterexample
+`snapshot_check_passes_yet_rt37b_inherits` and `snapshot_spawn_refutes_inherited_only_pep`,
+`rt37b_race_closed`, `demoR3_enforces`, `witness_r3_pep_inherited`,
+`witness_r3_pep_reachable`. Lean 4.36.0 locally, `#print axioms` as in `formal.yml`: none, or
+`[propext]` only (`confined_external_effects_via_pep_r3`). Existing theorems unchanged.
+CI formal (80a8b32): https://github.com/Aliipou/decision-os/actions/runs/50981718463, lean and
+kani success, the same axiom lines. protected fails only on the base's oracle-v1 drift
+("oracle/ differs from oracle-v1 (frozen)"), as before.
+
 ## Changes to my own new tests after the first green-path run (disclosed)
 
 Run 50938701051 found two weaknesses in the tests I wrote; both were strengthened, not
@@ -211,11 +264,33 @@ fd 142, which the fd check refused first).
 - **Not wired into the gateway CLI** (`decision-os mcp-proxy`): only the `Proxy` API. Strict
   mode needs the gateway started as root; tools that need the network cannot run under it
   (no PEP-mediated egress proxy yet).
-- **Inherited fds**: a non-CLOEXEC fd refuses the spawn; a gateway launched by a client that
-  leaks fds (as the GitHub runner does) cannot use strict mode until it closes them.
+- **Inherited fds**: a non-CLOEXEC fd present at the check still refuses the spawn (defence
+  in depth); a gateway launched by a client that leaks fds (as the GitHub runner does) cannot
+  use strict mode until it closes them. One opened after the check is closed by the launcher.
+- **The launcher's correctness is tested, not proved**: no refinement from
+  `dos-confine-launch.rs` to `inheritedClosed` in the Lean model. The close loop stops at the
+  hard `RLIMIT_NOFILE` (65536 on the CI runner, printed by the job): a descriptor above it can
+  exist only if the gateway lowered its own hard limit after opening it (not checked). Hard
+  limit above 2^24 refuses. The direct unprivileged launcher test took its refusal branch on CI
+  (runner groups); the fd close itself is shown by `rt37b_fd_check_toctou` as root.
+- **Packaging**: `dos-confine-launch` must be installed beside the gateway executable (or set
+  with `OsBoundary::launcher`); no installer does that yet.
+- **uid reclaim**: raw `OsBoundary::spawn` callers get leftovers killed only when the range is
+  exhausted (the unchanged RT37b-4 test requires the leftovers to be alive after the tools
+  were reaped); the proxy kills them when its tool ends. A gateway reclaims only uids of
+  tools it started. If the reaper is killed by a leftover (same uid), the gateway falls back
+  to killing each pid of the uid it finds in `/proc` as root, which has a pid-reuse window.
+  No cgroup: no CPU/memory limits; cgroup v2 `cgroup.kill` was not used (needs placement
+  before exec: `clone3(CLONE_INTO_CGROUP)` or root in the child).
+- **Sanitiser**: the Cf list is Unicode 15.1 widened to whole format-only blocks; a future Cf
+  character outside those blocks would pass until the list is updated (CI compares with the
+  runner's `unicodedata`, 16.0.0 now, and fails then). Unassigned code points are not
+  escaped (no Unicode table in the crate).
 - **aarch64**: refuses (syscall table is x86_64 only).
-- **Round 2 is not yet re-reviewed**: a fresh red-team and verifier are still to run.
-- **10-point bar (MASTERPIECE-BAR)**: not met. Met: 1 spec (Lean model, round 2), 4 no holes
+- **Round 3 is not yet re-reviewed**: a fresh red-team and verifier are still to run.
+- **10-point bar (MASTERPIECE-BAR)**: not met (round 3 unchanged in this respect, except that
+  `inherited_only_pep` is now a theorem from the modelled close step, not a hypothesis).
+  Met: 1 spec (Lean model, round 3), 4 no holes
   (no sorry, standard axioms; lean4checker not run), 6 non-vacuous (`demo_enforces`,
   witnesses). Not met: 2 refinement and 3 second method (no Aeneas/Verus link from the Rust
   to the model; the hypotheses are tested, not proved), 5 mutants of the boundary logic not

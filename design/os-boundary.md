@@ -37,13 +37,14 @@ are refused anyway. It gives no reach outside the sandbox. A stream pair
 |---|---|---|
 | 0 | gateway -> tool | requests (MCP JSON-RPC lines from `dos_exec::Proxy`) |
 | 1 | tool -> gateway | replies; every `tools/call` is gated by the proxy |
-| 2 | tool -> gateway | log lines, re-emitted by the gateway as `[tool <server>] ...` with every control character, bidi control and line separator escaped (`proxy::tool_stderr_line`) |
+| 2 | tool -> gateway | log lines, re-emitted by the gateway as `[tool <server>] ...`, at most 64 KiB per line (the rest is dropped and counted), every character outside an allow-list escaped (`proxy::tool_stderr_line`, round 3) |
 
 The three are anonymous pipes the gateway creates before confinement (close-on-exec in the
-gateway, installed at 0-2 in the child by std's `Command`). No other descriptor is
-inheritable: the spawn refuses if any gateway fd >= 3 lacks `FD_CLOEXEC`
-(`BoundaryError::InheritableFd`), and the CI test reads `/proc/<tool>/fd` and finds exactly
-`0 1 2`, all `pipe:[...]`.
+gateway, installed at 0-2 in the child by std's `Command`). No other descriptor reaches the
+tool: since round 3 the child execs the trusted launcher first, which closes every fd >= 3
+before it execs the tool (see "Round 3"). The round-2 check (the spawn refuses if any
+gateway fd >= 3 lacks `FD_CLOEXEC`, `BoundaryError::InheritableFd`) stays as defence in
+depth. The CI test reads `/proc/<tool>/fd` and finds exactly `0 1 2`, all `pipe:[...]`.
 
 Deviation from the brief, on purpose: the brief asked for a pre-connected `socketpair` at a
 fixed fd. Pipes at 0-2 are used instead because (1) installing a descriptor at a fixed
@@ -65,6 +66,101 @@ model states the containment under named kernel hypotheses.
 Out of scope: Windows and macOS enforcement (strict mode refuses there), the gateway CLI flag
 that turns this on (follow-up), egress through a PEP-mediated proxy for tools that need the
 network.
+
+### Round 3 (RT37b): post-fork descriptor close, stderr bound, groups, uid reclaim, sanitiser
+
+**RT37b-1 (S1), descriptor TOCTOU.** The round-2 check lists `/proc/self/fd` once, before
+Landlock, seccomp and the fork. Another gateway thread that opens a descriptor without
+close-on-exec after the check and before the fork hands it to the tool (CI run 50980059530:
+"tool wrote into the gateway's descriptors: LEAK6"). A writable inherited descriptor
+bypasses Landlock, which checks at open time. The fix must close the descriptors **in the
+child, after the fork**, so that no snapshot is involved.
+
+Approaches considered:
+
+1. *`close_range(3, ~0, CLOSE_RANGE_CLOEXEC)` in a `Command::pre_exec` hook*, directly or in
+   a tiny crate with one audited `unsafe` block. Smallest code (about 10 lines), but
+   `pre_exec` is `unsafe` and the closure runs between fork and exec in a multi-threaded
+   process (async-signal-safety obligations). The repository forbids it mechanically: the
+   workspace sets `unsafe_code = "forbid"`, `scripts/check-rust-policy.sh` requires every
+   crate under `crates/` to inherit that lint, and the guard hook refuses
+   `#[allow(unsafe_code)]`. Taking this route means changing a gate script (protected) or
+   placing a crate outside `crates/` to escape the check. Rejected.
+2. *A launcher binary, `dos-confine-launch`, that the confined child execs first* (chosen).
+   It is a fresh single-threaded process image, so ordinary safe Rust is enough: its first
+   action closes every fd from 3 to the hard `RLIMIT_NOFILE` (`nix::unistd::close`; EBADF is
+   ignored, any other error refuses), then it checks that its real and effective uid and gid
+   are the ones it was told and that it holds no supplementary group but its own gid, then it
+   execs the tool. 170 lines, `#![forbid(unsafe_code)]`, **zero `unsafe`**. The descriptors
+   it inherited are open only inside this trusted code; the tool never sees them.
+
+Choice: 2, the smallest trusted surface that can be built here: no `unsafe` anywhere, and the
+code between fork and tool is a short, reviewable program instead of a closure that runs in a
+forked copy of the multi-threaded gateway. Costs: one extra `execve` per tool start, and a
+close loop up to the hard limit (the loop refuses if that limit is above 2^24; the CI job
+prints the runner's limits). The gateway runs the launcher **by descriptor**
+(`/proc/self/fd/N`, the file opened close-on-exec before confinement): the tool uid does not
+need search permission on the launcher's directory, and the file that was checked is the
+file that runs. The launcher must be owned by root or by the gateway executable's owner,
+executable by others, and writable by nobody else; otherwise the spawn refuses. Default
+location: beside the gateway executable (for a cargo test binary in `deps/`, one directory
+up); `OsBoundary::launcher(path)` sets it. Lean: the close step is in the model
+(`inheritedClosed`), `inherited_only_pep` becomes the theorem
+`inherited_only_pep_by_construction` for every table the fork may copy, and
+`snapshot_spawn_refutes_inherited_only_pep` records that the round-2 snapshot spawn does not
+satisfy it.
+
+**RT37b-2 (S2), unbounded stderr line.** The relay read lines with `BufRead::split`, which
+buffers a line until its newline: 128 MiB without a newline grew the gateway by 128 MiB. Now
+`proxy::relay_tool_lines` reads into a fixed 8 KiB buffer and keeps at most 64 KiB
+(`MAX_TOOL_STDERR_LINE`) of the current line; the rest is dropped and counted, and the line is
+emitted with `[decision-os: line truncated, N bytes dropped]`. Memory per tool is bounded by
+72 KiB by construction.
+
+**RT37b-3 (S3), supplementary groups.** `plan` now also refuses a tool gid that is one of
+the gateway's supplementary groups (`getgroups`). std's spawn calls `setgroups(0)` when it
+drops to the tool uid but ignores `EPERM`; the launcher therefore refuses to exec the tool if
+any supplementary group other than its own gid is present, so the post-condition is checked,
+not assumed.
+
+**RT37b-4 (S2), uid lockout.** A tool that leaves a background process holds its uid after it
+has exited; with N uids, N such tools locked the gateway out (every later start refused). A
+uid is still never handed out while any process owns it (the `/proc` check stays). New: the
+gateway records each tool it starts (uid, pid, and the pid's start time, so a reused pid is
+not mistaken for it). A tool whose own process has ended has its uid **reclaimed**: the
+launcher runs in `reap` mode as that uid (never as root; it checks) and calls
+`kill(-1, SIGKILL)` until no live process of the uid is left. As the uid with no
+capabilities, `kill(-1)` reaches exactly the processes whose real or saved uid is that uid,
+all in one call, with no pid that could be reused between a lookup and the kill. If the
+reaper itself is killed (it runs as the same uid as the leftovers), the gateway falls back to
+killing each process of the uid it finds in `/proc` (residual: pid reuse within that
+window). When: the proxy reaps as soon as its tool has ended (`reap_ended_tools` after
+`finish`), and `spawn` reaps the ended tools of the range when the range is exhausted. A raw
+`OsBoundary::spawn` caller that keeps leftovers alive by design therefore keeps them until
+the uid is needed.
+
+Approaches for the kill: per-tool cgroup v2 with `cgroup.kill` was preferred by the brief,
+but the tool must be placed into the cgroup before it runs, which needs either
+`clone3(CLONE_INTO_CGROUP)` (not exposed by std; `unsafe`) or a write to `cgroup.procs` in
+the child before exec as root (the child has already dropped to the tool uid when the
+launcher runs, and a delegated cgroup needs root-owned setup per uid). Killing by uid is
+equivalent here because the uid is exclusive to one tool, and needs no extra privilege or
+`unsafe`. `PR_SET_CHILD_SUBREAPER` would keep the launcher alive as a parent; the tool runs as
+the same uid and could kill it, so it buys nothing over the uid kill.
+
+Sizing the uid range: one uid per concurrently running tool, plus one per ended tool whose
+leftovers have not been reclaimed yet. Since the proxy reclaims at the end of every tool and
+`spawn` reclaims on exhaustion, `max concurrent tools + 1` is enough; the range must be
+exclusive to one gateway process (uids nothing else uses, never 0, never the gateway's).
+
+**RT37b-5 (S3), sanitiser.** The deny-list missed U+061C and the tag characters
+U+E0000..E007F. It is now an allow-list (`proxy::shown_as_is`): printable ASCII, and any other
+character that is not a control (C0, DEL, C1), not whitespace (line and paragraph
+separators, non-ASCII spaces), not a format character (general category Cf, Unicode 15.1,
+widened to the whole format-only blocks U+13430..1345F and U+E0000..E0FFF), not an invisible
+filler or variation selector, not private use and not a noncharacter. Everything else is
+escaped as `\u{..}`. CI checks every Cc, Cf, Zl, Zp, Co and non-ASCII Zs code point of the
+runner's Python `unicodedata` against it (`stderr_unicode_cf.rs`).
 
 ## Effects confined
 
@@ -128,12 +224,19 @@ by CI.
 3. The seccomp filter cannot be built or installed.
 4. `unshare(CLONE_NEWNET)` fails (no `CAP_SYS_ADMIN`).
 5. The uid drop fails (`setuid`/`setgid` error is returned by `spawn`); the uid range is
-   empty or contains 0 or the gateway's real or effective uid; the gid is 0 or the
-   gateway's real or effective gid; or every uid of the range is held by a running tool of
-   this gateway or owns a process (read from `/proc`), so two tools would share a uid.
+   empty or contains 0 or the gateway's real or effective uid; the gid is 0, the gateway's
+   real or effective gid, or one of its supplementary groups; or every uid of the range owns
+   a process (read from `/proc`) after the uids of ended tools were reclaimed, so two tools
+   would share a uid.
 6. A configured path is missing or not openable; a protected path lies beneath a read, write
    or exec root (or contains one).
-7. Any fd >= 3 of the gateway is inheritable.
+7. Any fd >= 3 of the gateway is inheritable at the check (defence in depth; the launcher
+   closes the rest in the child).
+9. The launcher is missing, not a regular file, owned by someone other than root or the
+   gateway executable's owner, writable by group or others, or not executable by others
+   (`BoundaryError::Config`). In the child, the launcher exits 126 before the tool runs if
+   closing a descriptor fails, the hard `RLIMIT_NOFILE` is above 2^24, its uid or gid is not
+   the expected one, or a supplementary group other than its gid is present.
 8. The OS is not Linux, or the arch is not x86_64 (the syscall table is x86_64 only):
    `BoundaryError::Unsupported`, with a message saying strict mode is unavailable here.
 
@@ -173,6 +276,12 @@ New files only, written and seen failing before the implementation.
   `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo -E"`.
 - Formal: `formal/os-boundary/Boundary.lean`: reachable effects of a confined process are a
   subset of effects issued via the PEP channel, under named kernel-enforcement hypotheses.
+- Round 3 (RT37b): the red-team tests `rt37b_*.rs` and `rt37_unix_socket_v2.rs` unchanged
+  (v2 runs in place of the racy v1, which stays in the repo), `confine_launch.rs` (the
+  launcher run directly, unprivileged and as root: an inherited non-close-on-exec pipe never
+  reaches the tool, wrong ids refuse, `reap` refuses root and other uids),
+  `stderr_relay_bound.rs` (128 MiB line truncated, cap per line), `stderr_unicode_cf.rs`
+  (allow-list against `unicodedata`), and the Lean round-3 theorems.
 - Round 2 (RT37-1): `rt37_unix_socket.rs` (red team, unchanged), `os_boundary_capability.rs`
   (root: no socket of any family, fds exactly the PEP pipes, inotify/fanotify refused,
   distinct uids per concurrent tool and no cross-tool signal), `os_boundary_refuse_ids.rs`
@@ -185,8 +294,8 @@ New files only, written and seen failing before the implementation.
 
 Stays trusted: the Linux kernel's enforcement of Landlock, seccomp-bpf, network namespaces,
 credentials (uid/gid, DAC) and no_new_privs; the `landlock`, `seccompiler`, `nix` crates and
-Rust std's `Command` (fork, setgroups, setgid, setuid, execve); the gateway process itself and
-its PEP. Not trusted: the tool and everything it executes.
+Rust std's `Command` (fork, setgroups, setgid, setuid, execve); the launcher
+`dos-confine-launch` (safe Rust, no `unsafe`); the gateway process itself and its PEP. Not trusted: the tool and everything it executes.
 
 ## Known limits (stated, not hidden)
 
@@ -195,12 +304,13 @@ its PEP. Not trusted: the tool and everything it executes.
   descendant inherits all layers; a test checks a descendant stays confined.
 - Read roots (`/usr`, `/lib*`, `/etc`, chosen device files) are readable; secrets must not
   live there. `/proc` is not readable.
-- If std's `setgroups(0)` failed silently, the child keeps the gateway's supplementary groups;
-  the CI test checks `/proc/<child>/status`.
+- If std's `setgroups(0)` failed silently, the launcher refuses to exec the tool (round 3).
 - A uid counts as in use while any process owns it (read from `/proc`; a descendant that
-  outlived its tool and an unreaped zombie count). Starts are serialised within one gateway
-  process. Two gateway processes sharing one uid range can race (not covered: give each
-  gateway its own range).
+  outlived its tool and an unreaped zombie count). Starts and reclaims are serialised within
+  one gateway process. Two gateway processes sharing one uid range can race, and a gateway
+  only reclaims uids of tools it started itself (not covered: give each gateway its own
+  range). If the gateway is pid 1 of a container, orphans it never waits for stay zombies
+  and keep their uid busy (fail closed).
 - Windows host, macOS: no enforcement (refuse). Kernel bugs, side channels (timing, cache,
   `/proc` metadata of other processes beyond read roots), and denial of service (CPU,
   memory) are not covered.
