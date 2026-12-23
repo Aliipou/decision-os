@@ -1,0 +1,72 @@
+//! Decision OS stores: durable, atomic one-time spend of token ids (U-ONCE).
+//!
+//! Backends: [`FileSpentStore`] (one `O_EXCL` marker per token), [`SqliteSpentStore`]
+//! (primary-key insert in WAL mode) and, behind the `memory` feature, the
+//! single-process `MemorySpentStore`. Every error is [`StoreError::Unavailable`]
+//! (fail closed); `Spend::First` is returned only once the record is durable.
+//! Design: `design/store.md`.
+
+pub use dos_core::store::{Spend, SpendAt, SpentStore, StoreError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+mod file;
+mod fsutil;
+mod sqlite;
+pub use file::FileSpentStore;
+pub use sqlite::SqliteSpentStore;
+
+#[cfg(any(test, feature = "memory"))]
+mod memory;
+#[cfg(any(test, feature = "memory"))]
+pub use memory::MemorySpentStore;
+
+/// Largest accepted token id, in bytes of UTF-8.
+pub const MAX_TOKEN_ID_BYTES: usize = 256;
+
+/// Tunables shared by the durable backends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StoreOptions {
+    /// How long to wait for the cross-process lock (and sqlite's busy timeout)
+    /// before refusing with `Unavailable`.
+    pub lock_timeout: Duration,
+}
+
+impl Default for StoreOptions {
+    fn default() -> Self {
+        StoreOptions {
+            lock_timeout: Duration::from_secs(5),
+        }
+    }
+}
+
+/// Refuse ids outside the contract: empty or longer than [`MAX_TOKEN_ID_BYTES`].
+pub fn validate_token_id(token_id: &str) -> Result<(), StoreError> {
+    if token_id.is_empty() || token_id.len() > MAX_TOKEN_ID_BYTES {
+        return Err(StoreError::InvalidInput);
+    }
+    Ok(())
+}
+
+/// How far ahead of the host wall clock a store's high-water mark may be raised (RV4-1's
+/// skew; the wall clock is trusted, E-A8). A mark further ahead would refuse every token
+/// until the clock caught up. See design/pep-durable-clock.md.
+pub const MAX_AHEAD_OF_WALL_MS: i64 = 5 * 60 * 1000;
+
+/// `wall + MAX_AHEAD_OF_WALL_MS`, or `Unavailable` if the wall clock cannot be read.
+pub(crate) fn wall_ceiling() -> Result<i64, StoreError> {
+    let d = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| StoreError::Unavailable)?;
+    let ms = i64::try_from(d.as_millis()).map_err(|_| StoreError::Unavailable)?;
+    Ok(ms.saturating_add(MAX_AHEAD_OF_WALL_MS))
+}
+
+/// The mark after accepting `now`: `max(mark, now)`. Raising it above the wall ceiling
+/// is refused (`Unavailable`), and the mark is then unchanged.
+pub(crate) fn raised_mark(mark: Option<i64>, now: i64) -> Result<i64, StoreError> {
+    match mark {
+        Some(m) if m >= now => Ok(m),
+        _ if now > wall_ceiling()? => Err(StoreError::Unavailable),
+        _ => Ok(now),
+    }
+}

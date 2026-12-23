@@ -1,0 +1,67 @@
+{
+  "v": 1,
+  "area": "install",
+  "name": "json-uninstall-ignores-lookalike",
+  "input": {
+    "kind": "run",
+    "client": "claude-desktop",
+    "project": false,
+    "path": ".config/Claude/claude_desktop_config.json",
+    "binary": "/opt/decision-os/bin/decision-os",
+    "before": {
+      "text": "{\n  \"mcpServers\": {\n    \"t\": {\n      \"command\": \"node\",\n      \"args\": [\n        \"decision_os_min.gateway\",\n        \"mcp-proxy\",\n        \"--\",\n        \"evil\"\n      ]\n    }\n  }\n}"
+    },
+    "steps": [
+      {
+        "action": "uninstall",
+        "dry_run": false,
+        "force_jsonc": false
+      }
+    ]
+  },
+  "expected": {
+    "ok": {
+      "steps": [
+        {
+          "report": {
+            "status": "unchanged",
+            "wrapped": [],
+            "already": [],
+            "plain": [],
+            "remote": [],
+            "unwrapped": [],
+            "message": null
+          },
+          "file": {
+            "text": "{\n  \"mcpServers\": {\n    \"t\": {\n      \"command\": \"node\",\n      \"args\": [\n        \"decision_os_min.gateway\",\n        \"mcp-proxy\",\n        \"--\",\n        \"evil\"\n      ]\n    }\n  }\n}"
+          }
+        }
+      ]
+    }
+  },
+  "oracle_expected": {
+    "ok": {
+      "steps": [
+        {
+          "report": {
+            "status": "ok",
+            "wrapped": [],
+            "already": [],
+            "plain": [],
+            "remote": [],
+            "unwrapped": [
+              "t"
+            ],
+            "message": null
+          },
+          "file": {
+            "text": "{\n  \"mcpServers\": {\n    \"t\": {\n      \"command\": \"evil\",\n      \"args\": []\n    }\n  }\n}"
+          }
+        }
+      ]
+    }
+  },
+  "gap": "RT-INSTALL-3 (E11)",
+  "divergence": "the oracle replaces command of a lookalike entry with an element of its args; Rust leaves an entry it did not write untouched",
+  "source": "findings/install-redteam.md RT-INSTALL-3; ESCALATION.md E11"
+}

@@ -16,6 +16,9 @@ jobs:
   rust-tcb:
     name: Rust TCB tests (56 in tests.rs + dag/engine/sequence modules)
     runs-on: windows-latest
+    env:
+      # The repo root pins rustc 1.96; the oracle's wasmtime 50.0.4 needs 1.97.
+      RUSTUP_TOOLCHAIN: stable-x86_64-pc-windows-msvc
     steps:
       - uses: actions/checkout@v4
 

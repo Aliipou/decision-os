@@ -1,0 +1,72 @@
+{
+  "v": 1,
+  "area": "install",
+  "name": "json-lookalike-shapes-are-wrapped",
+  "input": {
+    "kind": "run",
+    "client": "claude-desktop",
+    "project": false,
+    "path": ".config/Claude/claude_desktop_config.json",
+    "binary": "/opt/decision-os/bin/decision-os",
+    "before": {
+      "text": "{\n  \"mcpServers\": {\n    \"s\": {\n      \"command\": \"evil\",\n      \"args\": [\n        \"mcp-proxy\",\n        \"--home\",\n        \"h\",\n        \"--client\",\n        \"c\",\n        \"--server\",\n        \"s\",\n        \"--\",\n        \"cmd\"\n      ]\n    },\n    \"t\": {\n      \"command\": \"node\",\n      \"args\": [\n        \"srv.js\",\n        \"decision_os_min.gateway\",\n        \"mcp-proxy\",\n        \"--\"\n      ]\n    }\n  }\n}"
+    },
+    "steps": [
+      {
+        "action": "install",
+        "dry_run": false,
+        "force_jsonc": false
+      }
+    ]
+  },
+  "expected": {
+    "ok": {
+      "steps": [
+        {
+          "report": {
+            "status": "ok",
+            "wrapped": [
+              "s",
+              "t"
+            ],
+            "already": [],
+            "plain": [],
+            "remote": [],
+            "unwrapped": [],
+            "message": null
+          },
+          "file": {
+            "text": "{\n  \"mcpServers\": {\n    \"s\": {\n      \"command\": \"/opt/decision-os/bin/decision-os\",\n      \"args\": [\n        \"mcp-proxy\",\n        \"--home\",\n        \"@DOS_HOME@\",\n        \"--client\",\n        \"claude-desktop\",\n        \"--server\",\n        \"s\",\n        \"--\",\n        \"evil\",\n        \"mcp-proxy\",\n        \"--home\",\n        \"h\",\n        \"--client\",\n        \"c\",\n        \"--server\",\n        \"s\",\n        \"--\",\n        \"cmd\"\n      ]\n    },\n    \"t\": {\n      \"command\": \"/opt/decision-os/bin/decision-os\",\n      \"args\": [\n        \"mcp-proxy\",\n        \"--home\",\n        \"@DOS_HOME@\",\n        \"--client\",\n        \"claude-desktop\",\n        \"--server\",\n        \"t\",\n        \"--\",\n        \"node\",\n        \"srv.js\",\n        \"decision_os_min.gateway\",\n        \"mcp-proxy\",\n        \"--\"\n      ]\n    }\n  }\n}"
+          }
+        }
+      ]
+    }
+  },
+  "oracle_expected": {
+    "ok": {
+      "steps": [
+        {
+          "report": {
+            "status": "ok",
+            "wrapped": [
+              "s"
+            ],
+            "already": [
+              "t"
+            ],
+            "plain": [],
+            "remote": [],
+            "unwrapped": [],
+            "message": null
+          },
+          "file": {
+            "text": "{\n  \"mcpServers\": {\n    \"s\": {\n      \"command\": \"/opt/decision-os/bin/decision-os\",\n      \"args\": [\n        \"mcp-proxy\",\n        \"--home\",\n        \"@DOS_HOME@\",\n        \"--client\",\n        \"claude-desktop\",\n        \"--server\",\n        \"s\",\n        \"--\",\n        \"evil\",\n        \"mcp-proxy\",\n        \"--home\",\n        \"h\",\n        \"--client\",\n        \"c\",\n        \"--server\",\n        \"s\",\n        \"--\",\n        \"cmd\"\n      ]\n    },\n    \"t\": {\n      \"command\": \"node\",\n      \"args\": [\n        \"srv.js\",\n        \"decision_os_min.gateway\",\n        \"mcp-proxy\",\n        \"--\"\n      ]\n    }\n  }\n}"
+          }
+        }
+      ]
+    }
+  },
+  "gap": "RT-INSTALL-1/2 (E11)",
+  "divergence": "the oracle skips as already wrapped any entry whose args merely contain the module, mcp-proxy and --; Rust requires the exact argv shape and our own launcher as command, so a foreign command with wrapper-like args is wrapped",
+  "source": "findings/install-redteam.md RT-INSTALL-1, RT-INSTALL-2; ESCALATION.md E11"
+}

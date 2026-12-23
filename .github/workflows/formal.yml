@@ -1,0 +1,69 @@
+name: formal
+
+# Machine-checked models and proofs, so they cannot rot unnoticed:
+#   lean  - every formal/**/*.lean file elaborates with the pinned Lean, contains no
+#           `sorry`/`admit`, and every declaration Lean reports for the file depends only on
+#           propext, Quot.sound and Classical.choice (scripts/proof-gates/lean-axiom-gate.sh,
+#           named exceptions in formal/axiom-allowlist.txt), with at least the committed
+#           number of theorems per file (formal/theorem-floors.txt). The gate is self-tested
+#           on fixtures it must reject before it runs.
+#   kani  - the Kani harnesses in the Rust crates (bounded model checking of the real code).
+# These are models of the design and bounded checks of the code, not a proof of the whole
+# program; see formal/audit/README.md for what is and is not covered.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  LEAN_VERSION: "4.36.0"
+  KANI_VERSION: "0.68.0"
+
+jobs:
+  lean:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Lean
+        run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+            | sh -s -- -y --default-toolchain "leanprover/lean4:v${LEAN_VERSION}"
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Lean version is the pinned one
+        run: lean --version | tee /dev/stderr | grep -q "version ${LEAN_VERSION}"
+      - name: No sorry or admit
+        run: |
+          if grep -rnE '\b(sorry|admit)\b' --include='*.lean' formal; then
+            echo "formal/ contains sorry or admit" >&2
+            exit 1
+          fi
+      # The axiom gate asks Lean, not the file text, which declarations each file defines:
+      # every constant of the compiled module goes through Lean.collectAxioms, and a file
+      # with zero theorems or fewer than its committed floor fails (no vacuous pass).
+      # Every declaration is also replayed through the kernel (leanchecker from the pinned
+      # toolchain), and source that turns kernel checks off or runs meta code is refused.
+      - name: Gate self-test (must reject sorry, custom axiom, namespace decoy, native_decide, zero theorems, skipKernelTC)
+        run: bash scripts/proof-gates/self-test-lean.sh
+      - name: Every file checks and every theorem uses only standard axioms
+        run: |
+          bash scripts/proof-gates/lean-axiom-gate.sh \
+            --all formal --floors formal/theorem-floors.txt --allowlist formal/axiom-allowlist.txt
+
+  kani:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Kani
+        run: |
+          cargo install --locked kani-verifier --version "${KANI_VERSION}"
+          cargo kani setup
+      - name: Kani harnesses in dos-core
+        run: cargo kani -p dos-core --output-format terse
+      - name: Kani harnesses in dos-authority
+        run: cargo kani -p dos-authority --output-format terse
