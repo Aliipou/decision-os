@@ -107,6 +107,26 @@ Usize bounds (as in the chain layer), and a numBits case split as fallback. Ever
 (admit_eq, the fold loop, all corollaries, the other closed witness) built. Axioms, leanchecker
 and the Lean mutants failed only because the module did not build.
 
+## Round 6 (2026-12-23): CI run 51222232528 on fa73079
+
+The step's `tail -200` hid the real error, in rounds 4 and 5 alike: both logs carry the same huge
+pretty-printed table goal, so round 5's note that admit_eq built was wrong. The cause was found by
+reproducing locally against a mock of the Aeneas library (real generated Funs/Types, tuple binds
+emulated as `bind m (uncurry ..)`; D:\dos-target-shared\pepmock, never shipped). That run fails
+the same way, fast: `generalize` of the effective verdict
+"result is not type correct". Fixed in admit_eq:
+- E is introduced with `obtain ⟨E, hE⟩ : ∃ E, .. = E` plus `simp only [hE]` (no type-correct
+  abstraction needed);
+- `absF` is now an `abbrev`: the table's `decide (..signed = .limit)` carries its instance at
+  `(absF f).signed`, which simp and generalize compare at instances transparency;
+- `owed_ite` folds the code's `if s then true else if a then true else any_limit` into
+  `s || a || any_limit`, so one Bool `O` is split instead of three;
+- a non-closing `norm_step` after each split replaces `close_or_skip` (a closing `simp ..; done`
+  is rolled back when it does not close, so goals never shrank; the full product timed out).
+Mock result: the whole Refinement.lean elaborates with 0 errors (only unused-simp-arg lints).
+Workflow: the step now prints every `error` line with 15 lines of context before the tail, and
+refinement.log is also uploaded on its own (`refine-pep-refinement-log`).
+
 ## Evidence (local)
 
 Tests (`cargo +1.96.0-x86_64-pc-windows-gnu test -p dos-pep -- --nocapture`, target dir on C:

@@ -48,7 +48,9 @@ def K : PepTable.Codes code.Code :=
    .StaleEpoch, .ContainNotAllowed, .LimitWithoutPayload, .AuditUnavailable, .AlreadySpent,
    .BadTokenId, .SpentStoreUnavailable⟩
 
-def absF (f : gate.Facts) : PepTable.Facts code.Code :=
+/-- Reducible, so that the table's `decide` instances at `(absF f).signed` match the code's at
+    `absV f.signed` when instances are compared (they are, at instances transparency). -/
+abbrev absF (f : gate.Facts) : PepTable.Facts code.Code :=
   { signed := absV f.signed, token := f.token, issuedAt := f.issued_at.val,
     expiresAt := f.expires_at.map (fun e => e.val), capability := f.capability,
     epoch := f.epoch.val, containOk := f.contain_ok, hasTransformed := f.has_transformed,
@@ -188,17 +190,24 @@ theorem fold_evaluators_eq (a : RV) (evs : Slice RV) :
 
 /-! ## (1) The extracted `admit` IS the refusal table -/
 
-/-- Close a goal by evaluation when every test left in it is decided by the hypotheses;
-    otherwise leave it unchanged for the next case split. -/
-macro "close_or_skip" : tactic =>
-  `(tactic| first
-    | (simp only [*, out, K, Pep.permitting, PepTable.spendWorld, bind_ok, bind_tc_ok,
-        Aeneas.Std.uncurry_apply_pair, ↓reduceIte, decide_true, decide_false, Bool.false_eq_true,
-        Bool.not_true, Bool.not_false, Bool.and_true, Bool.and_false, Bool.or_true, Bool.or_false,
-        Bool.true_or, Bool.false_or, Bool.true_and, Bool.false_and, reduceCtorEq, Option.map,
-        absV_toV, toV]; done)
-    | (simp [*, out, K, Pep.permitting, PepTable.spendWorld, Aeneas.Std.uncurry_apply_pair]; done)
-    | skip)
+/-- One normalisation pass: evaluate every test the hypotheses decide, reduce binds and matches
+    on constructors. It never fails and never has to close the goal (unlike a closing `simp ..;
+    done`, which is rolled back when it does not close, so goals would never shrink: round 5 timed
+    out that way, reproduced with the local mock). -/
+macro "norm_step" : tactic =>
+  `(tactic| try simp only [*, out, K, Pep.permitting, PepTable.spendWorld, bind_ok, bind_tc_ok,
+      Aeneas.Std.uncurry_apply_pair, ↓reduceIte, decide_true, decide_false, Bool.false_eq_true,
+      Bool.not_true, Bool.not_false, Bool.and_true, Bool.and_false, Bool.or_true, Bool.or_false,
+      Bool.true_or, Bool.false_or, Bool.true_and, Bool.false_and, reduceCtorEq, Option.map,
+      absV_toV, toV, not_true_eq_false, not_false_eq_true, and_true, and_false, true_and,
+      false_and, ite_true, ite_false])
+
+/-- The code computes the LIMIT debt as `if s then true else if a then true else any_limit`
+    (with the world threaded through); the table has `s || a || any_limit`. -/
+theorem owed_ite {α : Type} (p : α) (s a L : Bool) :
+    (if s = true then ok (p, true) else if a = true then ok (p, true) else ok (p, L) :
+      Result (α × Bool)) = ok (p, s || a || L) := by
+  cases s <;> cases a <;> rfl
 
 theorem admit_eq (w : W) (f : gate.Facts) (auth : RV) (evs : Slice RV) (now : Std.I64) :
     gate.admit ports w f auth evs now =
@@ -214,57 +223,63 @@ theorem admit_eq (w : W) (f : gate.Facts) (auth : RV) (evs : Slice RV) (now : St
   simp only [PepTable.table, PepTable.tail, absF, Pep.final]
   -- The effective verdict, the LIMIT flags and the I/O answers become case variables, so that
   -- every test in both the code and the table is decided by a case and closes by evaluation.
-  generalize Pep.meet (absV signed) (Pep.composeWith (absV auth) (evs.val.map absV)) = E
+  -- `generalize` needs one type-correct abstraction of every occurrence at once and fails here
+  -- (round 5, reproduced with the local mock); rewriting each occurrence with an equation does not.
+  obtain ⟨E, hE⟩ : ∃ E, Pep.meet (absV signed) (Pep.composeWith (absV auth) (evs.val.map absV)) = E :=
+    ⟨_, rfl⟩
+  simp only [hE]
+  clear hE
+  -- the table's `decide` carries the instance at `(absF ..).signed`: only a defeq match (as
+  -- `generalize` does) finds it, a syntactic `simp only [h]` does not
   generalize decide (absV signed = Pep.Verdict.limit) = s
   generalize decide (absV auth = Pep.Verdict.limit) = a
   generalize PepTable.anyLimit (evs.val.map absV) = L
+  -- one LIMIT-debt flag on both sides
+  simp only [owed_ite, bind_ok, Aeneas.Std.uncurry_apply_pair]
+  obtain ⟨O, hO⟩ : ∃ O, (s || a || L) = O := ⟨_, rfl⟩
+  simp only [hO]
+  clear hO
   -- rows 15, 16 (DEFER, DENY): decided by E alone
-  cases E <;> close_or_skip
+  cases E <;> norm_step
   -- row 17 (token), 18 (not yet valid), 19 (expired: none or now >= exp)
   all_goals rcases token with _ | c
-  all_goals close_or_skip
+  all_goals norm_step
   all_goals by_cases h18 : now.val < issued_at.val
   all_goals try have h18' : issued_at > now := h18
   all_goals try have h18' : ¬ issued_at > now := h18
-  all_goals close_or_skip
+  all_goals norm_step
   all_goals rcases expires_at with _ | e
-  all_goals close_or_skip
+  all_goals norm_step
   all_goals by_cases h19 : e.val ≤ now.val
   all_goals try have h19' : now ≥ e := h19
   all_goals try have h19' : ¬ now ≥ e := h19
-  all_goals close_or_skip
+  all_goals norm_step
   -- row 20 (capability), 21 (revocation, epoch)
   all_goals rcases capability with _ | c
-  all_goals close_or_skip
-  all_goals cases hr : w.revoked with
-    | none => skip
-    | some b => cases b
-  all_goals close_or_skip
-  all_goals cases hm : w.minEpoch with
-    | none => skip
-    | some m => skip
-  all_goals close_or_skip
+  all_goals norm_step
+  all_goals rcases hr : w.revoked with _ | (_ | _)
+  all_goals norm_step
+  all_goals rcases hm : w.minEpoch with _ | m
+  all_goals norm_step
   all_goals by_cases hep : epoch.val < m.val
   all_goals try have hep' : epoch < m := hep
   all_goals try have hep' : ¬ epoch < m := hep
-  all_goals close_or_skip
+  all_goals norm_step
   -- row 22 (CONTAIN), 23 (LIMIT without payload)
   all_goals cases contain_ok
-  all_goals close_or_skip
+  all_goals norm_step
+  all_goals cases O
   all_goals cases has_transformed
-  all_goals cases s
-  all_goals cases a
-  all_goals cases L
-  all_goals close_or_skip
+  all_goals norm_step
   -- payload row, 24 (audit intent), 25 (the one-time spend)
   all_goals rcases payload with _ | c
-  all_goals close_or_skip
+  all_goals norm_step
   all_goals cases ha : w.auditUp
-  all_goals close_or_skip
-  all_goals cases hs : w.store
-  all_goals close_or_skip
+  all_goals norm_step
+  all_goals cases hst : w.store
+  all_goals norm_step
   all_goals by_cases ht : (Pep.trySpend w.spent w.id e.val).2 = true
-  all_goals close_or_skip
+  all_goals norm_step
   all_goals simp [*, out, K, Pep.permitting, PepTable.spendWorld, Aeneas.Std.uncurry_apply_pair]
 
 /-! ## (3) The PepOblig facts, stated directly on the extracted code -/

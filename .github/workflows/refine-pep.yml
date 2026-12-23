@@ -252,7 +252,11 @@ jobs:
           cd "$HOME/aeneas/backends/lean"
           rm -f "$HOME/out/base_proof_ok"
           rc=0; lake build DosPep.Refinement > "$HOME/out/refinement.log" 2>&1 || rc=$?
-          grep -vE "^(✔|info:)" "$HOME/out/refinement.log" | tail -200
+          # the real error first (round 5: a huge goal pushed it out of the tail), then the tail
+          echo "=== error lines (+15 lines of context each) ==="
+          grep -n -A15 -E "^error|: error" "$HOME/out/refinement.log" | head -400 || true
+          echo "=== tail ==="
+          grep -vE "^(✔|info:)" "$HOME/out/refinement.log" | tail -200 || true
           echo "refinement build exit: $rc" | tee -a "$GITHUB_STEP_SUMMARY"
           hrc=0; python3 "$GITHUB_WORKSPACE/verif/pep-refine/no_holes.py" DosPep/*.lean pepmodel/*.lean || hrc=$?
           echo "hole check exit: $hrc" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -348,6 +352,12 @@ jobs:
         with:
           name: refine-pep-aeneas
           path: ~/out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: refine-pep-refinement-log
+          path: ~/out/refinement.log
+          if-no-files-found: warn
 
   verus:
     runs-on: ubuntu-latest
