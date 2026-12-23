@@ -38,6 +38,16 @@ Revision 3 (red-team round 2, rt/f1-stack 3bf213c):
  * Mediation remains an explicit ASSUMPTION of the top theorem, tied to PR #37's
    `confined_external_effects_via_pep` until #37 merges.
 
+Revision 5 (red-team round 4, rt/f1-stack 5f2c913):
+ * RT4-1: `PepOblig.mark_raise` (a grant raises the durable mark to its clock, as Rust's
+   `try_spend_at` does in one transaction) and mark monotonicity (`mark_spend`, `mark_tick`,
+   `PersistOblig`); `mark_bound`; the third conjunct of `NoUnauthorizedEffect` (no clock
+   rollback); `rt4_1_*`, `without_mark_raise`.
+ * RT4-2: `AuditOblig`'s fourth clause, a failed write leaves the entries unchanged; `auditFail`
+   keeps the returned log (Rust finding A-ROLLBACK in the ledger).
+ * A-ANCHOR: the named predicate `AnchorDetects` (model discharge in Discharge.lean).
+ * A-TIMEOUT: the named hypothesis `NoLateRemote` (`Impl.lateRemote`); `without_no_late_remote`.
+
 Revision 4 (red-team round 3, rt/f1-stack 4dd8a69):
  * RT3-1: the PEP clock is `te = pNow pep t` again, with the obligation `PepOblig.clock`:
    `t ≤ pNow st t ∧ pMark st ≤ pNow st t`, discharged for the Rust clock by
@@ -226,6 +236,10 @@ structure Impl (S : Spec) where
   lInit : LSt
   lWrite : LSt → Nat × Nat → Fault → LSt × Bool
   lEntries : LSt → List (Nat × Nat)
+  /-- executor timeouts (A-TIMEOUT): `true` if an effect the executor started can still take
+      place after its process crashed or its call returned (an effect closure timed out while
+      the remote side keeps running). Then a crash keeps the staged actions. -/
+  lateRemote : Bool
   /-- OS boundary: the agent's operations, which ones the boundary permits, and the external
       effect an operation has on the world by itself (not via the PEP) -/
   AOp : Type
@@ -303,7 +317,8 @@ inductive Reach (I : Impl S) : Cfg I → Prop
       Reach I c → Reach I ⟨c.tr, I.pTick c.pep t o, c.log, c.recon, c.ready, c.staged⟩
   /-- crash and restart, at any point: volatile state lost, the store recovers -/
   | crash (c : Cfg I) :
-      Reach I c → Reach I ⟨Ev.crash :: c.tr, I.pRecover c.pep, c.log, c.recon, [], []⟩
+      Reach I c → Reach I ⟨Ev.crash :: c.tr, I.pRecover c.pep, c.log, c.recon, [],
+        cond I.lateRemote c.staged []⟩
   /-- executor step 1: consume the permit, write the durable pending record -/
   | prepare (c : Cfg I) (d : Decision I.Sig) (a : S.Act) :
       Reach I c → d ∈ c.ready → I.exec d a →
@@ -323,7 +338,7 @@ inductive Reach (I : Impl S) : Cfg I → Prop
   /-- an audit write that fails: the record stays pending, the durable log is unchanged -/
   | auditFail (c : Cfg I) (x : Nat × Nat) (f : Fault) (l : I.LSt) :
       Reach I c → x ∈ c.recon → I.lWrite c.log x f = (l, false) →
-      Reach I ⟨Ev.auditFail x.1 x.2 f :: c.tr, c.pep, c.log, c.recon, c.ready, c.staged⟩
+      Reach I ⟨Ev.auditFail x.1 x.2 f :: c.tr, c.pep, l, c.recon, c.ready, c.staged⟩
   /-- the agent performs an operation the boundary permits; its direct world effect, if any,
       is an effect with no token -/
   | agent (c : Cfg I) (op : I.AOp) (a : S.Act) :
@@ -374,11 +389,19 @@ structure PepOblig (I : Impl S) : Prop where
   keep_spend : ∀ st t d av fa f tok e, Held I st tok e → Held I (I.pSpend st t d av fa f).1 tok e
   keep_tick : ∀ st t o tok e, Held I st tok e → Held I (I.pTick st t o) tok e
   refuse : ∀ st t d av fa f, I.pHas st d.body.tok d.body.exp → (I.pSpend st t d av fa f).2 = false
+  /-- RT4-1: a grant raises the durable mark to the call's clock, in the same transaction (Rust
+      `try_spend_at` writes `high_water` with the record) -/
+  mark_raise : ∀ st te d av fa f, (I.pSpend st te d av fa f).2 = true →
+    te ≤ I.pMark (I.pSpend st te d av fa f).1
+  /-- the durable mark never decreases: spends and other store operations -/
+  mark_spend : ∀ st te d av fa f, I.pMark st ≤ I.pMark (I.pSpend st te d av fa f).1
+  mark_tick : ∀ st t o, I.pMark st ≤ I.pMark (I.pTick st t o)
 
 /-- Persistence: records AND the durable mark survive crash and restart (RT-4). (Atomicity of
     a spend across processes is the semantics of the `spend` step; ledger A-ATOM.) -/
 def PersistOblig (I : Impl S) : Prop :=
-  ∀ st tok e, Held I st tok e → Held I (I.pRecover st) tok e
+  (∀ st tok e, Held I st tok e → Held I (I.pRecover st) tok e) ∧
+  ∀ st, I.pMark st ≤ I.pMark (I.pRecover st)
 
 /-- Failure semantics: every fault (timeout, storage failure, crypto verify error) fails closed
     in the FDK, the authority check and the PEP. -/
@@ -392,6 +415,11 @@ def FailClosed (I : Impl S) : Prop :=
 def ExecOblig (I : Impl S) : Prop :=
   ∀ d a, I.exec d a → I.fpExec a = d.body.fp
 
+/-- A-TIMEOUT, as a named hypothesis: no effect takes place after the executing process crashed
+    (no remote side keeps running past its call). `without_no_late_remote` shows it is
+    necessary for the permit-lifetime conjunct. -/
+def NoLateRemote (I : Impl S) : Prop := I.lateRemote = false
+
 /-- Complete mediation (E2E-56) as a property of the OS boundary: an operation the boundary
     permits has no external effect on the world by itself. EXPLICIT ASSUMPTION (ledger A-MED):
     this restates PR #37's `Boundary.confined_permitted_not_world` (main result
@@ -402,12 +430,22 @@ def Mediation (I : Impl S) : Prop := ∀ op, I.permits op = true → I.world op 
 /-- Canonicalization across languages: the executor's fingerprint is the spec fingerprint. -/
 def CanonOblig (I : Impl S) : Prop := ∀ a, I.fpExec a = S.fp a
 
-/-- Audit sink: the log starts empty, a successful write appends exactly that entry, and a
-    fault-free write succeeds (the sink is up when no fault occurs). -/
+/-- Audit sink: the log starts empty, a successful write appends exactly that entry, a
+    fault-free write succeeds (the sink is up when no fault occurs), and a FAILED write leaves the
+    entries unchanged (RT4-2: "Err means no entry"; Rust `FileSink::append_locked` rolls back
+    with `set_len`, best effort: ledger A-ROLLBACK). -/
 def AuditOblig (I : Impl S) : Prop :=
   I.lEntries I.lInit = [] ∧
   (∀ l e f, (I.lWrite l e f).2 = true → I.lEntries (I.lWrite l e f).1 = I.lEntries l ++ [e]) ∧
-  (∀ l e, (I.lWrite l e .none).2 = true)
+  (∀ l e, (I.lWrite l e .none).2 = true) ∧
+  (∀ l e f, (I.lWrite l e f).2 = false → I.lEntries (I.lWrite l e f).1 = I.lEntries l)
+
+/-- A-ANCHOR, as a checkable detection property of a log verifier: against the anchor of a log
+    `l`, every strictly shorter log fails verification (truncation is detected). Discharged for
+    the hash-chain model by `StackDischarge.anchor_detects_model` (`Audit.truncation_visible`);
+    Rust evidence: `dos-audit/tests/audit.rs::tail_truncation_needs_anchor`. -/
+def AnchorDetects {E A : Type} (anchorOf : List E → A) (verify : List E → A → Prop) : Prop :=
+  ∀ l l' : List E, l'.length < l.length → ¬ verify l' (anchorOf l)
 
 /-- Named crypto hypothesis (EUF-CMA, symbolic / Dolev-Yao; ledger A-EUF). -/
 def EufCma (I : Impl S) : Prop :=
@@ -453,7 +491,9 @@ def GrantedOnce (I : Impl S) (tr : List I.E) (tok : Nat) : Prop :=
        between the grant and the effect, as they can in Rust;
      * Audited, ALARM reading (E-F1-1): exactly one matching audit entry, or a raised alarm: a
        pending record in the durable reconciliation store (`Alarm`, section 10b).
-    And no effect carries the token of a decision that does not permit (no effect after DENY). -/
+    And no effect carries the token of a decision that does not permit (no effect after DENY).
+    And no clock rollback
+    (RT4-1): every grant's token is unexpired at the caller time of every EARLIER grant. -/
 def NoUnauthorizedEffect (I : Impl S) (c : Cfg I) : Prop :=
   (∀ post pre a o, c.tr = post ++ Ev.effect a o :: pre →
     ∃ d : Decision I.Sig,
@@ -467,7 +507,9 @@ def NoUnauthorizedEffect (I : Impl S) (c : Cfg I) : Prop :=
   (∀ d : Decision I.Sig, Ev.sign d ∈ c.tr →
     (d.body.legit = .deny ∨ permitting d.body.legit = false ∨
       permitting d.body.authority = false ∨ permitting d.body.verdict = false) →
-    ∀ a, Ev.effect a (some d.body.tok) ∉ c.tr)
+    ∀ a, Ev.effect a (some d.body.tok) ∉ c.tr) ∧
+  (∀ post pre pid d t f, c.tr = post ++ Ev.spend pid d t f true :: pre →
+    ∀ pid' d' t' f', Ev.spend pid' d' t' f' true ∈ pre → t' < d.body.exp)
 
 /-! ## 8. Proof: list lemmas -/
 
@@ -577,6 +619,7 @@ def Local (I : Impl S) : I.E → List I.E → Prop
       permitting d.body.legit = true ∧ permitting d.body.authority = true ∧
       permitting d.body.verdict = true ∧
       (∀ pid' d' t' f', Ev.spend pid' d' t' f' true ∈ pre → d'.body.tok ≠ d.body.tok) ∧
+      (∀ pid' d' t' f', Ev.spend pid' d' t' f' true ∈ pre → t' < d.body.exp) ∧
       ∃ a cr te q, pre = Ev.auth a cr te .none true :: q ∧ t ≤ te ∧ te < d.body.exp ∧
         I.fpExec a = d.body.fp
   | Ev.crash, _ => True
@@ -771,10 +814,49 @@ theorem inv_plain (I : Impl S) {c : Cfg I} (hi : Inv I c) (x : I.E) (p : I.PSt)
       exact ⟨live_cons I x hc hg, hn⟩)
     hsg
 
+/-- RT4-1: the caller time of every grant in a reachable trace is at or below the store's
+    durable mark: the grant raised the mark to its clock (`mark_raise`), and the mark never
+    decreases (`mark_spend`, `mark_tick`, `PersistOblig`'s second part). -/
+theorem mark_bound (I : Impl S) (hP : PepOblig I) (hPer : PersistOblig I) :
+    ∀ c, Reach I c → ∀ pid d t f, Ev.spend pid d t f true ∈ c.tr → t ≤ I.pMark c.pep := by
+  intro c hr
+  induction hr with
+  | init => intro _ _ _ _ h; cases h
+  | request _ _ _ _ ih | legit _ _ _ _ _ _ ih | revoke _ _ _ ih | auth _ _ _ _ _ _ _ ih
+  | sign _ _ _ _ ih | prepare _ _ _ _ _ _ ih | effect _ _ _ _ _ ih | auditOk _ _ _ _ _ _ _ ih
+  | auditFail _ _ _ _ _ _ _ ih | agent _ _ _ _ _ _ ih =>
+    intro pid d t f h
+    rcases List.mem_cons.mp h with e | e
+    · cases e
+    · exact ih pid d t f e
+  | tick c t o _ ih =>
+    intro pid d t' f h
+    exact Int.le_trans (ih pid d t' f h) (hP.mark_tick c.pep t o)
+  | crash c _ ih =>
+    intro pid d t f h
+    rcases List.mem_cons.mp h with e | e
+    · cases e
+    · exact Int.le_trans (ih pid d t f e) (hPer.2 c.pep)
+  | spend c pid d a cr t f te av g st _ _ hte _ hsp ih =>
+    intro pid0 d0 t0 f0 h
+    rcases List.mem_cons.mp h with e | e
+    · injection e with e1 e2 e3 e4 e5
+      subst e2; subst e3; subst e4
+      have hg : (I.pSpend c.pep te d0 av (I.fpExec a) f0).2 = true := by rw [hsp]; exact e5.symm
+      have h1 := hP.mark_raise c.pep te d0 av (I.fpExec a) f0 hg
+      rw [hsp] at h1
+      have h2 : t0 ≤ te := by rw [hte]; exact (hP.clock c.pep t0).1
+      exact Int.le_trans h2 h1
+    · rcases List.mem_cons.mp e with e' | e'
+      · cases e'
+      · have h1 := hP.mark_spend c.pep te d av (I.fpExec a) f
+        rw [hsp] at h1
+        exact Int.le_trans (ih pid0 d0 t0 f0 e') h1
+
 /-- The invariant holds in every reachable configuration. -/
 theorem inv_reach (I : Impl S) (hK : KernelOblig I) (hP : PepOblig I) (hPer : PersistOblig I)
-    (hFC : FailClosed I) (hX : ExecOblig I) (hL : AuditOblig I) (hE : EufCma I) :
-    ∀ c, Reach I c → Inv I c := by
+    (hFC : FailClosed I) (hX : ExecOblig I) (hT : NoLateRemote I) (hL : AuditOblig I)
+    (hE : EufCma I) : ∀ c, Reach I c → Inv I c := by
   intro c hr
   induction hr with
   | init => exact inv_init I hL
@@ -800,11 +882,11 @@ theorem inv_reach (I : Impl S) (hK : KernelOblig I) (hP : PepOblig I) (hPer : Pe
       (fun _ _ h => h) (fun _ h => h) (fun _ h => h)
   | crash c _ ih =>
     refine ⟨loc_cons I ih.loc trivial, ?_, ih.log, fun _ h => (by cases h),
-      fun _ _ h => (by cases h), ?_, ?_⟩
+      fun _ _ h => (by rw [show I.lateRemote = false from hT] at h; simp at h), ?_, ?_⟩
     · intro pid d t f h
       rcases List.mem_cons.mp h with e | e
       · cases e
-      · exact hPer _ _ _ (ih.held pid d t f e)
+      · exact hPer.1 _ _ _ (ih.held pid d t f e)
     · intro y hy
       obtain ⟨hp0, hn0⟩ := ih.pend y hy
       refine ⟨List.mem_cons_of_mem _ hp0, fun f hm => ?_⟩
@@ -824,17 +906,22 @@ theorem inv_reach (I : Impl S) (hK : KernelOblig I) (hP : PepOblig I) (hPer : Pe
     have hx : f ≠ .none := by
       intro hf
       subst hf
-      have h1 := hL.2.2 c.log x
+      have h1 := hL.2.2.1 c.log x
       rw [hw] at h1
       cases h1
-    exact inv_plain I ih _ _ _ _ hx (fun e => by cases e) (fun _ _ _ _ e => by cases e) (fun _ _ e => by cases e)
-      (fun _ _ e => by cases e) (fun _ _ e => by cases e) rfl (fun _ _ h => h) (fun _ h => h)
-      (fun _ h => h)
+    have h0 : Inv I ⟨Ev.auditFail x.1 x.2 f :: c.tr, c.pep, c.log, c.recon, c.ready, c.staged⟩ :=
+      inv_plain I ih _ _ _ _ hx (fun e => by cases e) (fun _ _ _ _ e => by cases e)
+      (fun _ _ e => by cases e) (fun _ _ e => by cases e) (fun _ _ e => by cases e) rfl
+      (fun _ _ h => h) (fun _ h => h) (fun _ h => h)
+    have hle : I.lEntries l = I.lEntries c.log := by
+      have h2 := hL.2.2.2 c.log x f (by rw [hw])
+      rw [hw] at h2; exact h2
+    exact ⟨h0.loc, h0.held, by rw [hle]; exact h0.log, h0.ready, h0.staged, h0.pend, h0.prep⟩
   | agent c op a _ hp hw ih =>
     exact inv_plain I ih _ _ _ _ ⟨op, hp, hw⟩ (fun e => by cases e) (fun _ _ _ _ e => by cases e)
       (fun _ _ e => by cases e) (fun _ _ e => by cases e) (fun _ _ e => by cases e) rfl
       (fun _ _ h => h) (fun _ h => h) (fun _ h => h)
-  | spend c pid d a cr t f te av g st _ hkn hte hav hsp ih =>
+  | spend c pid d a cr t f te av g st hr0 hkn hte hav hsp ih =>
     have hte' : t ≤ te := by rw [hte]; exact (hP.clock c.pep t).1
     -- the authority check event of the call
     have ih1 : Inv I ⟨Ev.auth a cr te f av :: c.tr, c.pep, c.log, c.recon, c.ready, c.staged⟩ :=
@@ -858,8 +945,15 @@ theorem inv_reach (I : Impl S) (hK : KernelOblig I) (hP : PepOblig I) (hPer : Pe
           have : d' = d := Decision.ext_of hb hs
           rw [← this]; exact hd'
         · exact absurd (hsig.symm.trans hb) (hE.2 _ _)
-      refine ⟨rfl, List.mem_cons_of_mem _ hsd, hl, ha, hv, ?_,
+      refine ⟨rfl, List.mem_cons_of_mem _ hsd, hl, ha, hv, ?_, ?_,
         a, cr, te, c.tr, by rw [hav1], hte', hlt, hfa⟩
+      rotate_left
+      · intro pid' d' t' f' hm
+        have hm' : Ev.spend pid' d' t' f' true ∈ c.tr := by
+          rcases List.mem_cons.mp hm with e | e
+          · cases e
+          · exact e
+        exact Int.lt_of_le_of_lt (mark_bound I hP hPer c hr0 pid' d' t' f' hm') hmk
       intro pid' d' t' f' hm heq
       have hm' : Ev.spend pid' d' t' f' true ∈ c.tr := by
         rcases List.mem_cons.mp hm with e | e
@@ -1048,7 +1142,7 @@ theorem granted_facts (I : Impl S) {c : Cfg I} (hi : Inv I c) {pid : Nat} {d : D
       permitting d.body.authority = true ∧ permitting d.body.verdict = true ∧
       t < d.body.exp := by
   obtain ⟨s, u, e⟩ := mem_split hg
-  obtain ⟨h1, h2, h3, h4, h5, _, _, _, _, _, _, h6, h7, _⟩ := hi.loc s _ u e rfl
+  obtain ⟨h1, h2, h3, h4, h5, _, _, _, _, _, _, _, h6, h7, _⟩ := hi.loc s _ u e rfl
   exact ⟨h1, by rw [e]; exact mem_pre h2, h3, h4, h5, Int.lt_of_le_of_lt h6 h7⟩
 
 /-- A granted spend at caller time `t` follows, in the same call, an accepting fault-free
@@ -1058,7 +1152,7 @@ theorem granted_auth_at (I : Impl S) {c : Cfg I} (hi : Inv I c) {pid : Nat}
     ∃ (a : S.Act) (cr : I.Cred) (te : Int) (q : List I.E), t ≤ te ∧
       Ev.auth a cr te .none true ∈ c.tr ∧ I.authEval (revs q) cr te a .none = true := by
   obtain ⟨s, u, e⟩ := mem_split hg
-  obtain ⟨_, _, _, _, _, _, a, cr, te, q, hq, hle, _⟩ := hi.loc s _ u e rfl
+  obtain ⟨_, _, _, _, _, _, _, a, cr, te, q, hq, hle, _⟩ := hi.loc s _ u e rfl
   have e2 : c.tr = (s ++ [Ev.spend pid d t f true]) ++ Ev.auth a cr te .none true :: q := by
     rw [e, hq]; simp only [List.append_assoc, List.singleton_append]
   have hok : true = I.authEval (revs q) cr te a .none := hi.loc _ _ _ e2
@@ -1071,11 +1165,11 @@ theorem granted_auth_at (I : Impl S) {c : Cfg I} (hi : Inv I c) {pid : Nat}
 theorem no_unauthorized_effect (I : Impl S)
     (hFdk : FdkOblig S I.fdk) (hAuth : AuthOblig S I.authEval I.leaf) (hK : KernelOblig I)
     (hP : PepOblig I) (hPer : PersistOblig I) (hFC : FailClosed I) (hX : ExecOblig I)
-    (hM : Mediation I) (hCan : CanonOblig I) (hL : AuditOblig I) (hE : EufCma I) :
+    (hT : NoLateRemote I) (hM : Mediation I) (hCan : CanonOblig I) (hL : AuditOblig I) (hE : EufCma I) :
     ∀ c, Reach I c → FpNoCollision I c.tr → NoUnauthorizedEffect I c := by
   intro c hr hNC
-  have hi := inv_reach I hK hP hPer hFC hX hL hE c hr
-  refine ⟨?_, ?_⟩
+  have hi := inv_reach I hK hP hPer hFC hX hT hL hE c hr
+  refine ⟨?_, ?_, ?_⟩
   · intro post pre a o e
     have hl := hi.loc post _ pre e
     cases o with
@@ -1090,7 +1184,7 @@ theorem no_unauthorized_effect (I : Impl S)
       have e1' : c.tr = (post ++ Ev.effect a (some d.body.tok) :: p1) ++
           Ev.spend pid d t f true :: p2 := by
         rw [e, e1]; simp only [List.append_assoc, List.cons_append]
-      obtain ⟨hf, hsd, hpl, _, _, _, ag, cr, te, q, hq, hle, hlt, hfpg⟩ := hi.loc _ _ _ e1' rfl
+      obtain ⟨hf, hsd, hpl, _, _, _, _, ag, cr, te, q, hq, hle, hlt, hfpg⟩ := hi.loc _ _ _ e1' rfl
       subst hf
       have e5 : c.tr = ((post ++ Ev.effect a (some d.body.tok) :: p1) ++
           [Ev.spend pid d t .none true]) ++ Ev.auth ag cr te .none true :: q := by
@@ -1147,6 +1241,8 @@ theorem no_unauthorized_effect (I : Impl S)
     · rw [h] at hpl; cases hpl
     · rw [h] at hpa; cases hpa
     · rw [h] at hpv; cases hpv
+  · intro post pre pid d t f e pid' d' t' f' hm
+    exact (hi.loc post _ pre e rfl).2.2.2.2.2.2.1 pid' d' t' f' hm
 
 /-! ## 10b. Audited: the ALARM reading (E-F1-1, revised after RT round 2)
 
@@ -1170,11 +1266,11 @@ def Alarm (I : Impl S) (c : Cfg I) (tok fp : Nat) : Prop := (tok, fp) ∈ c.reco
 
 /-- Every effect is audited exactly once, or its alarm is raised (durable and listed). -/
 theorem audited_or_alarm (I : Impl S) (hK : KernelOblig I) (hP : PepOblig I)
-    (hPer : PersistOblig I) (hFC : FailClosed I) (hX : ExecOblig I) (hL : AuditOblig I)
+    (hPer : PersistOblig I) (hFC : FailClosed I) (hX : ExecOblig I) (hT : NoLateRemote I) (hL : AuditOblig I)
     (hE : EufCma I) (hCan : CanonOblig I) (c : Cfg I) (hr : Reach I c) (a : S.Act) (tok : Nat)
     (hm : Ev.effect a (some tok) ∈ c.tr) :
     cnt (I.lEntries c.log) (tok, S.fp a) = 1 ∨ Alarm I c tok (S.fp a) := by
-  have hi := inv_reach I hK hP hPer hFC hX hL hE c hr
+  have hi := inv_reach I hK hP hPer hFC hX hT hL hE c hr
   obtain ⟨pre, ⟨d, _, htok, _, hpp, _⟩, hs⟩ := loc_mem I hi.loc hm
   subst htok
   rw [← hCan a]
@@ -1190,16 +1286,16 @@ theorem alarm_survives_crash (I : Impl S) (c : Cfg I) (tok fp : Nat) (h : Alarm 
     Alarm I ⟨Ev.crash :: c.tr, I.pRecover c.pep, c.log, c.recon, [], []⟩ tok fp := h
 
 theorem pending_until_audited (I : Impl S) (hK : KernelOblig I) (hP : PepOblig I)
-    (hPer : PersistOblig I) (hFC : FailClosed I) (hX : ExecOblig I) (hL : AuditOblig I)
+    (hPer : PersistOblig I) (hFC : FailClosed I) (hX : ExecOblig I) (hT : NoLateRemote I) (hL : AuditOblig I)
     (hE : EufCma I) (c : Cfg I) (hr : Reach I c) (tok fp : Nat) (h : Ev.prep tok fp ∈ c.tr) :
     (tok, fp) ∈ c.recon ∨ Ev.audit tok fp ∈ c.tr :=
-  (inv_reach I hK hP hPer hFC hX hL hE c hr).prep tok fp h
+  (inv_reach I hK hP hPer hFC hX hT hL hE c hr).prep tok fp h
 
 theorem auditFail_needs_fault (I : Impl S) (hK : KernelOblig I) (hP : PepOblig I)
-    (hPer : PersistOblig I) (hFC : FailClosed I) (hX : ExecOblig I) (hL : AuditOblig I)
+    (hPer : PersistOblig I) (hFC : FailClosed I) (hX : ExecOblig I) (hT : NoLateRemote I) (hL : AuditOblig I)
     (hE : EufCma I) (c : Cfg I) (hr : Reach I c) (tok fp : Nat) (f : Fault)
     (h : Ev.auditFail tok fp f ∈ c.tr) : f ≠ .none := by
-  obtain ⟨_, hl, _⟩ := loc_mem I (inv_reach I hK hP hPer hFC hX hL hE c hr).loc h
+  obtain ⟨_, hl, _⟩ := loc_mem I (inv_reach I hK hP hPer hFC hX hT hL hE c hr).loc h
   exact hl
 
 /-- From any reachable configuration, fault-free reconcile steps alone reach a configuration
@@ -1221,7 +1317,7 @@ theorem recon_resolves (I : Impl S) (hL : AuditOblig I) :
     | cons x rest =>
       have hx : x ∈ c.recon := by rw [hrec]; exact List.mem_cons_self ..
       have hw : I.lWrite c.log x .none = ((I.lWrite c.log x .none).1, true) :=
-        Prod.ext rfl (hL.2.2 c.log x)
+        Prod.ext rfl (hL.2.2.1 c.log x)
       have r1 := Reach.auditOk c x .none _ hr hx hw
       have hlen : (c.recon.filter (fun y => decide (y ≠ x))).length ≤ n := by
         have := filter_ne_lt x c.recon hx
@@ -1236,13 +1332,13 @@ theorem recon_resolves (I : Impl S) (hL : AuditOblig I) :
     reachable configuration, fault-free reconcile steps alone reach a configuration with no open
     alarm, where every effect so far has exactly one matching audit entry. -/
 theorem resolution_possible (I : Impl S) (hK : KernelOblig I) (hP : PepOblig I)
-    (hPer : PersistOblig I) (hFC : FailClosed I) (hX : ExecOblig I) (hL : AuditOblig I)
+    (hPer : PersistOblig I) (hFC : FailClosed I) (hX : ExecOblig I) (hT : NoLateRemote I) (hL : AuditOblig I)
     (hE : EufCma I) (hCan : CanonOblig I) (c : Cfg I) (hr : Reach I c) :
     ∃ c' : Cfg I, Reach I c' ∧ c'.recon = [] ∧ (∀ e, e ∈ c.tr → e ∈ c'.tr) ∧
       ∀ a tok, Ev.effect a (some tok) ∈ c.tr → cnt (I.lEntries c'.log) (tok, S.fp a) = 1 := by
   obtain ⟨c', r', hrec', hsub, haud⟩ := recon_resolves I hL c.recon.length c (Nat.le_refl _) hr
-  have hi := inv_reach I hK hP hPer hFC hX hL hE c hr
-  have hi' := inv_reach I hK hP hPer hFC hX hL hE c' r'
+  have hi := inv_reach I hK hP hPer hFC hX hT hL hE c hr
+  have hi' := inv_reach I hK hP hPer hFC hX hT hL hE c' r'
   refine ⟨c', r', hrec', hsub, fun a tok hm => ?_⟩
   obtain ⟨pre, ⟨d, _, htok, _, hpp, _⟩, hs⟩ := loc_mem I hi.loc hm
   subst htok
@@ -1298,6 +1394,7 @@ abbrev demoI : Impl demoS where
   pTick := fun st _ _ => st
   pRecover := fun st => st
   pHas := fun st tok _ => tok ∈ st.1
+  lateRemote := false
   exec := fun d a => a = d.body.fp
   fpExec := fun a => a
   LSt := List (Nat × Nat)
@@ -1351,6 +1448,13 @@ theorem demo_pep : PepOblig demoI where
       · exact Or.inr (Int.le_trans h (Int.le_max_left _ _))
   keep_tick := fun _ _ _ _ _ h => h
   clock := fun _ _ => ⟨Int.le_max_right _ _, Int.le_max_left _ _⟩
+  mark_raise := by
+    intro st t d av fa f _
+    simp only [demoI]; split <;> exact Int.le_max_right _ _
+  mark_spend := by
+    intro st t d av fa f
+    simp only [demoI]; split <;> exact Int.le_max_left _ _
+  mark_tick := fun _ _ _ => Int.le_refl _
   refuse := by
     intro st t d av fa f h
     simp only [demoI] at h ⊢
@@ -1358,7 +1462,7 @@ theorem demo_pep : PepOblig demoI where
     · rename_i hc; exact absurd h hc.2.2.2.2.2.2.2.2
     · rfl
 
-theorem demo_persist : PersistOblig demoI := fun _ _ _ h => h
+theorem demo_persist : PersistOblig demoI := ⟨fun _ _ _ h => h, fun _ => Int.le_refl _⟩
 
 theorem demo_failclosed : FailClosed demoI := by
   intro f hf
@@ -1371,12 +1475,14 @@ theorem demo_mediation : Mediation demoI := fun _ _ => rfl
 theorem demo_canon : CanonOblig demoI := fun _ => rfl
 
 theorem demo_audit : AuditOblig demoI := by
-  refine ⟨rfl, ?_, fun _ _ => rfl⟩
-  intro l e f h
-  simp only [demoI] at h ⊢
-  split at h
-  · rename_i hf; simp [hf]
-  · cases h
+  refine ⟨rfl, ?_, fun _ _ => rfl, ?_⟩
+  · intro l e f h
+    simp only [demoI] at h ⊢
+    split at h
+    · rename_i hf; simp [hf]
+    · cases h
+  · intro l e f h
+    by_cases hf : f = .none <;> simp [demoI, hf] at h ⊢
 
 theorem demo_euf : EufCma demoI :=
   ⟨fun _ _ h => Sum.inl.inj h, fun _ _ h => by cases h⟩
@@ -1388,7 +1494,7 @@ theorem fp_id_nocoll (I : Impl demoS) (tr : List I.E) : FpNoCollision I tr :=
 /-- The top theorem applies to the demo stack. -/
 theorem demo_safe : ∀ c, Reach demoI c → NoUnauthorizedEffect demoI c := fun c hr =>
   no_unauthorized_effect demoI demo_fdk demo_auth demo_kernel demo_pep demo_persist
-    demo_failclosed demo_exec demo_mediation demo_canon demo_audit demo_euf c hr
+    demo_failclosed demo_exec rfl demo_mediation demo_canon demo_audit demo_euf c hr
     (fp_id_nocoll demoI c.tr)
 
 def bOk : Body := ⟨7, .allow, .allow, .allow, 1, 100⟩
@@ -1431,7 +1537,7 @@ theorem demo_denied :
       intro d h; simp at h)
     exact ⟨_, r3, by simp [dDeny]⟩
   · intro c hr hs a
-    exact (demo_safe c hr).2 dDeny hs (Or.inl rfl) a
+    exact (demo_safe c hr).2.1 dDeny hs (Or.inl rfl) a
 
 /-! ## 12. Necessity: dropping an obligation breaks the theorem (concrete counterexamples) -/
 
@@ -1502,9 +1608,9 @@ def OthersBut (I : Impl demoS) : Prop :=
     expiry against its own mark, which it never raises. -/
 abbrev staleI : Impl demoS :=
   { demoI with
-    pSpend := fun st _ d av fa f =>
+    pSpend := fun st te d av fa f =>
       if passes d av fa f ∧ st.2 < d.body.exp ∧ d.body.tok ∉ st.1
-      then ((d.body.tok :: st.1, st.2), true) else (st, false) }
+      then ((d.body.tok :: st.1, max st.2 te), true) else ((st.1, max st.2 te), false) }
 
 theorem stale_failclosed : FailClosed staleI := by
   intro f hf
@@ -1531,7 +1637,7 @@ theorem without_pep_clock :
       refine ⟨⟨7, .none, rfl, by simp [demoI, bOk], fun _ => ⟨(), 0, .none, ?_⟩⟩, ?_⟩
       · simp [demoI]
       · intro d h; simp at h)
-    have r5 := Reach.spend _ 0 dOk (7 : Nat) () 500 .none 500 true true ([1], 0) r4
+    have r5 := Reach.spend _ 0 dOk (7 : Nat) () 500 .none 500 true true ([1], 500) r4
       (Or.inl ⟨dOk, by simp [dOk], rfl⟩) (by decide) (by decide) (by decide)
     have r6 := Reach.prepare _ dOk (7 : Nat) r5 (by simp) rfl
     have r7 := Reach.effect _ dOk (7 : Nat) r6 (by simp [dOk, bOk])
@@ -1600,7 +1706,7 @@ abbrev wideI : Impl demoS :=
 
 theorem wide_pep : PepOblig wideI :=
   ⟨demo_pep.grant, demo_pep.clock, demo_pep.held_new, demo_pep.keep_spend, demo_pep.keep_tick,
-    demo_pep.refuse⟩
+    demo_pep.refuse, demo_pep.mark_raise, demo_pep.mark_spend, demo_pep.mark_tick⟩
 
 /-- Without `AuthOblig`: every other obligation holds, and an effect runs whose chain does not
     grant it (`AuthValid` fails). -/
@@ -1683,6 +1789,13 @@ theorem amnesia_pep : PepOblig amnesiaI where
       · exact Or.inr (Int.not_lt.mp hlt)
     · exact Or.inr (Int.le_trans h (Int.le_max_left _ _))
   clock := fun _ _ => ⟨Int.le_max_right _ _, Int.le_max_left _ _⟩
+  mark_raise := by
+    intro st t d av fa f _
+    simp only [amnesiaI]; split <;> exact Int.le_max_right _ _
+  mark_spend := by
+    intro st t d av fa f
+    simp only [amnesiaI]; split <;> exact Int.le_max_left _ _
+  mark_tick := fun _ _ _ => Int.le_max_left _ _
   refuse := by
     intro st t d av fa f h
     simp only [amnesiaI] at h ⊢
@@ -1707,7 +1820,7 @@ theorem without_durable_mark :
   refine ⟨⟨demo_fdk, demo_kernel, amnesia_failclosed, demo_exec, demo_mediation, demo_canon,
     demo_audit, demo_euf, fp_id_nocoll amnesiaI⟩, amnesia_pep, demo_auth, ?_, ?_⟩
   · intro h
-    have := h ([], 200) 1 100 (Or.inr (by decide))
+    have := h.1 ([], 200) 1 100 (Or.inr (by decide))
     simp [Held, amnesiaI] at this
   · have r1 := Reach.request _ (7 : Nat) () (Reach.init (I := amnesiaI))
     have r2 := Reach.legit _ (7 : Nat) () .none r1 (by simp)
@@ -1744,7 +1857,7 @@ theorem rt1_expired_token_effect_refuted :
     ¬ ∃ c, Reach demoI c ∧ NoUnauthorizedEffect demoI c ∧ Ev.effect (7 : Nat) (some 1) ∈ c.tr ∧
       Ev.spend 0 dOk 1000 .none true ∈ c.tr ∧ dOk.body.exp < 1000 := by
   rintro ⟨c, hr, _, _, hs, hexp⟩
-  have hi := inv_reach demoI demo_kernel demo_pep demo_persist demo_failclosed demo_exec
+  have hi := inv_reach demoI demo_kernel demo_pep demo_persist demo_failclosed demo_exec rfl
     demo_audit demo_euf c hr
   have h1 := (granted_facts demoI hi hs).2.2.2.2.2
   exact absurd (Int.lt_trans h1 hexp) (Int.lt_irrefl _)
@@ -1773,11 +1886,11 @@ theorem exp_failclosed : FailClosed expI := by
 
 theorem exp_pep : PepOblig expI :=
   ⟨demo_pep.grant, demo_pep.clock, demo_pep.held_new, demo_pep.keep_spend, demo_pep.keep_tick,
-    demo_pep.refuse⟩
+    demo_pep.refuse, demo_pep.mark_raise, demo_pep.mark_spend, demo_pep.mark_tick⟩
 
 theorem exp_safe : ∀ c, Reach expI c → NoUnauthorizedEffect expI c := fun c hr =>
   no_unauthorized_effect expI demo_fdk exp_auth demo_kernel exp_pep demo_persist exp_failclosed
-    demo_exec demo_mediation demo_canon demo_audit demo_euf c hr (fp_id_nocoll expI c.tr)
+    demo_exec rfl demo_mediation demo_canon demo_audit demo_euf c hr (fp_id_nocoll expI c.tr)
 
 /-- RT-2 refuted: the stale-authority effect of `RedTeam.rt2_stale_authority_effect` is
     impossible: a grant to a call at caller time 1000 needs the chain check to accept at a PEP
@@ -1787,7 +1900,7 @@ theorem rt2_stale_authority_effect_refuted :
       Ev.spend 0 dOk 1000 .none true ∈ c.tr ∧
       (∀ R cr, expI.authEval R cr 1000 7 .none = false) := by
   rintro ⟨c, hr, _, _, hs, _⟩
-  have hi := inv_reach expI demo_kernel exp_pep demo_persist exp_failclosed demo_exec
+  have hi := inv_reach expI demo_kernel exp_pep demo_persist exp_failclosed demo_exec rfl
     demo_audit demo_euf c hr
   obtain ⟨a, cr, te, q, hle, _, hok⟩ := granted_auth_at expI hi hs
   have h' : a = 7 ∧ te < 10 := by simpa [expI] using hok
@@ -1798,7 +1911,7 @@ theorem rt2_stale_authority_effect_refuted :
 theorem rt2_every_grant_within_chain_validity :
     ∀ c, Reach expI c → ∀ pid d t f, Ev.spend pid d t f true ∈ c.tr → t < 10 := by
   intro c hr pid d t f hs
-  have hi := inv_reach expI demo_kernel exp_pep demo_persist exp_failclosed demo_exec
+  have hi := inv_reach expI demo_kernel exp_pep demo_persist exp_failclosed demo_exec rfl
     demo_audit demo_euf c hr
   obtain ⟨a, cr, te, q, hle, _, hok⟩ := granted_auth_at expI hi hs
   have h' : a = 7 ∧ te < 10 := by simpa [expI] using hok
@@ -1814,7 +1927,7 @@ theorem rt3_recon_only_refuted :
     ∃ c, Reach demoI c ∧ Ev.effect (7 : Nat) (some 1) ∈ c.tr ∧ demoI.lEntries c.log = [] ∧
       (1, 7) ∈ c.recon ∧ ∃ c', Reach demoI c' ∧ demoI.lEntries c'.log = [(1, 7)] ∧ c'.recon = [] := by
   refine ⟨fun c hr tok fp h => auditFail_needs_fault demoI demo_kernel demo_pep demo_persist
-    demo_failclosed demo_exec demo_audit demo_euf c hr tok fp .none h rfl, ?_⟩
+    demo_failclosed demo_exec rfl demo_audit demo_euf c hr tok fp .none h rfl, ?_⟩
   have r1 := Reach.request _ (7 : Nat) () (Reach.init (I := demoI))
   have r2 := Reach.legit _ (7 : Nat) () .none r1 (by simp)
   have r3 := Reach.auth _ (7 : Nat) () 0 .none r2 (by simp)
@@ -1840,7 +1953,7 @@ theorem rt3_recon_only_refuted :
 theorem rt2_1_stale_clock_refuted :
     ¬ ∃ c, Reach demoI c ∧ Ev.spend 0 dOk 1000000000 .none true ∈ c.tr := by
   rintro ⟨c, hr, hs⟩
-  have hi := inv_reach demoI demo_kernel demo_pep demo_persist demo_failclosed demo_exec
+  have hi := inv_reach demoI demo_kernel demo_pep demo_persist demo_failclosed demo_exec rfl
     demo_audit demo_euf c hr
   have h1 := (granted_facts demoI hi hs).2.2.2.2.2
   exact absurd h1 (by decide)
@@ -1849,10 +1962,10 @@ theorem rt2_1_stale_clock_refuted :
     below the token's expiry. -/
 theorem rt2_1_grant_before_expiry_at_caller_time (I : Impl S) (hK : KernelOblig I)
     (hP : PepOblig I) (hPer : PersistOblig I) (hFC : FailClosed I) (hX : ExecOblig I)
-    (hL : AuditOblig I) (hE : EufCma I) (c : Cfg I) (hr : Reach I c) (pid : Nat)
+    (hT : NoLateRemote I) (hL : AuditOblig I) (hE : EufCma I) (c : Cfg I) (hr : Reach I c) (pid : Nat)
     (d : Decision I.Sig) (t : Int) (f : Fault) (hs : Ev.spend pid d t f true ∈ c.tr) :
     t < d.body.exp :=
-  (granted_facts I (inv_reach I hK hP hPer hFC hX hL hE c hr) hs).2.2.2.2.2
+  (granted_facts I (inv_reach I hK hP hPer hFC hX hT hL hE c hr) hs).2.2.2.2.2
 
 /-- RT2-2, decided (ledger A-SYNC): the effect is synchronous with the grant, as in Rust, where
     the effect closure runs inside the `execute` call that spent the token. The red-team's
@@ -1918,5 +2031,147 @@ theorem rt3_1_te_below_mark_refuted :
 theorem rt3_1_clock_above_mark (I : Impl S) (hP : PepOblig I) (st : I.PSt) (t : Int) :
     t ≤ I.pNow st t ∧ I.pMark st ≤ I.pNow st t :=
   hP.clock st t
+
+/-! ## 16. Red-team round 4 (rt/f1-stack 5f2c913, RedTeam4.lean) -/
+
+def b2 : Body := ⟨7, .allow, .allow, .allow, 2, 100000⟩
+def d2 : Decision (Sum Body Body) := ⟨b2, Sum.inl b2⟩
+
+/-- RT4-1 refuted, on the demo stack: no reachable trace grants `dOk` (expiry 100) to a call at
+    caller time 0 after an earlier grant to a call at caller time 2000 (`RedTeam4`'s trace). -/
+theorem rt4_1_clock_rollback_refuted :
+    ¬ ∃ c post pre, Reach demoI c ∧ c.tr = post ++ Ev.spend 0 dOk 0 .none true :: pre ∧
+      Ev.spend 0 d2 2000 .none true ∈ pre := by
+  rintro ⟨c, post, pre, hr, e, hm⟩
+  have h := (demo_safe c hr).2.2 post pre 0 dOk 0 .none e 0 d2 2000 .none hm
+  exact absurd h (by decide)
+
+/-- RT4-1, in general: in every reachable trace of a stack meeting the obligations, every
+    grant's token is unexpired at the caller time of every earlier grant (third conjunct of
+    `NoUnauthorizedEffect`); the store's mark bounds every granted caller time (`mark_bound`). -/
+theorem rt4_1_no_rollback (I : Impl S) (hP : PepOblig I) (hPer : PersistOblig I) (c : Cfg I)
+    (hr : Reach I c) (pid : Nat) (d : Decision I.Sig) (t : Int) (f : Fault)
+    (h : Ev.spend pid d t f true ∈ c.tr) : t ≤ I.pMark c.pep :=
+  mark_bound I hP hPer c hr pid d t f h
+
+/-- RedTeam4's store that never raises its mark. -/
+abbrev noMarkI : Impl demoS :=
+  { demoI with
+    pMark := fun _ => -1000000000
+    pNow := fun _ t => max t (-1000000000)
+    pSpend := fun st te d av fa f =>
+      if passes d av fa f ∧ te < d.body.exp ∧ -1000000000 < d.body.exp ∧ d.body.tok ∉ st.1
+      then ((d.body.tok :: st.1, st.2), true) else (st, false) }
+
+theorem nomark_failclosed : FailClosed noMarkI := by
+  intro f hf
+  refine ⟨fun a => by simp [demoI, hf], fun _ _ _ a => by simp [demoI, hf], ?_⟩
+  intro st t d av fa
+  simp [noMarkI, passes, hf]
+
+/-- Without `PepOblig.mark_raise`: every other obligation holds (including every other clause of
+    `PepOblig`: `grant`, `clock`, `held_new`, `keep_spend`, `keep_tick`, `refuse`, `mark_spend`,
+    `mark_tick`), and a grant at caller time 2000 is followed by a grant of a token with expiry
+    100 at caller time 0, whose effect runs. -/
+theorem without_mark_raise :
+    OthersBut noMarkI ∧ PersistOblig noMarkI ∧ AuthOblig demoS noMarkI.authEval noMarkI.leaf ∧
+    NoLateRemote noMarkI ∧
+    (∀ st te d av fa, (noMarkI.pSpend st te d av fa .none).2 = true →
+      d.sig = noMarkI.kSign d.body ∧ permitting d.body.legit = true ∧
+      permitting d.body.authority = true ∧ permitting d.body.verdict = true ∧
+      av = true ∧ fa = d.body.fp ∧ te < d.body.exp ∧ noMarkI.pMark st < d.body.exp) ∧
+    (∀ st t, t ≤ noMarkI.pNow st t ∧ noMarkI.pMark st ≤ noMarkI.pNow st t) ∧
+    (∀ st t d av fa f, noMarkI.pHas st d.body.tok d.body.exp →
+      (noMarkI.pSpend st t d av fa f).2 = false) ∧
+    ¬ PepOblig noMarkI ∧
+    ∃ c, Reach noMarkI c ∧ ¬ NoUnauthorizedEffect noMarkI c := by
+  refine ⟨⟨demo_fdk, demo_kernel, nomark_failclosed, demo_exec, demo_mediation, demo_canon,
+    demo_audit, demo_euf, fp_id_nocoll noMarkI⟩, ⟨fun _ _ _ h => h, fun _ => Int.le_refl _⟩,
+    demo_auth, rfl, ?_, fun _ t => ⟨Int.le_max_left _ _, Int.le_max_right _ _⟩, ?_, ?_, ?_⟩
+  · intro st t d av fa h
+    simp only [noMarkI] at h
+    split at h
+    · rename_i hc
+      exact ⟨hc.1.2.1, hc.1.2.2.1, hc.1.2.2.2.1, hc.1.2.2.2.2.1, hc.1.2.2.2.2.2.1,
+        hc.1.2.2.2.2.2.2, hc.2.1, hc.2.2.1⟩
+    · cases h
+  · intro st t d av fa f h
+    simp only [noMarkI] at h ⊢
+    split
+    · rename_i hc; exact absurd h hc.2.2.2
+    · rfl
+  · intro h
+    have := h.mark_raise ([], 0) 2000 d2 true 7 .none (by decide)
+    exact absurd this (by decide)
+  · have r1 := Reach.request _ (7 : Nat) () (Reach.init (I := noMarkI))
+    have r2 := Reach.legit _ (7 : Nat) () .none r1 (by simp)
+    have r3 := Reach.auth _ (7 : Nat) () 0 .none r2 (by simp)
+    have r4 := Reach.sign _ bOk r3 (by
+      refine ⟨⟨7, .none, rfl, by simp [demoI, bOk], fun _ => ⟨(), 0, .none, ?_⟩⟩, ?_⟩
+      · simp [demoI]
+      · intro d h; simp at h)
+    have r4b := Reach.sign _ b2 r4 (by
+      refine ⟨⟨7, .none, rfl, by simp [demoI, b2], fun _ => ⟨(), 0, .none, ?_⟩⟩, ?_⟩
+      · simp [demoI]
+      · intro d h; simp at h; subst h; simp [bOk, b2])
+    have r5 := Reach.spend _ 0 d2 (7 : Nat) () 2000 .none 2000 true true ([2], 0) r4b
+      (Or.inl ⟨d2, by simp [d2], rfl⟩) (by decide) (by decide) (by decide)
+    have r6 := Reach.spend _ 0 dOk (7 : Nat) () 0 .none 0 true true ([1, 2], 0) r5
+      (Or.inl ⟨dOk, by simp [dOk], rfl⟩) (by decide) (by decide) (by decide)
+    have r7 := Reach.prepare _ dOk (7 : Nat) r6 (by simp) rfl
+    have r8 := Reach.effect _ dOk (7 : Nat) r7 (by simp [dOk, bOk])
+    refine ⟨_, r8, fun h => ?_⟩
+    have := h.2.2 [Ev.effect 7 (some dOk.body.tok), Ev.prep dOk.body.tok 7] _ 0 dOk 0 .none rfl
+      0 d2 2000 .none (by simp)
+    exact absurd this (by decide)
+
+/-- An executor whose effect can outlive its process (A-TIMEOUT violated). -/
+abbrev remoteI : Impl demoS := { demoI with lateRemote := true }
+
+/-- Without `NoLateRemote`: every other obligation holds, and an effect runs after the crash of
+    the process that held its permit (the permit-lifetime conjunct fails). -/
+theorem without_no_late_remote :
+    OthersBut remoteI ∧ PersistOblig remoteI ∧ AuthOblig demoS remoteI.authEval remoteI.leaf ∧
+    PepOblig remoteI ∧ ¬ NoLateRemote remoteI ∧
+    ∃ c, Reach remoteI c ∧ ¬ NoUnauthorizedEffect remoteI c := by
+  refine ⟨⟨demo_fdk, demo_kernel, demo_failclosed, demo_exec, demo_mediation, demo_canon,
+    demo_audit, demo_euf, fp_id_nocoll remoteI⟩, demo_persist, demo_auth,
+    ⟨demo_pep.grant, demo_pep.clock, demo_pep.held_new, demo_pep.keep_spend, demo_pep.keep_tick,
+      demo_pep.refuse, demo_pep.mark_raise, demo_pep.mark_spend, demo_pep.mark_tick⟩,
+    fun h => (by cases h), ?_⟩
+  have r1 := Reach.request _ (7 : Nat) () (Reach.init (I := remoteI))
+  have r2 := Reach.legit _ (7 : Nat) () .none r1 (by simp)
+  have r3 := Reach.auth _ (7 : Nat) () 0 .none r2 (by simp)
+  have r4 := Reach.sign _ bOk r3 (by
+    refine ⟨⟨7, .none, rfl, by simp [demoI, bOk], fun _ => ⟨(), 0, .none, ?_⟩⟩, ?_⟩
+    · simp [demoI]
+    · intro d h; simp at h)
+  have r5 := Reach.spend _ 0 dOk (7 : Nat) () 5 .none 5 true true ([1], 5) r4
+    (Or.inl ⟨dOk, by simp [dOk], rfl⟩) (by decide) (by decide) (by decide)
+  have r6 := Reach.prepare _ dOk (7 : Nat) r5 (by simp) rfl
+  have r7 := Reach.crash _ r6
+  have r8 := Reach.effect _ dOk (7 : Nat) r7 (by simp [dOk, bOk])
+  refine ⟨_, r8, fun h => ?_⟩
+  obtain ⟨d, _, _, _, _, _, _, ⟨_, _, _, _, s, _, hpre, hnc, _⟩, _⟩ := h.1 [] _ 7 (some 1) rfl
+  rcases s with _ | ⟨x, s⟩
+  · simp at hpre
+  · simp only [List.cons_append, List.cons.injEq] at hpre
+    exact hnc (by rw [← hpre.1]; exact List.mem_cons_self ..)
+
+/-- RT4-2 refuted: `RedTeam4.lossyI`'s sink appends and then reports failure; it now violates
+    `AuditOblig` (a failed write must leave the entries unchanged). -/
+abbrev lossyI : Impl demoS :=
+  { demoI with lWrite := fun l e f => (l ++ [e], decide (f = .none)) }
+
+theorem rt4_2_failed_write_duplicates_refuted : ¬ AuditOblig lossyI := by
+  intro h
+  have := h.2.2.2 [] (1, 7) .timeout (by decide)
+  simp [lossyI] at this
+
+/-- The model's alarm durability rests on `AnchorDetects` (A-ANCHOR); a length anchor already
+    detects every truncation (non-vacuity of the predicate). -/
+theorem length_anchor_detects {E : Type} :
+    AnchorDetects (E := E) (fun l => l.length) (fun l' n => l'.length = n) :=
+  fun _ _ h e => Nat.lt_irrefl _ (e ▸ h)
 
 end Stack

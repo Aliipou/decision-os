@@ -220,7 +220,8 @@ def modelImpl (db : CoreV2.DB) (env : Authority.Env) (rightOf : Nat → Authorit
     (Sig : Type) [DecidableEq Sig] (kSign aSign : Body → Sig)
     (kernel : List (Ev CoreV2.Action (List Authority.Cap) Sig) → Body → Prop)
     (exec : Decision Sig → CoreV2.Action → Prop) (fpExec : CoreV2.Action → Nat)
-    (AOp : Type) (permits : AOp → Bool) (world : AOp → Option CoreV2.Action) :
+    (AOp : Type) (permits : AOp → Bool) (world : AOp → Option CoreV2.Action)
+    (lateRemote : Bool) :
     Impl (coreSpec db) where
   fdk := coreFdk db
   Cred := List Authority.Cap
@@ -248,6 +249,7 @@ def modelImpl (db : CoreV2.DB) (env : Authority.Env) (rightOf : Nat → Authorit
   AOp := AOp
   permits := permits
   world := world
+  lateRemote := lateRemote
 
 section
 variable (db : CoreV2.DB) (env : Authority.Env) (rightOf : Nat → Authority.Right)
@@ -255,7 +257,17 @@ variable (db : CoreV2.DB) (env : Authority.Env) (rightOf : Nat → Authority.Rig
   (kSign aSign : Body → Sig)
   (kernel : List (Ev CoreV2.Action (List Authority.Cap) Sig) → Body → Prop)
   (exec : Decision Sig → CoreV2.Action → Prop) (fpExec : CoreV2.Action → Nat)
-  (AOp : Type) (permits : AOp → Bool) (world : AOp → Option CoreV2.Action)
+  (AOp : Type) (permits : AOp → Bool) (world : AOp → Option CoreV2.Action) (lateRemote : Bool)
+
+/-- A spend raises the durable mark to `max mark clock` in its one transaction, whatever the
+    outcome (Rust `try_spend_at` writes `high_water`). -/
+theorem spend_mark (st : PepDurable.State) (n : Int) (id : Nat) (exp : Int) :
+    (PepDurable.step st n (PepDurable.Op.spend id exp)).1.mark =
+      max st.mark (PepDurable.now st n) := by
+  simp only [PepDurable.step]
+  split
+  · rfl
+  · split <;> rfl
 
 /-- The Rust clock `Pep::clock` (`PepDurable.now` = max(now, in-memory mark, durable mark)) meets
     `PepOblig.clock` (RT2-1, RT3-1): at or above the caller's time and the durable mark. It is
@@ -268,7 +280,7 @@ theorem rust_clock_admissible (st : PepDurable.State) (t : Int) :
     absorbing), `PepDurable.grant_unexpired`, `now_ge_mark`, `grant_held`, `step_held` (GC
     only below the durable mark) and `held_refuses`. -/
 theorem pep_oblig :
-    PepOblig (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world) where
+    PepOblig (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote) where
   clock := rust_clock_admissible
   grant := by
     intro st t d av fa h
@@ -308,6 +320,35 @@ theorem pep_oblig :
     | timeout => exact h
     | cryptoErr => exact h
   keep_tick := fun st t o tok e h => PepDurable.step_held tok e st t o h
+  mark_raise := by
+    intro st t d av fa f h
+    cases f with
+    | none =>
+      simp only [modelImpl, pepSpend] at h ⊢
+      split at h
+      · rename_i hc
+        rw [if_pos hc]
+        exact Int.le_trans (Int.le_trans (Int.le_max_left _ _) (Int.le_max_right _ _))
+          (Int.le_of_eq (spend_mark st t _ _).symm)
+      · cases h
+    | storage => cases h
+    | timeout => cases h
+    | cryptoErr => cases h
+  mark_spend := by
+    intro st t d av fa f
+    cases f with
+    | none =>
+      show st.mark ≤ (pepSpend kSign st t d av fa .none).1.mark
+      simp only [pepSpend]
+      split
+      · exact PepDurable.mark_mono _ _ _
+      · exact Int.le_refl _
+    | storage =>
+      show st.mark ≤ (PepDurable.step st t PepDurable.Op.storeDown).1.mark
+      exact PepDurable.mark_mono _ _ _
+    | timeout => exact Int.le_refl _
+    | cryptoErr => exact Int.le_refl _
+  mark_tick := fun st t o => PepDurable.mark_mono st t o
   refuse := by
     intro st t d av fa f h
     cases f with
@@ -324,13 +365,13 @@ theorem pep_oblig :
     resets only the in-memory mark (`PepDurable.restart_held`). Against the pre-fix restart that
     also loses the mark, see `PepDurable.rt4_without_durable_mark`. -/
 theorem persist_model :
-    PersistOblig (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world) :=
-  fun st tok e h => PepDurable.restart_held volReset tok e st h
+    PersistOblig (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote) :=
+  ⟨fun st tok e h => PepDurable.restart_held volReset tok e st h, fun _ => Int.le_refl _⟩
 
 /-- Fail-closed in the MODEL: by the wrappers above; the storage path through
     `PepDurable.Op.storeDown`. -/
 theorem failclosed_model :
-    FailClosed (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world) := by
+    FailClosed (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote) := by
   intro f hf
   refine ⟨fun a => by simp [modelImpl, coreFdk, hf],
     fun R c t a => by simp [modelImpl, dosAuthEval, hf], ?_⟩
@@ -345,18 +386,32 @@ theorem failclosed_model :
     (so `Audit.fork_free`, `Audit.anchor_binds` apply to it); a successful write appends exactly
     that entry; a fault-free write succeeds. -/
 theorem audit_oblig :
-    AuditOblig (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world) := by
-  refine ⟨rfl, ?_, fun _ _ => rfl⟩
-  intro l e f h
-  cases f with
-  | none => simp [modelImpl, auditWrite, auditAppend, Audit.mk]
-  | timeout => cases h
-  | storage => cases h
-  | cryptoErr => cases h
+    AuditOblig (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote) := by
+  refine ⟨rfl, ?_, fun _ _ => rfl, ?_⟩
+  · intro l e f h
+    cases f with
+    | none => simp [modelImpl, auditWrite, auditAppend, Audit.mk]
+    | timeout => cases h
+    | storage => cases h
+    | cryptoErr => cases h
+  · intro l e f h
+    cases f with
+    | none => cases h
+    | timeout => rfl
+    | storage => rfl
+    | cryptoErr => rfl
+
+/-- A-ANCHOR DISCHARGED for the hash-chain model: against the anchor (length, head hash) of a
+    log, every strictly shorter log fails to match (`Audit.truncation_visible`). Rust evidence:
+    `dos-audit/tests/audit.rs::tail_truncation_needs_anchor`. -/
+theorem anchor_detects_model {Hash : Type} (M : Audit.Model (Nat × Nat) Hash) :
+    AnchorDetects (fun l : List (Audit.Entry (Nat × Nat) Hash) => (l.length, Audit.head M l))
+      (fun l' a => Audit.Matches M a.1 a.2 l') :=
+  fun _ _ h => Audit.truncation_visible M h
 
 /-- Every reachable audit log of the model stack is a valid hash chain. -/
 theorem audit_log_valid
-    (l : (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world).LSt) :
+    (l : (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote).LSt) :
     Audit.Valid M l.1 := l.2
 
 /-- END-TO-END COMPOSITION over the model stack: with the FDK, authority (time + revocation),
@@ -365,19 +420,20 @@ theorem audit_log_valid
     mediation, canonicalization), the named hypothesis EUF-CMA, and the trace assumption that no
     fingerprint collision occurs. -/
 theorem model_no_unauthorized_effect
-    (hK : KernelOblig (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world))
-    (hX : ExecOblig (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world))
-    (hM : Mediation (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world))
-    (hCan : CanonOblig (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world))
-    (hE : EufCma (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world)) :
-    ∀ c, Reach (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world) c →
-      FpNoCollision (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world) c.tr →
-      NoUnauthorizedEffect (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world) c :=
+    (hK : KernelOblig (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote))
+    (hX : ExecOblig (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote))
+    (hT : NoLateRemote (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote))
+    (hM : Mediation (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote))
+    (hCan : CanonOblig (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote))
+    (hE : EufCma (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote)) :
+    ∀ c, Reach (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote) c →
+      FpNoCollision (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote) c.tr →
+      NoUnauthorizedEffect (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote) c :=
   no_unauthorized_effect _ (fdk_core_oblig db) (auth_dos_oblig (coreSpec db) env rightOf) hK
-    (pep_oblig db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world)
-    (persist_model db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world)
-    (failclosed_model db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world) hX hM hCan
-    (audit_oblig db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world) hE
+    (pep_oblig db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote)
+    (persist_model db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote)
+    (failclosed_model db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote) hX hT hM hCan
+    (audit_oblig db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote) hE
 
 end
 
@@ -413,6 +469,7 @@ end StackDischarge
 #print axioms StackDischarge.auth_revoked_refuses
 #print axioms StackDischarge.pep_oblig
 #print axioms StackDischarge.rust_clock_admissible
+#print axioms StackDischarge.anchor_detects_model
 #print axioms StackDischarge.persist_model
 #print axioms StackDischarge.audit_oblig
 #print axioms StackDischarge.pep_nonvacuous
