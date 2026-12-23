@@ -1,0 +1,186 @@
+/-! # Regressions: every earlier red-team attack, ported to the current model and refuted
+
+GENERATED into `Regressions.lean` by `formal/stack/assemble.py` (Stack.lean + pep/PepDurable.lean
++ this file), so that CI checks it standalone like every formal file. The red-team files
+(`rt/f1-stack`: RedTeam.lean .. RedTeam5.lean) import an older `Stack` and no longer build; each of
+their attacks is restated here against the current definitions (only constructor arity adapted)
+and proved refuted, so an old attack cannot silently come back. RT2-2 was DECIDED (ledger
+A-SYNC), not refuted: the in-semantics trace and the refuted crash-crossing variant are both here.
+
+| red-team | attack | here |
+|---|---|---|
+| RedTeam  RT-1 | grant of an expired token at caller time 1000 | `reg_rt1_*` |
+| RedTeam  RT-2 | stale authority check at an adversary-chosen time | `reg_rt2_*` |
+| RedTeam  RT-3 | effect with no audit entry and only a recon event | `reg_rt3_*` |
+| RedTeam  RT-4 | restart rolls the PEP clock back, same token granted twice | `reg_rt4_*` |
+| RedTeam2 RT2-1 | store ignores the call's clock | `reg_rt2_1_*` |
+| RedTeam2 RT2-2 | effect after the token expired (decided: A-SYNC) | `reg_rt2_2_*` |
+| RedTeam3 RT3-1 | authority checked at a clock below the store's mark | `reg_rt3_1_*` |
+| RedTeam4 RT4-1 | store never raises its mark: clock rollback | `reg_rt4_1_*` |
+| RedTeam4 RT4-2 | failed audit write still appends: duplicate entry | `reg_rt4_2_*` |
+| RedTeam5 RT5-1 | mark raised on grants only: refused call ignored | `reg_rt5_1_*` |
+-/
+
+namespace Regressions
+open Stack
+
+/-! ### RedTeam.lean -/
+
+/-- RT-1: the expired-token effect is impossible, and the PEP refuses the call itself. -/
+theorem reg_rt1_expired_token :
+    (¬ ∃ c, Reach demoI c ∧ NoUnauthorizedEffect demoI c ∧ Ev.effect (7 : Nat) (some 1) ∈ c.tr ∧
+      Ev.spend 0 dOk 1000 .none true ∈ c.tr ∧ dOk.body.exp < 1000) ∧
+    (demoI.pSpend ([], 0) 1000 dOk true 7 .none).2 = false :=
+  ⟨rt1_expired_token_effect_refuted, by decide⟩
+
+/-- RT-2: the stale-authority effect (`expI`, chain valid before 10, grant at caller time 1000)
+    is impossible; every grant of `expI` goes to a call before 10. -/
+theorem reg_rt2_stale_authority :
+    (¬ ∃ c, Reach expI c ∧ NoUnauthorizedEffect expI c ∧ Ev.effect (7 : Nat) (some 1) ∈ c.tr ∧
+      Ev.spend 0 dOk 1000 .none true ∈ c.tr ∧
+      (∀ R cr, expI.authEval R cr 1000 7 .none = false)) ∧
+    (∀ c, Reach expI c → ∀ pid d t f, Ev.spend pid d t f true ∈ c.tr → t < 10) :=
+  ⟨rt2_stale_authority_effect_refuted, rt2_every_grant_within_chain_validity⟩
+
+/-- RT-3: an effect with no audit entry and no pending alarm is impossible, and an audit write
+    is never reported failed without a fault. -/
+theorem reg_rt3_recon_only :
+    (¬ ∃ c, Reach demoI c ∧ Ev.effect (7 : Nat) (some 1) ∈ c.tr ∧ demoI.lEntries c.log = [] ∧
+      (1, 7) ∉ c.recon) ∧
+    (∀ c, Reach demoI c → ∀ tok fp, Ev.auditFail tok fp .none ∉ c.tr) := by
+  refine ⟨?_, rt3_recon_only_refuted.1⟩
+  rintro ⟨c, hr, hm, hl, hn⟩
+  obtain ⟨post, pre, e⟩ := List.append_of_mem hm
+  obtain ⟨d, hd, _, _, _, _, _, _, _, _, hc⟩ := (demo_safe c hr).1 post pre 7 (some 1) e
+  have ht : d.body.tok = 1 := (Option.some.inj hd).symm
+  rw [ht, hl] at hc
+  rcases hc with hc | hc
+  · simp [cnt] at hc
+  · exact hn hc
+
+/-- RT-4: the red-team's trace (grant at 0, purge at 11, restart with the clock rolled back,
+    replay at 0) no longer grants twice, also with a crash inside the purge, and the restart
+    preserves `Held` (the red-team's `rt4_persist_fails`, negated). -/
+theorem reg_rt4_restart_double_grant :
+    (¬ let s1 := PepDurable.step PepDurable.st0 0 (PepDurable.Op.spend 1 10)
+       let s2 := PepDurable.step s1.1 11 (PepDurable.Op.purge 11)
+       let s3 := PepDurable.restart (-1000) s2.1
+       let s4 := PepDurable.step s3 0 (PepDurable.Op.spend 1 10)
+       s1.2 = true ∧ s4.2 = true) ∧
+    (∀ v st (id : Nat) (e : Int), PepDurable.Held id e st → PepDurable.Held id e (PepDurable.restart v st)) ∧
+    (let s1 := PepDurable.step PepDurable.st0 0 (PepDurable.Op.spend 1 10)
+     let s2 := PepDurable.step s1.1 11 (PepDurable.Op.purgeRaise 11)
+     let s3 := PepDurable.restart (-1000) s2.1
+     let s4 := PepDurable.step s3 0 (PepDurable.Op.dropBelow (fun _ => false))
+     let s5 := PepDurable.step s4.1 0 (PepDurable.Op.spend 1 10)
+     s5.2 = false) :=
+  ⟨by decide, PepDurable.rt4_persist_holds, by decide⟩
+
+/-! ### RedTeam2.lean -/
+
+/-- RT2-1: the stale store fails `PepOblig`; on the demo stack the call at caller time 10^9 is
+    never granted; and in general every grant's caller time is below the token's expiry. -/
+theorem reg_rt2_1_stale_clock :
+    ¬ PepOblig staleI ∧
+    (¬ ∃ c, Reach demoI c ∧ Ev.spend 0 dOk 1000000000 .none true ∈ c.tr) ∧
+    (∀ c, Reach demoI c → ∀ pid d t f, Ev.spend pid d t f true ∈ c.tr → t < d.body.exp) :=
+  ⟨without_pep_clock.2.2.2.1, rt2_1_stale_clock_refuted,
+    fun c hr pid d t f hs => rt2_1_grant_before_expiry_at_caller_time demoI demo_kernel demo_pep
+      demo_persist demo_failclosed demo_exec rfl demo_anchor demo_audit demo_euf c hr pid d t f hs⟩
+
+/-- RT2-2 (DECIDED, ledger A-SYNC): an effect after a later call raised the mark above the
+    token's expiry stays in the semantics (the grant was valid at its clock); the bearer-permit
+    variant is refuted: every effect has its grant after the last crash. -/
+theorem reg_rt2_2_permit_lifetime :
+    (∃ c, Reach demoI c ∧ NoUnauthorizedEffect demoI c ∧ Ev.effect (7 : Nat) (some 1) ∈ c.tr ∧
+      dOk.body.exp ≤ c.pep.2 ∧ Ev.spend 0 dOk 5 .none true ∈ c.tr) ∧
+    (∀ c, Reach demoI c → ∀ post pre a tok, c.tr = post ++ Ev.effect a (some tok) :: pre →
+      ∃ pid d t te cr s q, d.body.tok = tok ∧
+        pre = s ++ Ev.spend pid d t .none true :: Ev.auth a cr te .none true :: q ∧ Ev.crash ∉ s) := by
+  refine ⟨rt2_2_effect_after_mark_raise_in_semantics, ?_⟩
+  intro c hr post pre a tok e
+  obtain ⟨d, hd, _, _, _, _, _, ⟨pid, t, te, cr, s, q, hpre, hnc, _⟩, _⟩ :=
+    (demo_safe c hr).1 post pre a (some tok) e
+  exact ⟨pid, d, t, te, cr, s, q, (Option.some.inj hd).symm, hpre, hnc⟩
+
+/-! ### RedTeam3.lean -/
+
+theorem late_pep : PepOblig lateI :=
+  ⟨demo_pep.grant, demo_pep.clock, demo_pep.held_new, demo_pep.keep_spend, demo_pep.keep_tick,
+    demo_pep.refuse, demo_pep.mark_raise, demo_pep.mark_spend, demo_pep.mark_tick,
+    demo_pep.mark_store, demo_pep.vol_raise, demo_pep.vol_spend, demo_pep.vol_tick⟩
+
+theorem late_persist : PersistOblig lateI := ⟨demo_persist.1, demo_persist.2⟩
+
+/-- RT3-1: the red-team's trace (a call at caller time 60 that fails, then a call at caller time
+    0 whose authority check runs at clock 0 and is granted) is unreachable: the second call's
+    clock is at or above 60 (`clock_mono`). Also: once the mark passes the chain's expiry every
+    spend is refused. -/
+theorem reg_rt3_1_te_below_mark :
+    (¬ ∃ c post s q, Reach lateI c ∧
+      c.tr = post ++ Ev.spend 0 dOk 0 .none true :: Ev.auth (7 : Nat) () 0 .none true ::
+        (s ++ Ev.spend 0 dOk 60 .timeout false :: q) ∧ Ev.crash ∉ s) ∧
+    lateI.pNow ([], 60) 0 = 60 := by
+  refine ⟨?_, rt3_1_te_below_mark_refuted.1⟩
+  rintro ⟨c, post, s, q, hr, e, hc⟩
+  have h := (clock_mono lateI late_pep late_persist c hr).2 post s q 0 dOk 0 .none true 7 () 0 true
+    0 dOk 60 .timeout false e hc (by decide)
+  exact absurd h (by decide)
+
+/-! ### RedTeam4.lean -/
+
+/-- RT4-1: the store that never raises its mark fails `PepOblig`, and the red-team's claimed
+    configuration (grant of expiry 100 at caller time 0 after a grant at 2000, with the
+    property holding) does not exist: the property now excludes it. -/
+theorem reg_rt4_1_clock_rollback :
+    ¬ PepOblig noMarkI ∧
+    ¬ ∃ c, Reach noMarkI c ∧ NoUnauthorizedEffect noMarkI c ∧ Ev.effect (7 : Nat) (some 1) ∈ c.tr ∧
+      ∃ post pre, c.tr = post ++ Ev.spend 0 dOk 0 .none true :: pre ∧
+        Ev.spend 0 d2 2000 .none true ∈ pre ∧ dOk.body.exp ≤ 2000 := by
+  refine ⟨without_mark_raise.2.2.2.2.2.2.2.1, ?_⟩
+  rintro ⟨c, _, h, _, post, pre, e, hm, _⟩
+  have := h.2.2.1 post pre 0 dOk 0 .none e 0 d2 2000 .none hm
+  exact absurd this (by decide)
+
+/-- RT4-2: the sink that appends and reports failure fails `AuditOblig`. -/
+theorem reg_rt4_2_failed_write_duplicates :
+    ¬ AuditOblig lossyI ∧
+    lossyI.lEntries (lossyI.lWrite (lossyI.lWrite [] (1, 7) .timeout).1 (1, 7) .none).1
+      = [(1, 7), (1, 7)] :=
+  ⟨rt4_2_failed_write_duplicates_refuted, by decide⟩
+
+/-! ### RedTeam5.lean -/
+
+/-- RT5-1: the store that raises its mark only on grants fails `PepOblig` (`vol_raise`), and the
+    red-team's claimed configuration (grant of expiry 100 at caller time 0 after a call at 2000
+    refused by a fault, no crash between, with the property holding) does not exist. Across a
+    crash a call refused before the store leaves no mark (ledger A-VOLATILE). -/
+theorem reg_rt5_1_refused_call_ignored :
+    ¬ PepOblig refMarkI ∧
+    (¬ ∃ c, Reach refMarkI c ∧ NoUnauthorizedEffect refMarkI c ∧ Ev.effect (7 : Nat) (some 1) ∈ c.tr ∧
+      ∃ post pre, c.tr = post ++ Ev.spend 0 dOk 0 .none true :: pre ∧
+        Ev.spend 0 dOk 2000 .timeout false ∈ pre ∧ Ev.crash ∉ pre ∧ dOk.body.exp ≤ 2000) ∧
+    (¬ ∃ c post s q, Reach demoI c ∧
+      c.tr = post ++ Ev.spend 0 dOk 0 .none true :: (s ++ Ev.spend 0 dOk 2000 .timeout false :: q) ∧
+      Ev.crash ∉ s) := by
+  refine ⟨without_refused_mark_raise.2.2.2.2.2.2.2.1, ?_, rt5_1_refused_call_ignored_refuted⟩
+  rintro ⟨c, _, h, _, post, pre, e, hm, hcr, _⟩
+  obtain ⟨s, q, hpre⟩ := List.append_of_mem hm
+  have := h.2.2.2.2 post pre 0 dOk 0 .none e s q 0 dOk 2000 .timeout false hpre
+    (fun hx => hcr (by rw [hpre]; exact List.mem_append_left _ hx)) (by decide)
+  exact absurd this (by decide)
+
+end Regressions
+
+#print axioms Regressions.reg_rt1_expired_token
+#print axioms Regressions.reg_rt2_stale_authority
+#print axioms Regressions.reg_rt3_recon_only
+#print axioms Regressions.reg_rt4_restart_double_grant
+#print axioms Regressions.reg_rt2_1_stale_clock
+#print axioms Regressions.reg_rt2_2_permit_lifetime
+#print axioms Regressions.late_pep
+#print axioms Regressions.late_persist
+#print axioms Regressions.reg_rt3_1_te_below_mark
+#print axioms Regressions.reg_rt4_1_clock_rollback
+#print axioms Regressions.reg_rt4_2_failed_write_duplicates
+#print axioms Regressions.reg_rt5_1_refused_call_ignored

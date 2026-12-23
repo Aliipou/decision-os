@@ -181,6 +181,11 @@ formal/pep/PepDurable.lean (spend, mark, restart) -/
 /-- The in-memory mark after a restart (Rust: `i64::MIN`). -/
 def volReset : Int := -9223372036854775808
 
+/-- `Pep::clock` raises the in-memory mark on every call that gets past the durable read
+    (RT5-1): a call refused before the store still leaves its clock in `vol`. -/
+def volRaise (st : PepDurable.State) (t : Int) : PepDurable.State :=
+  ⟨st.spent, st.mark, max st.vol (PepDurable.now st t)⟩
+
 /-- The PEP as the model has it: verify the kernel signature, compose the verdicts with
     `Pep.final` (meet of signed, authority and evaluators), require the grant-time authority
     verdict and the action's fingerprint, then the store's one-transaction spend with the
@@ -191,10 +196,10 @@ def pepSpend {Sig : Type} [DecidableEq Sig] (kSign : Body → Sig) (st : PepDura
   | .none =>
     if d.sig = kSign d.body ∧ Pep.permitting (Pep.final (toPep d.body.verdict)
         (toPep d.body.authority) [toPep d.body.legit]) = true ∧ av = true ∧ fa = d.body.fp
-    then PepDurable.step st t (PepDurable.Op.spend d.body.tok d.body.exp) else (st, false)
+    then PepDurable.step st t (PepDurable.Op.spend d.body.tok d.body.exp) else (volRaise st t, false)
   | .storage => PepDurable.step st t PepDurable.Op.storeDown
-  | .timeout => (st, false)
-  | .cryptoErr => (st, false)
+  | .timeout => (volRaise st t, false)
+  | .cryptoErr => (volRaise st t, false)
 
 /-! ## Audit: formal/audit/Audit.lean -/
 
@@ -234,6 +239,7 @@ def modelImpl (db : CoreV2.DB) (env : Authority.Env) (rightOf : Nat → Authorit
   PSt := PepDurable.State
   pInit := ⟨[], volReset, volReset⟩
   pMark := fun st => st.mark
+  pVol := fun st => st.vol
   pNow := PepDurable.now
   pSpend := pepSpend kSign
   POp := PepDurable.Op
@@ -246,6 +252,9 @@ def modelImpl (db : CoreV2.DB) (env : Authority.Env) (rightOf : Nat → Authorit
   lInit := ⟨[], Audit.Valid.nil⟩
   lWrite := auditWrite M
   lEntries := fun l => l.1.map (fun e => e.body)
+  Anc := Nat
+  jAnchor := List.length
+  jVerify := fun l n => l.length = n
   AOp := AOp
   permits := permits
   world := world
@@ -269,12 +278,41 @@ theorem spend_mark (st : PepDurable.State) (n : Int) (id : Nat) (exp : Int) :
   · rfl
   · split <;> rfl
 
+theorem spend_vol (st : PepDurable.State) (n : Int) (id : Nat) (exp : Int) :
+    (PepDurable.step st n (PepDurable.Op.spend id exp)).1.vol =
+      max st.vol (PepDurable.now st n) := by
+  simp only [PepDurable.step]
+  split
+  · rfl
+  · split <;> rfl
+
+theorem vol_mono (st : PepDurable.State) (n : Int) (o : PepDurable.Op) :
+    st.vol ≤ (PepDurable.step st n o).1.vol := by
+  cases o with
+  | spend id exp => rw [spend_vol]; exact Int.le_max_left _ _
+  | purge _ => exact Int.le_refl _
+  | purgeRaise _ => exact Int.le_refl _
+  | dropBelow _ => exact Int.le_refl _
+  | storeDown => exact Int.le_refl _
+  | other => exact Int.le_refl _
+
+theorem now_ge_vol (st : PepDurable.State) (n : Int) : st.vol ≤ PepDurable.now st n :=
+  Int.le_trans (Int.le_max_left _ _) (Int.le_max_right _ _)
+
+/-- Converse of `Pep.final_permitting` for one evaluator: three permitting verdicts compose to a
+    permitting final verdict. -/
+theorem final_permits (v a l : Stack.Verdict) (hv : Stack.permitting v = true)
+    (ha : Stack.permitting a = true) (hl : Stack.permitting l = true) :
+    Pep.permitting (Pep.final (toPep v) (toPep a) [toPep l]) = true := by
+  revert hv ha hl
+  cases v <;> cases a <;> cases l <;> decide
+
 /-- The Rust clock `Pep::clock` (`PepDurable.now` = max(now, in-memory mark, durable mark)) meets
     `PepOblig.clock` (RT2-1, RT3-1): at or above the caller's time and the durable mark. It is
     the `clock` field of `pep_oblig` below. -/
 theorem rust_clock_admissible (st : PepDurable.State) (t : Int) :
-    t ≤ PepDurable.now st t ∧ st.mark ≤ PepDurable.now st t :=
-  ⟨Int.le_max_left _ _, PepDurable.now_ge_mark st t⟩
+    t ≤ PepDurable.now st t ∧ st.mark ≤ PepDurable.now st t ∧ st.vol ≤ PepDurable.now st t :=
+  ⟨Int.le_max_left _ _, PepDurable.now_ge_mark st t, now_ge_vol st t⟩
 
 /-- DISCHARGED (model): PepOblig over the durable clock, from `Pep.final_permitting` (DENY
     absorbing), `PepDurable.grant_unexpired`, `now_ge_mark`, `grant_held`, `step_held` (GC
@@ -349,6 +387,48 @@ theorem pep_oblig :
     | timeout => exact Int.le_refl _
     | cryptoErr => exact Int.le_refl _
   mark_tick := fun st t o => PepDurable.mark_mono st t o
+  mark_store := by
+    intro st t d av fa hp
+    obtain ⟨hs, hl, ha, hv, hav, hfa, _⟩ := hp
+    have hc : d.sig = kSign d.body ∧ Pep.permitting (Pep.final (toPep d.body.verdict)
+        (toPep d.body.authority) [toPep d.body.legit]) = true ∧ av = true ∧ fa = d.body.fp :=
+      ⟨hs, final_permits _ _ _ hv ha hl, hav, hfa⟩
+    show t ≤ (pepSpend kSign st t d av fa .none).1.mark
+    simp only [pepSpend]
+    split
+    rotate_left
+    · rename_i hn; exact absurd hc hn
+    exact Int.le_trans (Int.le_trans (Int.le_max_left _ _) (Int.le_max_right _ _))
+      (Int.le_of_eq (spend_mark st t _ _).symm)
+  vol_raise := by
+    intro st t d av fa f hf
+    have hn : t ≤ max st.vol (PepDurable.now st t) :=
+      Int.le_trans (Int.le_max_left _ _) (Int.le_max_right _ _)
+    cases f with
+    | none =>
+      show t ≤ (pepSpend kSign st t d av fa .none).1.vol
+      simp only [pepSpend]
+      split
+      · exact Int.le_trans hn (Int.le_of_eq (spend_vol st t _ _).symm)
+      · exact hn
+    | storage => exact absurd rfl hf
+    | timeout => exact hn
+    | cryptoErr => exact hn
+  vol_spend := by
+    intro st t d av fa f
+    cases f with
+    | none =>
+      show st.vol ≤ (pepSpend kSign st t d av fa .none).1.vol
+      simp only [pepSpend]
+      split
+      · exact vol_mono _ _ _
+      · exact Int.le_max_left _ _
+    | storage =>
+      show st.vol ≤ (PepDurable.step st t PepDurable.Op.storeDown).1.vol
+      exact vol_mono _ _ _
+    | timeout => exact Int.le_max_left _ _
+    | cryptoErr => exact Int.le_max_left _ _
+  vol_tick := fun st t o => vol_mono st t o
   refuse := by
     intro st t d av fa f h
     cases f with
@@ -409,6 +489,14 @@ theorem anchor_detects_model {Hash : Type} (M : Audit.Model (Nat × Nat) Hash) :
       (fun l' a => Audit.Matches M a.1 a.2 l') :=
   fun _ _ h => Audit.truncation_visible M h
 
+/-- A-ANCHOR DISCHARGED for the model journal (the `AnchorDetects` hypothesis of the top
+    theorem): the anchor is the journal length, the Rust anchor's `seq`; a strictly shorter
+    journal fails it. -/
+theorem journal_anchor_detects :
+    AnchorDetects (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote).jAnchor
+      (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote).jVerify :=
+  length_anchor_detects
+
 /-- Every reachable audit log of the model stack is a valid hash chain. -/
 theorem audit_log_valid
     (l : (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote).LSt) :
@@ -432,7 +520,8 @@ theorem model_no_unauthorized_effect
   no_unauthorized_effect _ (fdk_core_oblig db) (auth_dos_oblig (coreSpec db) env rightOf) hK
     (pep_oblig db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote)
     (persist_model db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote)
-    (failclosed_model db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote) hX hT hM hCan
+    (failclosed_model db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote) hX hT
+    (journal_anchor_detects db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote) hM hCan
     (audit_oblig db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote) hE
 
 end
@@ -470,6 +559,7 @@ end StackDischarge
 #print axioms StackDischarge.pep_oblig
 #print axioms StackDischarge.rust_clock_admissible
 #print axioms StackDischarge.anchor_detects_model
+#print axioms StackDischarge.journal_anchor_detects
 #print axioms StackDischarge.persist_model
 #print axioms StackDischarge.audit_oblig
 #print axioms StackDischarge.pep_nonvacuous
