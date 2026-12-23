@@ -345,3 +345,36 @@ fn unreadable_anchor_is_an_error_not_absent() {
     let missing = dir.join("nope");
     assert_eq!(read_anchor_file(&missing, &keys(), 0).unwrap(), None);
 }
+
+/// A one-line log whose single (hash-valid, unsigned) line makes the file exactly
+/// `size` bytes long.
+fn one_long_line(path: &Path, size: usize) {
+    let fill = |n: usize| entry(0.0, GENESIS, &[("a", st(&"a".repeat(n)))]);
+    let probe = line(&fill(0), &jcs_hash(&fill(0))).len();
+    let m = fill(size - probe);
+    let text = line(&m, &jcs_hash(&m));
+    assert_eq!(text.len(), size);
+    std::fs::write(path, text).unwrap();
+}
+
+/// Kills sink.rs:382 `replace > with == / >= in read_tail`: a last line that needs just
+/// over MAX_TAIL_BYTES (4 MiB) of reading, but no more than one further chunk, is read.
+#[test]
+fn tail_read_limit_is_strictly_greater_than_four_mib() {
+    let path = tmp("tail-at-limit");
+    one_long_line(&path, (4 << 20) + 1000);
+    let head = no_anchor_sink(&path).head().unwrap().unwrap();
+    assert_eq!(head.seq, 0);
+}
+
+/// Kills sink.rs:372 `replace += with *= in read_tail`: the running total must grow, or a
+/// last line longer than the limit is read whole instead of being refused.
+#[test]
+fn tail_longer_than_the_limit_is_refused() {
+    let path = tmp("tail-over-limit");
+    one_long_line(&path, 5 << 20);
+    assert_eq!(
+        no_anchor_sink(&path).head().unwrap_err(),
+        StoreError::Unavailable
+    );
+}
