@@ -209,7 +209,21 @@ into `no_unauthorized_effect` yet (bar item 9), and the refinements named above 
 ## Not done
 
 - No refinement is composed into the top theorem (F3-composition).
-- The Sluicegate discharge is not in decision-os CI (needs a sluicegate checkout and Lean 4.14).
+- The Sluicegate discharge is not in decision-os CI (needs a sluicegate checkout and Lean 4.14). `.github/workflows/formal-stack.yml` skips it and says so.
+
+## CI (`.github/workflows/formal-stack.yml`)
+
+On pushes to main and PRs touching `formal/**`, Lean 4.36.0, `bash -eo pipefail` on every step:
+`assemble.py --check`; sorry/admit grep; build of Audit, Stack, PepDurable, Discharge,
+Regressions; the repository axiom gate (`scripts/proof-gates/lean-axiom-gate.sh`: only
+propext/Classical.choice/Quot.sound, kernel replay by leanchecker, theorem counts from
+`formal/theorem-floors.txt`, set to the exact counts 10/116/20/387/161); the 15 mutants
+(`formal/stack/mutants.py`: `base` writes `base_proof_ok` only on a clean base build after the
+gate passed; `run` counts a kill only for a one-line mutant whose first error is at or after the
+theorem's line, at a line where the base has no error); self-test `formal/stack/selftest.sh`
+(the gate rejects Stack.lean with `lenC_length` replaced by `sorry`, and with `len_not_chain`
+dropped; the unmodified file passes with exactly 116 theorems). The new files are also listed in
+`formal/theorem-floors.txt`, which the existing `formal.yml` gate (`--all formal`) requires.
 - CI's axiom loop prefixes names with the file's first namespace, so in Discharge.lean it checks
   only the `Stack.*` theorems; the discharge theorems print their axioms explicitly at the end.
 - `Mediation` is an assumption: not mechanically linked to PR #37's Boundary.lean (unmerged).

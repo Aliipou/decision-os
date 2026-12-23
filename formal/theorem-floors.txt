@@ -3,8 +3,12 @@
 # compiled module declares with a source position, structure-field projections excluded.
 # Every formal/**/*.lean file must be listed; a file below its floor, or with zero theorems,
 # fails CI. Raise a floor when theorems are added; lowering one is a reviewed change.
-formal/audit/Audit.lean 8
+formal/audit/Audit.lean 10
 formal/audit/Verdict.lean 12
 formal/authority/Authority.lean 27
 formal/core-v2/CoreV2.lean 161
 formal/pep/Pep.lean 21
+formal/pep/PepDurable.lean 20
+formal/stack/Stack.lean 116
+formal/stack/Discharge.lean 387
+formal/stack/Regressions.lean 161
