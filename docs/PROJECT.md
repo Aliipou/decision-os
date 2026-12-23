@@ -210,6 +210,14 @@ but the Lean model of composition still does not state it.
   wired in, because it weakens a security gate and the owner decides that.
 - **Merged into `rust/integrate` (local, not pushed):** `fix/pep-gateway`, `task/owner-domain`
   (with its Lean theorem), `task/strict`. `review/rt-pep` is inside `fix/pep-gateway`.
+- **PR #17** (`task/trusted-path-1`): red-team round 1 (RT-TP1-01..04: forged and reused
+  approval ids, float arguments, model route variants) fixed with the repros kept; approvals
+  lift an Ask only through a human-resolved record and are spent once. Verifier round 1
+  (2026-12-22) asked for changes; round-2 fixes: consent v2 merged in and the minter asks
+  the consent-wrapped engine (S1-1), the kernel key gets an owner-only ACL on Windows,
+  decisions bind the hints (`context_digest`, PEP `context_mismatch`), docs corrected (no
+  Kani harness for mint; proptest). rt_tp1_03 as changed: owner accepted 2026-12-22. Needs
+  verifier round 2. See `status/trusted-path-1.md`.
 - **Not done:** the `executor` and `mcp` vectors; `dos-py` (Phase 4); the signed release
   binaries (Phase 5); an end-to-end latency benchmark; fuzz targets in CI; any verifier
   round; the `dos-pep` Kani and fuzz targets.
