@@ -4,6 +4,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use dos_core::canon::{self, Value};
 use dos_core::sign::{Domain, SigningKey, hex_encode};
@@ -35,6 +36,10 @@ pub struct FileSink {
     adopt_unanchored: bool,
     /// Serializes appends within the process; the file lock does it across processes.
     state: Mutex<()>,
+    /// Set when a failed append could not be rolled back: the log may hold an entry whose
+    /// append reported Err, so every later append refuses (fail closed) instead of
+    /// writing a second copy (A-ROLLBACK).
+    poisoned: AtomicBool,
 }
 
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
@@ -96,7 +101,15 @@ impl FileSink {
             anchor,
             adopt_unanchored: false,
             state: Mutex::new(()),
+            poisoned: AtomicBool::new(false),
         })
+    }
+
+    /// True once a failed append could not be rolled back. A poisoned sink refuses every
+    /// append; the log must be checked (it may hold an entry whose append reported Err)
+    /// and the sink reopened.
+    pub fn is_poisoned(&self) -> bool {
+        self.poisoned.load(Ordering::SeqCst)
     }
 
     /// Recovers from a crash in the middle of a write (kill -9, power loss): removes a last
@@ -299,6 +312,9 @@ impl FileSink {
         }
         self.locked(|| {
             use std::io::{Seek as _, SeekFrom};
+            if self.is_poisoned() {
+                return Err(StoreError::Unavailable);
+            }
             // Not opened in append mode: a failed append is rolled back with `set_len`.
             let mut f = OpenOptions::new()
                 .read(true)
@@ -331,8 +347,11 @@ impl FileSink {
                 Ok(())
             })();
             if let Err(e) = written {
-                // Err must mean "no entry": take back what was written (best effort).
-                let _ = rollback(&f, len);
+                // Err must mean "no entry": take back what was written. If that fails the
+                // entry may stay in the log, so refuse every later append (fail closed).
+                if rollback(&f, len).is_err() {
+                    self.poisoned.store(true, Ordering::SeqCst);
+                }
                 return Err(e);
             }
             Ok(receipt)
@@ -433,8 +452,8 @@ fn has_python_line_break(line: &[u8]) -> bool {
 mod rollback_tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::*;
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     /// An anchor whose publish fails on demand: the entry's bytes are written and synced,
     /// then the append fails (a write failure after the bytes land).
@@ -473,9 +492,17 @@ mod rollback_tests {
         seam::FAIL_ROLLBACK.with(|c| c.set(true));
         let first = sink.append(entry);
         seam::FAIL_ROLLBACK.with(|c| c.set(false));
-        assert_eq!(first, Err(StoreError::Unavailable), "append must report failure");
+        assert_eq!(
+            first,
+            Err(StoreError::Unavailable),
+            "append must report failure"
+        );
         // The state the bug leaves: the entry is still in the log and verifies.
-        assert_eq!(lines(&path), 1, "entry still present after a failed rollback");
+        assert_eq!(
+            lines(&path),
+            1,
+            "entry still present after a failed rollback"
+        );
         assert!(sink.verify_own(None).is_ok(), "the leftover entry verifies");
 
         // A retry (now with everything healthy) must not write a duplicate entry.
@@ -483,14 +510,20 @@ mod rollback_tests {
         let retry = sink.append(entry);
         let n = lines(&path);
         let _ = fs::remove_dir_all(&dir);
-        assert_eq!(retry, Err(StoreError::Unavailable), "poisoned sink must refuse");
+        assert_eq!(
+            retry,
+            Err(StoreError::Unavailable),
+            "poisoned sink must refuse"
+        );
+        assert!(sink.is_poisoned());
         assert_eq!(n, 1, "retry wrote a duplicate entry");
     }
 
     /// A failed append whose rollback works leaves no entry and does not poison.
     #[test]
     fn successful_rollback_does_not_poison() {
-        let dir = std::env::temp_dir().join(format!("dos-audit-rollback-ok-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("dos-audit-rollback-ok-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let path = dir.join("audit.log");
         let fail = Arc::new(AtomicBool::new(true));
