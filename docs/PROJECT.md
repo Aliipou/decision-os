@@ -187,6 +187,14 @@ That gap let a signed LIMIT be lost against a live CONTAIN (E14). It is fixed in
 (a LIMIT from any input owes a minimized payload) and pinned by `rt_fail_signed_limit_obligation_survives_live_contain`,
 but the Lean model of composition still does not state it.
 
+Stack level (F1/F2, branch `formal/f1-stack`, local): `formal/stack/Stack.lean` states
+No Unauthorized Effect for the whole stack and proves it (`Stack.no_unauthorized_effect`) from
+10 per-layer obligations and 3 named hypotheses (EUF-CMA, fingerprint collision resistance,
+crash model). FDK (CoreV2), authority (dos-authority and the sluicegate chain model), PEP and
+audit are discharged by the existing models (model proofs only). Kernel signing, executor,
+canonicalization and complete mediation are OPEN. Status and the F3 list are in
+`status/f1-stack.md`.
+
 ## 7. State and open work
 
 - **Consent v2 (`ws/consent`, local, not pushed):** `dos-consent` and the gateway's
