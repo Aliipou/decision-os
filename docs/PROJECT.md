@@ -191,6 +191,14 @@ That gap let a signed LIMIT be lost against a live CONTAIN (E14). It is fixed in
 (a LIMIT from any input owes a minimized payload) and pinned by `rt_fail_signed_limit_obligation_survives_live_contain`,
 but the Lean model of composition still does not state it.
 
+Stack level (F1/F2, branch `formal/f1-stack`, local): `formal/stack/Stack.lean` states
+No Unauthorized Effect for the whole stack and proves it (`Stack.no_unauthorized_effect`) from
+10 per-layer obligations and 3 named hypotheses (EUF-CMA, fingerprint collision resistance,
+crash model). FDK (CoreV2), authority (dos-authority and the sluicegate chain model), PEP and
+audit are discharged by the existing models (model proofs only). Kernel signing, executor,
+canonicalization and complete mediation are OPEN. Status and the F3 list are in
+`status/f1-stack.md`.
+
 ## 7. State and open work
 
 - **Consent v2 (`ws/consent`, local, not pushed):** `dos-consent` and the gateway's
@@ -210,6 +218,14 @@ but the Lean model of composition still does not state it.
   wired in, because it weakens a security gate and the owner decides that.
 - **Merged into `rust/integrate` (local, not pushed):** `fix/pep-gateway`, `task/owner-domain`
   (with its Lean theorem), `task/strict`. `review/rt-pep` is inside `fix/pep-gateway`.
+- **PR #17** (`task/trusted-path-1`): red-team round 1 (RT-TP1-01..04: forged and reused
+  approval ids, float arguments, model route variants) fixed with the repros kept; approvals
+  lift an Ask only through a human-resolved record and are spent once. Verifier round 1
+  (2026-12-22) asked for changes; round-2 fixes: consent v2 merged in and the minter asks
+  the consent-wrapped engine (S1-1), the kernel key gets an owner-only ACL on Windows,
+  decisions bind the hints (`context_digest`, PEP `context_mismatch`), docs corrected (no
+  Kani harness for mint; proptest). rt_tp1_03 as changed: owner accepted 2026-12-22. Needs
+  verifier round 2. See `status/trusted-path-1.md`.
 - **Not done:** the `executor` and `mcp` vectors; `dos-py` (Phase 4); the signed release
   binaries (Phase 5); an end-to-end latency benchmark; fuzz targets in CI; any verifier
   round; the `dos-pep` Kani and fuzz targets.

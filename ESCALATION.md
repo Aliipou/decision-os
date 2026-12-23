@@ -479,3 +479,64 @@ Owner items:
   lockout. (3) Accepted: the mark and receipt files are trusted storage with audit-log file
   permissions; the installer sets them (tracked under E-B4). (4) Do E-B4 wiring as the next
   consent task, after the verifier APPROVEs round 2. (5) Accepted as designed.
+
+## E33 (task/trusted-path-1): flipping the MCP default to the trusted path needs two existing tests changed
+
+The trusted path (minter asks the policy, kernel signs, PEP spends on `kernel/spent.sqlite`,
+signed log) is implemented and reachable with `mcp-proxy --path trusted` /
+`build_proxy_with(.., GatePath::Trusted)`; `model-proxy` always uses it. The MCP default stays
+`legacy`, as the parent plan says (`design/trusted-path.md` table, PR 7 "default off", flip in
+PR 13). Flipping it now fails existing tests that pin the legacy entry format
+(`verdict: ALLOW`, `executed: true` on one entry): `crates/dos-gateway/tests/wire.rs` (via
+`build_proxy`) and `crates/dos-cli/tests/e2e.rs` (`proxy` and `mcp-proxy`). Existing test files
+may not be edited, so the flip waits for you. Options:
+
+1. Approve editing `wire.rs` and `e2e.rs` to call the legacy path explicitly (`--path legacy`)
+   and flip the default in the same PR (recommended, with PR 13).
+2. Keep legacy as default until PR 13 as planned.
+
+Also found while wiring (fixed in the gateway, no decision needed unless you disagree):
+`dos-pep`'s `intent` entry has a `kid` member, which `dos_audit::FileSink` reserves and refuses,
+so every PEP intent on the real signed log was `audit_unavailable` (nothing could run). The
+gateway's `PepSink` writes it as `decision_kid`. A cleaner fix renames it in `dos-pep` (its
+audit format, design/pep.md), which is your call.
+
+## E-F1-1 (F1 stack model, revision 2; red-team RT-3): what counts as Audited
+
+The stack theorem `Stack.no_unauthorized_effect` states Audited as: exactly one matching audit
+entry, OR a pending record in the DURABLE reconciliation store. Revision 1's "OR a recon event"
+could hold forever with an empty log (RT-3). Two options were open:
+
+1. Liveness under fairness: the pending record is durable, it leaves the store only by becoming
+   an audit entry (`pending_until_audited`), the reconcile step is always enabled and with a
+   fault-free write resolves every pending record (`recon_resolves`, `eventually_audited`), and
+   an audit write is reported failed only under a fault (`auditFail_needs_fault`). Under weak
+   fairness of the reconciler and a sink that is eventually up (ledger A-FAIR), every effect is
+   eventually audited exactly once.
+2. Alarm: an unresolved pending record is a reported alarm, and Audited means "entry, or alarm
+   raised", with no eventual guarantee.
+
+**Chosen by the implementer: option 1.** Reason: it gives a theorem (eventual exactly-one entry)
+instead of a reporting duty, it needs only the fairness assumption that any reconciler needs,
+and the durable store is still the alarm operationally. Not chosen: requiring write-ahead only
+(every effect gated on its entry). That would make Audited unconditional, but it forbids the
+"effect, then the outcome write fails" path that `dos-pep/src/audit.rs::unknown_outcomes`
+exists for.
+
+Decision needed: accept option 1 (A-FAIR stays a LIMITING ledger item), or require write-ahead
+only (the executor may run an effect only after its audit entry is durable; the reconciler is
+then limited to outcomes, not entries).
+
+**Revised 2026-12-22 (F1 revision 3, after red-team round 2): option 2, the ALARM reading, is
+now in force.** Option 1's fairness (A-FAIR) was never formalized: `eventually_audited` only
+showed that a fault-free resolving run EXISTS, and no Rust code resolves pending records
+(`dos_pep::unknown_outcomes` only lists them). The theorem now claims `Audited ∨ AlarmRaised`:
+exactly one audit entry, or an open alarm, i.e. a pending record in the durable reconciliation
+store (`Stack.audited_or_alarm`), which survives crashes (`alarm_survives_crash`), closes only by
+becoming that audit entry (`pending_until_audited`), and is visible (the store is the alarm list,
+the model of `unknown_outcomes`). `eventually_audited` is renamed `resolution_possible` and is
+documented as possibility, not liveness. New task **T-RECON**: a Rust reconciler that re-writes
+outcomes for every intent `unknown_outcomes` lists, run on startup and periodically, with a
+fairness argument; after it lands, the liveness version of E-F1-1 (option 1) returns.
+
+Decision still needed: approve T-RECON, or accept the alarm reading as final.

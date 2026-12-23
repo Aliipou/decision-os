@@ -216,6 +216,22 @@ impl SqliteSpentStore {
         let cutoff = now_unix_ms.min(wall_ceiling()?);
         let mut conn = self.conn.lock().map_err(u)?;
         self.still_present()?;
+        // Nothing to delete: answer from a read (WAL readers never wait for the writer)
+        // instead of taking the write lock. A purger looping on an idle store would
+        // otherwise hold BEGIN IMMEDIATE back to back and starve spenders past their busy
+        // timeout. If a record expires between this read and a later purge, that purge
+        // finds it; nothing is lost by skipping now.
+        let any: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM spent WHERE expires_at < ?1 LIMIT 1",
+                params![cutoff],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(u)?;
+        if any.is_none() {
+            return Ok(0);
+        }
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(u)?;

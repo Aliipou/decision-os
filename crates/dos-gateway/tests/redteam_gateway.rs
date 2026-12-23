@@ -86,7 +86,12 @@ fn rt_fail_corrupt_learned_file_must_not_lift_an_always_deny() {
 
 /// RT-GW-02. Two identical Ask calls in flight share one approval record (the id is derived
 /// from server, tool and arguments). One human approval releases both.
+///
+/// Retired (owner-approved 2026-12-22, FLAKE-01): this version sleeps 300 ms and races the
+/// waiter's pending record under load. The same property is covered deterministically by
+/// `tests/approval_once.rs`. Kept for history; run with `--ignored`.
 #[test]
+#[ignore = "retired: timing race; superseded by tests/approval_once.rs (owner-approved 2026-12-22)"]
 fn rt_fail_one_approval_releases_one_call() {
     let mut double = 0;
     for round in 0..15 {

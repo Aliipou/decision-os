@@ -1,0 +1,5 @@
+# Named exceptions to the Lean axiom gate (scripts/proof-gates/lean-axiom-gate.sh).
+# Every theorem and definition in formal/**/*.lean may depend only on propext,
+# Classical.choice and Quot.sound. An exception is one line: "<declaration> <axiom>",
+# e.g. "Audit.anchor_binds Audit.hashCollisionFree". Adding a line is a reviewed change to
+# the trusted base and must also be stated in formal/README.md. Expected to stay empty.

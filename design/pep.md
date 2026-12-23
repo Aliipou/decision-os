@@ -100,6 +100,7 @@ blindly).
 | 12 | `capability` and `tool` agree when both given | `ambiguous_action` | D |
 | 13 | recomputed fingerprint equals `action_binding` | `binding_mismatch` | D |
 | 14 | live action ref equals signed `action_ref` | `action_ref_mismatch` | D |
+| 14a | signed `context_digest` (absent = none) equals `context_digest(hints of this call)` (`execute_in_context`; `execute` = no hints) | `context_mismatch` | D |
 | 15 | verdict DEFER | `verdict_defer` | F |
 | 16 | verdict not permitting (DENY, off-lattice, missing) | `verdict_deny` | D |
 | 17 | `token_id` present, equals the presented token | `missing_token`, `token_mismatch` | D |
@@ -158,6 +159,13 @@ Changes against the text above, made while coding:
   Effective verdict = `meet(signed, compose_with(authority, evaluators))`; it can only lower the
   signed verdict, and obligations (LIMIT payload, CONTAIN allowlist) follow the effective verdict.
 - New refusal `bad_time` (now outside +-(2^53-1)); new `effect_panicked` (Indeterminate).
+- Context binding (PR #17 round 2, S3-2(d)): the hints a policy was asked with change its
+  answer but are not part of the action, so the kernel signs `context_digest` =
+  `dos_core::fingerprint::context_digest(hints)` (SHA-256 hex of the JCS of
+  `{"hints": <sorted>}`; absent when there are no hints, so earlier decisions and every
+  vector keep their bytes). `Pep::execute_in_context(req, hints, effect)` refuses a decision
+  whose signed digest differs from the call's (`context_mismatch`, row 14a), before the
+  spend. Purpose and labels were already bound by the fingerprint.
 - Revocation is asked about the signed `capability_ids` plus the token id.
 - The audit log holds digests only (decision, action, token, payload), never the raw token id or payload.
 - `audit_unavailable` is reported without a second write attempt (`Refusal::audit` is an error).
