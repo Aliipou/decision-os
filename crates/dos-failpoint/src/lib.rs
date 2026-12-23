@@ -144,6 +144,61 @@ pub fn hit(name: &str) -> Result<(), Injected> {
     }
 }
 
+// ---- trace events (refine/trace-spentstore) ---------------------------------------
+
+/// Environment variable naming the trace file (append-only, one event per line).
+pub const TRACE_FILE_ENV: &str = "DOS_TRACE_FILE";
+
+fn trace_sink() -> MutexGuard<'static, Option<std::fs::File>> {
+    static T: OnceLock<Mutex<Option<std::fs::File>>> = OnceLock::new();
+    T.get_or_init(|| {
+        Mutex::new(
+            std::env::var(TRACE_FILE_ENV)
+                .ok()
+                .and_then(|p| open_trace(std::path::Path::new(&p))),
+        )
+    })
+    .lock()
+    .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn open_trace(p: &std::path::Path) -> Option<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(p)
+        .ok()
+}
+
+/// Send trace events of this process to `path` from now on (`None`: stop tracing).
+pub fn set_trace_file(path: Option<&std::path::Path>) {
+    *trace_sink() = path.and_then(open_trace);
+}
+
+/// This thread's trace identity: `<pid>.<thread ordinal>`.
+fn actor() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    thread_local! {
+        static ME: u64 = NEXT.fetch_add(1, Ordering::Relaxed);
+    }
+    ME.with(|n| format!("{}.{n}", std::process::id()))
+}
+
+/// Append one trace event `<pid>.<thread> <event>` (one `write` call, O_APPEND), if a
+/// trace file is set. The stores call this while holding their exclusive lock, so the
+/// order of lines in the file is the order of the steps. Inert in release builds.
+pub fn trace(event: std::fmt::Arguments<'_>) {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let mut sink = trace_sink();
+    if let Some(f) = sink.as_mut() {
+        let line = format!("{} {event}\n", actor());
+        let _ = f.write_all(line.as_bytes());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

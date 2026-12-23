@@ -12,7 +12,7 @@ workspace = true
 
 [dependencies]
 dos-core = { path = "../dos-core" }
-dos-store = { path = "../dos-store", features = ["failpoints"] }
+dos-store = { path = "../dos-store", features = ["failpoints", "trace"] }
 dos-audit = { path = "../dos-audit", features = ["failpoints"] }
 dos-pep = { path = "../dos-pep" }
 dos-failpoint = { path = "../dos-failpoint" }
@@ -22,6 +22,11 @@ sha2 = { version = "=0.10.9", default-features = false }
 [[test]]
 name = "crash_matrix"
 path = "tests/crash_matrix.rs"
+harness = false
+
+[[test]]
+name = "trace_refinement"
+path = "tests/trace_refinement.rs"
 harness = false
 
 [[test]]

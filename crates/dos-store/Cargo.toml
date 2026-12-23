@@ -17,6 +17,10 @@ memory = []
 # Test-only crash/fault injection (DOS-P02, verif/methods-ef). Never enable in a shipped
 # build; dos-failpoint is inert without debug_assertions in any case.
 failpoints = ["dep:dos-failpoint"]
+# Test-only trace events of every durable step, for trace validation against
+# formal/persistence/SpentStoreDurable.tla (refine/trace-spentstore). Inert unless
+# DOS_TRACE_FILE is set, and in release builds.
+trace = ["dep:dos-failpoint"]
 
 [dependencies]
 dos-core = { path = "../dos-core" }

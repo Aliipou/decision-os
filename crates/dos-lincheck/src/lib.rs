@@ -12,6 +12,7 @@
 //!   broken non-atomic check-then-set store (the checker must reject it).
 //! - [`workload`]: random concurrent workloads (spend / purge / mark / restart) against
 //!   the real `FileSpentStore` and `SqliteSpentStore` or the doubles.
+//! - [`tla`]: trace validation against formal/persistence/SpentStoreDurable.tla (TLC).
 //! - [`fixture`]: a signing kernel and trusted stores to drive the real `dos_pep::Pep`
 //!   in the crash matrix.
 //!
@@ -23,4 +24,5 @@ pub mod doubles;
 pub mod fixture;
 pub mod history;
 pub mod spec;
+pub mod tla;
 pub mod workload;

@@ -1,0 +1,30 @@
+﻿
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests\lin_procs.rs (D:\dos-target-shared\methodsef\debug\deps\lin_procs-b01b2bfc65761683.exe)
+lin_procs: ok
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.80s
+     Running tests\trace_refinement.rs 
+(D:\dos-target-shared\methodsef\debug\deps\trace_refinement-f4a515fd06e67a86.exe)
+SELFTEST-TRACE base real trace ACCEPTED (22 events)
+SELFTEST-TRACE mark step missing: REJECTED (matched 16 of 21; first impossible: event 17 Ev { k: 'D', p: "20876.0", t: 
+0, x: 0, n: 0, f: false, h: 0, m: 0, c: 200 })
+SELFTEST-TRACE delete before mark (RT-4): REJECTED (matched 14 of 22; first impossible: event 15 Ev { k: 'D', p: 
+"20876.0", t: 0, x: 0, n: 0, f: false, h: 0, m: 0, c: 200 })
+SELFTEST-TRACE second First: REJECTED (matched 11 of 22; first impossible: event 12 Ev { k: 'S', p: "20876.0", t: 0, 
+x: 100, n: 20, f: true, h: 20, m: 0, c: 0 })
+SELFTEST-TRACE second effect: REJECTED (matched 7 of 23; first impossible: event 8 Ev { k: 'F', p: "20876.0", t: 0, x: 
+0, n: 0, f: false, h: 0, m: 0, c: 0 })
+TRACE-EVIDENCE part=A backend=file fixed_exp=true traces=4 accepted=4 events=1047 kinds={"B": 349, "D": 13, "E": 349, 
+"M": 49, "S0": 273, "S1": 14}
+TRACE-EVIDENCE part=A backend=file fixed_exp=false traces=4 accepted=4 events=1026 kinds={"B": 342, "D": 10, "E": 342, 
+"M": 49, "S0": 267, "S1": 16}
+TRACE-EVIDENCE part=A backend=sqlite fixed_exp=true traces=4 accepted=4 events=1018 kinds={"B": 357, "D": 15, "E": 
+357, "M": 2, "S0": 271, "S1": 16}
+TRACE-EVIDENCE part=A backend=sqlite fixed_exp=false traces=4 accepted=4 events=990 kinds={"B": 349, "D": 8, "E": 349, 
+"M": 1, "S0": 269, "S1": 14}
+TRACE-EVIDENCE part=B backend=file rounds=2 kills=1 events=639 verdict=accepted
+TRACE-EVIDENCE part=B backend=sqlite rounds=2 kills=2 events=556 verdict=accepted
+trace_refinement: ok
+
+
+exit=0

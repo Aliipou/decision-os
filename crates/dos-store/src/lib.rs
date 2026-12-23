@@ -23,6 +23,18 @@ macro_rules! fail_point {
     };
 }
 
+/// A trace event of a durable step (refine/trace-spentstore; vocabulary of
+/// formal/persistence/SpentStoreDurable.tla). Emitted only with the test-only `trace`
+/// feature, while the store's exclusive lock is held; otherwise expands to nothing.
+macro_rules! trace_ev {
+    ($($arg:tt)*) => {
+        #[cfg(feature = "trace")]
+        {
+            dos_failpoint::trace(format_args!($($arg)*));
+        }
+    };
+}
+
 mod file;
 mod fsutil;
 mod sqlite;

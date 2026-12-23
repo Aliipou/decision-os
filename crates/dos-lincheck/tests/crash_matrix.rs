@@ -167,6 +167,8 @@ fn call(dir: &Path, store: &Store, sink: &FileSink, token: &str, exp: i64, now: 
             .map_err(|_| ())?;
         writeln!(f, "EFFECT {}", p.token_id()).map_err(|_| ())?;
         f.sync_all().map_err(|_| ())?;
+        // trace validation: the effect is durable (inert unless DOS_TRACE_FILE is set)
+        dos_failpoint::trace(format_args!("F {}", p.token_id()));
         dos_failpoint::hit("pep.effect.after").map_err(|_| ())?;
         Ok(())
     });
@@ -528,6 +530,7 @@ fn run_row(i: usize, row: &Row) -> (bool, String) {
         .env("DOS_EF_SCENARIO", format!("{:?}", row.scenario))
         .env("DOS_EF_SPEC", &row.spec)
         .env("DOS_FAILPOINTS_TRACE", "1")
+        .env("DOS_TRACE_FILE", dir.join("trace.log"))
         .env_remove("DOS_FAILPOINTS")
         .stdout(Stdio::from(std::fs::File::create(&out_path).unwrap()))
         .stderr(Stdio::from(std::fs::File::create(&err_path).unwrap()))
@@ -582,7 +585,11 @@ fn run_row(i: usize, row: &Row) -> (bool, String) {
         bad.push(format!("crash state: {b}"));
     }
 
-    // restart and replay
+    // restart and replay; the trace records that the child process is gone (X), then the
+    // parent's steps
+    let trace = dir.join("trace.log");
+    dos_failpoint::set_trace_file(Some(&trace));
+    dos_failpoint::trace(format_args!("X {}", child.id()));
     let mut replays = Vec::new();
     let mut live = false;
     match (
@@ -611,10 +618,12 @@ fn run_row(i: usize, row: &Row) -> (bool, String) {
             a.err()
         )),
     }
+    dos_failpoint::set_trace_file(None);
     let fin = observe(row.backend, &dir);
     for b in properties(&fin, row.scenario, spent_before) {
         bad.push(format!("after restart: {b}"));
     }
+    let refinement = refine(&trace, &dir, &mut bad);
     let _ = std::fs::remove_dir_all(&dir);
     let verdict = if bad.is_empty() {
         "PASS".to_string()
@@ -622,7 +631,7 @@ fn run_row(i: usize, row: &Row) -> (bool, String) {
         format!("FAIL: {}", bad.join("; "))
     };
     let line = format!(
-        "| {} | {} | {:?} | `{}` | {} ; child: {} | replays: {} ; final: {} ; new requests served: {} | {} |",
+        "| {} | {} | {:?} | `{}` | {} ; child: {} | replays: {} ; final: {} ; new requests served: {} | {} | {} |",
         i + 1,
         row.backend,
         row.scenario,
@@ -632,15 +641,48 @@ fn run_row(i: usize, row: &Row) -> (bool, String) {
         replays.join(", "),
         summary(&fin),
         if live { "yes" } else { "NO" },
+        refinement,
         verdict
     );
     (bad.is_empty(), line)
 }
 
+/// Trace validation of the row's recorded run (child + restart) against
+/// formal/persistence/SpentStoreDurable.tla with TLC, if DOS_TLA2TOOLS names
+/// tla2tools.jar (DOS_TRACE_REQUIRE=1 makes it mandatory).
+fn refine(trace: &Path, dir: &Path, bad: &mut Vec<String>) -> String {
+    let Some(jar) = std::env::var_os("DOS_TLA2TOOLS").map(PathBuf::from) else {
+        if std::env::var("DOS_TRACE_REQUIRE").as_deref() == Ok("1") {
+            bad.push("trace: DOS_TLA2TOOLS not set".into());
+        }
+        return "not checked".into();
+    };
+    let text = std::fs::read_to_string(trace).unwrap_or_default();
+    let result = dos_lincheck::tla::parse(&text)
+        .and_then(|tr| dos_lincheck::tla::check(&tr, &jar, &dir.join("tlc")));
+    match result {
+        Ok(dos_lincheck::tla::Outcome::Accepted { events }) => format!("accepted ({events} steps)"),
+        Ok(dos_lincheck::tla::Outcome::Rejected {
+            events,
+            matched,
+            at,
+        }) => {
+            bad.push(format!(
+                "trace REJECTED by SpentStoreDurable: matched {matched} of {events}; {at}"
+            ));
+            "REJECTED".into()
+        }
+        Err(e) => {
+            bad.push(format!("trace: {e}"));
+            "error".into()
+        }
+    }
+}
+
 fn parent() -> i32 {
     let only = std::env::var("DOS_EF_ONLY").ok();
     let mut out = String::from(
-        "| # | backend | scenario | failpoint | observed crash state | recovery (restart + replays) | verdict |\n|---|---|---|---|---|---|---|\n",
+        "| # | backend | scenario | failpoint | observed crash state | recovery (restart + replays) | trace vs SpentStoreDurable.tla | verdict |\n|---|---|---|---|---|---|---|---|\n",
     );
     let mut failed = 0;
     let mut n = 0;
