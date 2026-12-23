@@ -9,6 +9,7 @@
 //!
 //! Every path or URL that cannot be proven inside the grant refuses.
 
+mod control;
 mod fs;
 mod http;
 mod manifest;
@@ -23,6 +24,7 @@ use dos_core::canon::Value;
 use dos_core::store::{AuditSink, KeyStore, RevocationSource, SpentStore};
 use dos_pep::{Executed, Pep, Permit, Refusal, Request};
 
+pub use control::ControlPlane;
 pub use http::{Resolver, SystemResolver};
 pub use manifest::{
     EffectKind, FsGrant, Grant, HostGrant, HttpGrant, Manifest, ResourceType, Tool, seal_manifest,
@@ -32,7 +34,7 @@ pub use route::{Connectors, Route, UNKNOWN_EFFECT};
 
 /// Why the broker refused. `code` is stable: `manifest`, `grant`, `unknown_tool`,
 /// `bad_argument`, `bad_path`, `bad_url`, `outside_grant`, `hard_link`, `too_large`, `io`,
-/// `http`, `unknown_effect` ([`Connectors`]).
+/// `http`, `unknown_effect` ([`Connectors`]), `control_plane` ([`ControlPlane`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BrokerError {
     pub code: &'static str,
@@ -104,6 +106,8 @@ enum Connector {
 pub struct Broker {
     manifest: Manifest,
     connector: Connector,
+    /// Set by [`Broker::open_guarded`]: the control-plane check at every effect.
+    guard: Option<control::Guard>,
 }
 
 fn arg<'v>(args: &'v Value, name: &str) -> Result<&'v str, BrokerError> {
@@ -133,7 +137,21 @@ impl Broker {
         Ok(Broker {
             manifest,
             connector,
+            guard: None,
         })
+    }
+
+    /// [`Broker::open`] for a gateway: a filesystem grant whose root equals, contains or lies
+    /// inside the control plane (`cp`, resolved now) is refused (`control_plane`), and every
+    /// effect re-checks freshly resolved paths (CEE N2). An HTTP grant touches no files.
+    pub fn open_guarded(manifest: Manifest, cp: &ControlPlane) -> Result<Broker, BrokerError> {
+        let guard = match &manifest.grant {
+            Grant::Fs(g) => Some(control::Guard::new(cp, &g.root)?),
+            Grant::Http(_) => None,
+        };
+        let mut b = Broker::open(manifest)?;
+        b.guard = guard;
+        Ok(b)
     }
 
     /// Replaces the name resolver of an HTTP connector (no effect on a filesystem one).
@@ -205,6 +223,13 @@ impl Broker {
     /// Runs the effect the PEP permitted: the signed tool with the bound payload.
     pub fn perform(&self, permit: Permit<'_>) -> Result<Output, BrokerError> {
         let (_, op) = self.prepare(permit.tool(), permit.payload())?;
+        if let Some(g) = &self.guard {
+            let rel = match &op {
+                Op::Read(p) | Op::List(p) | Op::Write(p, _) | Op::Delete(p) => Some(p.as_path()),
+                Op::Get(_) | Op::Post(..) => None,
+            };
+            g.check(rel)?;
+        }
         match (op, &self.connector) {
             (Op::Read(p), Connector::Fs(c)) => c.read(&p),
             (Op::List(p), Connector::Fs(c)) => c.list(&p),

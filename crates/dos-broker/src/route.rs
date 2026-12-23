@@ -46,6 +46,19 @@ impl Connectors {
         Ok(Connectors { brokers })
     }
 
+    /// The gateway's constructor: every manifest opened with [`Broker::open_guarded`], so no
+    /// connector in the set can reach the control plane.
+    pub fn open(
+        manifests: Vec<crate::Manifest>,
+        cp: &crate::ControlPlane,
+    ) -> Result<Connectors, BrokerError> {
+        let brokers = manifests
+            .into_iter()
+            .map(|m| Broker::open_guarded(m, cp))
+            .collect::<Result<Vec<_>, _>>()?;
+        Connectors::new(brokers)
+    }
+
     pub fn route(&self, tool: &str) -> Route<'_> {
         match self
             .brokers
