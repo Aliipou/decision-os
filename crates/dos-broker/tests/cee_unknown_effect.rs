@@ -26,7 +26,10 @@ fn fs_broker(root: &Path) -> Broker {
         &owner().verifying_key(),
     )
     .unwrap();
-    Broker::open(m).unwrap()
+    // A gateway home beside the grant (Connectors refuses unguarded fs brokers, CEE N2).
+    let home = root.parent().unwrap().join("gateway-home");
+    std::fs::create_dir_all(&home).unwrap();
+    Broker::open_guarded(m, &dos_broker::ControlPlane::home(&home)).unwrap()
 }
 
 fn present(

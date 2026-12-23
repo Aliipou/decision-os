@@ -2,19 +2,24 @@
 //! keys, spent store, audit log, approvals and anchors. No permitted filesystem effect may
 //! reach it.
 //!
-//! Checked twice: when a broker is opened ([`crate::Broker::open_guarded`]: a grant root
-//! that equals, contains or lies inside a control-plane path is refused), and at every
-//! effect (the grant root, the control plane and the target are resolved again; if they
-//! meet, or the control plane can no longer be resolved, the effect is refused). cap-std
-//! keeps every operation beneath the root; this guard keeps the root away from the control
-//! plane.
+//! Directories are compared by file identity (volume serial number and file index on
+//! Windows, device and inode on unix) read from an open handle, never by path text: two
+//! spellings of one directory (`..`, links, junctions, case, `\\?\` forms) have one
+//! identity. UNC, device-namespace and other non-local paths are refused outright.
+//!
+//! Checked when a broker is opened ([`crate::Broker::open_guarded`]) and again at every
+//! effect, against the identity of the very `Dir` handle the effect uses. A grant root
+//! overlaps the control plane when the root or one of its ancestors is a control-plane
+//! directory, or when a control-plane directory or one of its ancestors is the root.
 
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+
+use cap_std::ambient_authority;
+use cap_std::fs::{Dir, Metadata};
 
 use crate::BrokerError;
 
-/// The paths no brokered effect may touch, as configured (resolved at each check).
+/// The directories no brokered effect may touch, as configured (resolved at each check).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ControlPlane {
     paths: Vec<PathBuf>,
@@ -26,6 +31,7 @@ impl ControlPlane {
         ControlPlane::new(vec![home.to_path_buf()])
     }
 
+    /// Control-plane directories. Each must be a local directory that exists.
     pub fn new(paths: Vec<PathBuf>) -> ControlPlane {
         ControlPlane { paths }
     }
@@ -34,22 +40,15 @@ impl ControlPlane {
         &self.paths
     }
 
-    /// Every path resolved now. A path that cannot be resolved, or no path at all, is an
-    /// uncertain control plane: refused.
-    fn resolve(&self) -> Result<Vec<PathBuf>, BrokerError> {
+    /// Every directory resolved now, with its ancestors. A path that cannot be resolved,
+    /// is not local, or no path at all, is an uncertain control plane: refused.
+    fn resolve(&self) -> Result<Vec<Chain>, BrokerError> {
         if self.paths.is_empty() {
             return Err(refuse("no control-plane path declared"));
         }
         self.paths
             .iter()
-            .map(|p| {
-                std::fs::canonicalize(p).map_err(|e| {
-                    refuse(format!(
-                        "cannot resolve a control-plane path: {:?}",
-                        e.kind()
-                    ))
-                })
-            })
+            .map(|p| Chain::of(p, "control_plane"))
             .collect()
     }
 }
@@ -58,73 +57,130 @@ fn refuse(detail: impl Into<String>) -> BrokerError {
     BrokerError::new("control_plane", detail)
 }
 
-fn overlaps(a: &Path, b: &Path) -> bool {
-    a.starts_with(b) || b.starts_with(a)
+/// File identity of an open directory handle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Id(u64, u64);
+
+#[cfg(windows)]
+fn id_of_meta(m: &Metadata) -> Option<Id> {
+    // Filled from GetFileInformationByHandle for metadata read from an open handle.
+    use cap_primitives::fs::_WindowsByHandle;
+    Some(Id(u64::from(m.volume_serial_number()?), m.file_index()?))
 }
 
-fn root_clear(planes: &[PathBuf], root: &Path) -> Result<(), BrokerError> {
-    if planes.iter().any(|p| overlaps(root, p)) {
-        return Err(refuse(
-            "the grant root equals, contains or lies inside the control plane",
-        ));
+#[cfg(unix)]
+fn id_of_meta(m: &Metadata) -> Option<Id> {
+    use cap_std::fs::MetadataExt;
+    Some(Id(m.dev(), m.ino()))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn id_of_meta(_m: &Metadata) -> Option<Id> {
+    None
+}
+
+/// Identity of an open directory handle. An unknown identity refuses.
+pub(crate) fn id_of_dir(d: &Dir) -> Result<Id, BrokerError> {
+    let m = d
+        .dir_metadata()
+        .map_err(|e| refuse(format!("cannot read directory identity: {:?}", e.kind())))?;
+    id_of_meta(&m).ok_or_else(|| refuse("directory identity unknown on this platform"))
+}
+
+fn id_of_path(p: &Path, code: &'static str) -> Result<Id, BrokerError> {
+    let d = Dir::open_ambient_dir(p, ambient_authority())
+        .map_err(|e| BrokerError::new(code, format!("cannot open directory: {:?}", e.kind())))?;
+    id_of_dir(&d)
+}
+
+/// Refuses UNC (`\\server\share`, `\\?\UNC\...`, also `\\localhost\C$`) and device-namespace
+/// paths: only local drive paths are accepted.
+#[cfg(windows)]
+fn local(p: &Path) -> Result<(), BrokerError> {
+    use std::path::{Component, Prefix};
+    if let Some(Component::Prefix(pre)) = p.components().next() {
+        match pre.kind() {
+            Prefix::Disk(_) | Prefix::VerbatimDisk(_) => {}
+            _ => {
+                return Err(refuse("non-local path (UNC or device namespace) refused"));
+            }
+        }
     }
     Ok(())
+}
+
+#[cfg(not(windows))]
+fn local(_p: &Path) -> Result<(), BrokerError> {
+    Ok(())
+}
+
+/// A directory and every ancestor, as identities (the directory itself first).
+struct Chain(Vec<Id>);
+
+impl Chain {
+    fn of(p: &Path, code: &'static str) -> Result<Chain, BrokerError> {
+        local(p)?;
+        let c = std::fs::canonicalize(p)
+            .map_err(|e| BrokerError::new(code, format!("cannot resolve: {:?}", e.kind())))?;
+        local(&c)?;
+        c.ancestors()
+            .map(|a| id_of_path(a, code))
+            .collect::<Result<Vec<_>, _>>()
+            .map(Chain)
+    }
+
+    fn head(&self) -> Option<Id> {
+        self.0.first().copied()
+    }
+
+    /// `b` is `a` or lies beneath it.
+    fn within(b: &Chain, a: &Chain) -> bool {
+        a.head().is_some_and(|h| b.0.contains(&h))
+    }
+
+    fn overlaps(&self, other: &Chain) -> bool {
+        Chain::within(self, other) || Chain::within(other, self)
+    }
 }
 
 /// The guard an fs broker opened with [`crate::Broker::open_guarded`] carries.
 pub(crate) struct Guard {
     cp: ControlPlane,
     root: PathBuf,
+    handle: Id,
 }
 
 impl Guard {
-    /// Load-time check. The root must resolve (`grant`) and must not meet the control plane.
-    pub(crate) fn new(cp: &ControlPlane, root: &Path) -> Result<Guard, BrokerError> {
-        let planes = cp.resolve()?;
-        let r = std::fs::canonicalize(root).map_err(|e| {
-            BrokerError::new("grant", format!("cannot resolve root: {:?}", e.kind()))
-        })?;
-        root_clear(&planes, &r)?;
-        Ok(Guard {
+    /// Load-time check of the root the connector already opened (`handle`).
+    pub(crate) fn new(cp: &ControlPlane, root: &Path, handle: Id) -> Result<Guard, BrokerError> {
+        let g = Guard {
             cp: cp.clone(),
             root: root.to_path_buf(),
-        })
+            handle,
+        };
+        g.check(handle)?;
+        Ok(g)
     }
 
-    /// Effect-time check on freshly resolved paths: the root again, then the target
-    /// (relative to the root) if there is one.
-    pub(crate) fn check(&self, rel: Option<&Path>) -> Result<(), BrokerError> {
+    /// `handle` is the identity of the `Dir` the effect runs through. It must be the handle
+    /// checked at load, the configured root must still name it, and neither it nor its
+    /// ancestors may meet a freshly resolved control plane (nor contain one).
+    pub(crate) fn check(&self, handle: Id) -> Result<(), BrokerError> {
+        if handle != self.handle {
+            return Err(refuse("the effect handle is not the checked grant root"));
+        }
         let planes = self.cp.resolve()?;
-        let r = std::fs::canonicalize(&self.root)
-            .map_err(|e| refuse(format!("cannot resolve the grant root: {:?}", e.kind())))?;
-        root_clear(&planes, &r)?;
-        if let Some(rel) = rel {
-            let target = resolve_existing_prefix(&r.join(rel));
-            if planes.iter().any(|p| target.starts_with(p)) {
-                return Err(refuse("the target resolves into the control plane"));
-            }
+        let root = Chain::of(&self.root, "grant")?;
+        if root.head() != Some(handle) {
+            return Err(refuse(
+                "the grant root path no longer names the opened root",
+            ));
+        }
+        if planes.iter().any(|p| p.overlaps(&root)) {
+            return Err(refuse(
+                "the grant root equals, contains or lies inside the control plane",
+            ));
         }
         Ok(())
-    }
-}
-
-/// Resolves the longest existing ancestor of `t` (links followed) and appends the rest.
-fn resolve_existing_prefix(t: &Path) -> PathBuf {
-    let mut rest: Vec<OsString> = Vec::new();
-    let mut cur = t;
-    loop {
-        if let Ok(mut out) = std::fs::canonicalize(cur) {
-            for n in rest.iter().rev() {
-                out.push(n);
-            }
-            return out;
-        }
-        match (cur.parent(), cur.file_name()) {
-            (Some(p), Some(n)) => {
-                rest.push(n.to_os_string());
-                cur = p;
-            }
-            _ => return t.to_path_buf(),
-        }
     }
 }

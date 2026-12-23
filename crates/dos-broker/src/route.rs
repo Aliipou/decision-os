@@ -30,7 +30,8 @@ pub struct Connectors {
 
 impl Connectors {
     /// Refuses (`manifest`) a tool described by more than one manifest: the effect of such a
-    /// call would depend on which one is picked.
+    /// call would depend on which one is picked. Refuses (`control_plane`) a filesystem
+    /// broker opened without the control-plane guard.
     pub fn new(brokers: Vec<Broker>) -> Result<Connectors, BrokerError> {
         let mut seen = std::collections::BTreeSet::new();
         for b in &brokers {
@@ -42,6 +43,14 @@ impl Connectors {
                     ));
                 }
             }
+        }
+        // A gateway's set never holds a filesystem broker that bypassed the control-plane
+        // guard (CEE N2): use `Broker::open_guarded` or `Connectors::open`.
+        if brokers.iter().any(|b| !b.is_guarded()) {
+            return Err(BrokerError::new(
+                "control_plane",
+                "a filesystem broker not opened with Broker::open_guarded is refused",
+            ));
         }
         Ok(Connectors { brokers })
     }

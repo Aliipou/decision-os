@@ -145,12 +145,11 @@ impl Broker {
     /// inside the control plane (`cp`, resolved now) is refused (`control_plane`), and every
     /// effect re-checks freshly resolved paths (CEE N2). An HTTP grant touches no files.
     pub fn open_guarded(manifest: Manifest, cp: &ControlPlane) -> Result<Broker, BrokerError> {
-        let guard = match &manifest.grant {
-            Grant::Fs(g) => Some(control::Guard::new(cp, &g.root)?),
-            Grant::Http(_) => None,
-        };
         let mut b = Broker::open(manifest)?;
-        b.guard = guard;
+        if let (Grant::Fs(g), Connector::Fs(c)) = (&b.manifest.grant, &b.connector) {
+            // Checked against the identity of the handle just opened, not a path.
+            b.guard = Some(control::Guard::new(cp, &g.root, c.root_id()?)?);
+        }
         Ok(b)
     }
 
@@ -160,6 +159,11 @@ impl Broker {
             *res = r;
         }
         self
+    }
+
+    /// An fs broker opened with [`Broker::open_guarded`], or an HTTP broker (touches no files).
+    pub(crate) fn is_guarded(&self) -> bool {
+        self.guard.is_some() || matches!(self.connector, Connector::Http(..))
     }
 
     pub fn manifest(&self) -> &Manifest {
@@ -223,12 +227,9 @@ impl Broker {
     /// Runs the effect the PEP permitted: the signed tool with the bound payload.
     pub fn perform(&self, permit: Permit<'_>) -> Result<Output, BrokerError> {
         let (_, op) = self.prepare(permit.tool(), permit.payload())?;
-        if let Some(g) = &self.guard {
-            let rel = match &op {
-                Op::Read(p) | Op::List(p) | Op::Write(p, _) | Op::Delete(p) => Some(p.as_path()),
-                Op::Get(_) | Op::Post(..) => None,
-            };
-            g.check(rel)?;
+        if let (Some(g), Connector::Fs(c)) = (&self.guard, &self.connector) {
+            // The identity of the Dir handle this effect runs through.
+            g.check(c.root_id()?)?;
         }
         match (op, &self.connector) {
             (Op::Read(p), Connector::Fs(c)) => c.read(&p),
