@@ -26,6 +26,31 @@ leaves the entries unchanged); `auditFail` now keeps the returned log. A-ANCHOR 
 predicate `AnchorDetects`; A-TIMEOUT is the named hypothesis `NoLateRemote`
 (`without_no_late_remote`).
 
+Revision 9 answers red-team round 8 (`rt/f1-stack` 63f15c0, `RedTeam8.lean`). RT8-1 (S3):
+`jColl` was a free field of `Impl`, so `RedTeam8.lenT` (the length anchor with `jColl` set to
+"different journal of the same length") met `TamperDetectsUpTo` by definition and the top
+theorem applied to it. The anchor's quality is now an obligation over a hash model the
+implementation carries: `Impl` has `Hash` and `jH : JHash _ Hash` (genesis and entry hash
+`h position previous record`); `Impl.jColl` is DEFINED as `jH.Coll` (a hash call of the chain over
+one journal and one over the other with equal output and different inputs); the `jColl` field is
+gone. The top theorem's anchor hypothesis is `hD : ChainAnchor I` (a journal verifies against the
+anchor of `l` only if its chain digest (length, head hash) under `jH` equals that of `l`), and
+`chain_upto` derives `TamperDetectsUpTo I.jAnchor I.jVerify I.jColl` from it through
+`JHash.coll_of_digest` (two different journals with equal digests yield a collision of `jH`; the
+`Audit.fork_free` induction, now in `Stack.lean`). `lenT` no longer typechecks. Its expressible
+form `lenC` (length anchor over the constant hash) meets `ChainAnchor`, but then
+`length_chain_coll` makes every same-length rewrite a collision of `jH`, `length_chain_broken`
+gives an explicit collision of the hash on two one-record inputs (the collision game is won with
+probability 1), `length_not_chain` shows no collision-free hash model makes the length anchor a
+chain digest, and on RedTeam8's trace `JNoCollision lenC` fails, so the theorem says nothing about
+that trace (`rt8_1_refuted`, `Regressions.reg_rt8_1_tamper_hypothesis_is_a_label`). The model
+discharge sets `jH := journalJH M` (the audit entry hash over the encoded record) with the chain
+digest as anchor (`journal_chain_anchor`); a collision of `journalJH M` is a collision of
+`M.h` (`journalJH_coll_is_audit_coll`). `JNoCollision` is stated as what it is: the
+COLLISION-GAME assumption for the journal hash, the same shape as `FpNoCollision`. The theorem
+says nothing about an adversary that finds hash collisions; that case is reduced to the
+collision resistance of the hash (ledger A-CR).
+
 Revision 8 answers red-team round 7 (`rt/f1-stack` cdbd2e4, `RedTeam7.lean`). RT7-1 (S2):
 `Audit.Model.inj` asserted total injectivity of the entry hash over an unbounded domain, so no
 model existed at a finite hash size and the anchor discharge (and `model_no_unauthorized_effect`)
@@ -125,8 +150,8 @@ one, and reaches a configuration where `NoUnauthorizedEffect` is false:
 | `without_no_late_remote` | `NoLateRemote` | an effect runs after the crash of the process that held its permit |
 | `without_refused_mark_raise` | `PepOblig.vol_raise` (mark raised on grants only, RT5-1; every other `PepOblig` field and `mark_raise` hold) | call at 2000 refused by a timeout, then expiry-100 token granted at caller time 0, effect runs |
 | `without_anchor_detects` | `TamperDetects` (verifier accepts any journal, h04) | effect pending audit; the adversary truncates the journal: neither audited nor alarmed |
-| `without_anchor_insert` | `TamperDetectsUpTo` (`forgeI`), with the `insert` step | the adversary duplicates an audit entry: two entries, no alarm |
-| `without_tamper_detects` | `TamperDetects`, with `AnchorDetects` and every other obligation holding (length anchor, RT6-1) | a same-length rewrite replaces the alarm of a pending effect by a bogus one (property false), or forges an audit entry nobody wrote |
+| `without_anchor_insert` | `TamperDetectsUpTo`, hence `ChainAnchor` (`forgeI`, `forge_not_chain`), with the `insert` step | the adversary duplicates an audit entry: two entries, no alarm |
+| `without_tamper_detects` | `TamperDetects`, hence `ChainAnchor` (`len_not_chain`), with `AnchorDetects`, `JNoCollision` (injective demo hash) and every other obligation holding (length anchor, RT6-1) | a same-length rewrite replaces the alarm of a pending effect by a bogus one (property false), or forges an audit entry nobody wrote |
 
 The other hypotheses (`FdkOblig`, `KernelOblig`, `ExecOblig`, `CanonOblig`, `AuditOblig`,
 `EufCma`, `FpNoCollision`) are shown USED only; no necessity counterexample is claimed for them.
@@ -195,7 +220,7 @@ down), `crash` (at any time: loses `ready` and `staged`; the store recovers by `
 | `Mediation` | OS boundary | a permitted operation has no direct world effect | NONE: an explicit ASSUMPTION (A-MED). It restates PR #37's claim; nothing here proves it | PR #37 (task/os-boundary f492d29): `Boundary.confined_permitted_not_world`, main result `confined_external_effects_via_pep` / `confined_external_effects_via_pep_r3` under `Enforces` / `EnforcesR3` (kernel enforcement is ledger A-OS) |
 | `CanonOblig` | canonicalization | `fpExec = S.fp` | none (OPEN) | `dos-core/src/canon.rs`, `fingerprint.rs` against the oracle |
 | `AuditOblig` | audit sink | the log starts empty; a successful write appends exactly the entry; a fault-free write succeeds; a FAILED write leaves the entries unchanged (RT4-2; Rust: A-ROLLBACK finding) | `StackDischarge.audit_oblig` (hash chain valid by `Audit.append_valid`) | `dos-audit/src/sink.rs::FileSink::append` refined to `Audit.mk` (open); `dos-pep/src/audit.rs::intent` is the durable pending record written before the effect, and `unknown_outcomes` is the reconciler (open) |
-| `TamperDetectsUpTo` (+ per-run `JNoCollision`) | audit anchor (A-ANCHOR) | `TamperDetectsUpTo I.jAnchor I.jVerify I.jColl`: against the anchor of the journal, a DIFFERENT journal verifies only through a hash collision `jColl`; with the per-run `JNoCollision` this disables `Reach.truncate`, `Reach.rewrite` and `Reach.insert` | `StackDischarge.journal_tamper_detects` = `hash_tamper_detects` (hash chain over the journal, anchor (length, head hash), interior verification `Audit.Valid`; `Audit.fork_free` under the per-log `NoCollision`; holds for every hash model, instantiated at `Fin (2^256)`). The demo's `demo_anchor` is a PERFECT-ORACLE anchor (the journal itself), not evidence | `dos-audit` anchor verification (`tail_truncation_needs_anchor`); the anchor kept out of band (h04) |
+| `ChainAnchor` (+ per-run `JNoCollision`) | audit anchor (A-ANCHOR) | `ChainAnchor I`: a journal verifies against the anchor of `l` only if its chain digest (length, head hash) under the implementation's hash model `I.jH` equals that of `l` (revision 9, RT8-1). `chain_upto` derives `TamperDetectsUpTo I.jAnchor I.jVerify I.jColl` with `I.jColl := I.jH.Coll` DEFINED (equal hash output, different inputs), not chosen; with the per-run collision-game assumption `JNoCollision` this disables `Reach.truncate`, `Reach.rewrite` and `Reach.insert` | `StackDischarge.journal_chain_anchor` (anchor = chain digest of `journalJH M`, the audit entry hash over the encoded record; holds for every hash model, instantiated at `Fin (2^256)`); `journal_tamper_detects` via `chain_upto`; `journalJH_coll_is_audit_coll` (a journal collision is a collision of `M.h`); Audit-vocabulary cross-check `hash_tamper_detects` (interior verification `Audit.Valid`, `Audit.fork_free` under the per-log `NoCollision`). The demo's `demo_anchor` is a PERFECT-ORACLE anchor (the journal itself), not evidence | `dos-audit` anchor verification (`tail_truncation_needs_anchor`); the anchor kept out of band (h04) |
 | `EufCma` | signatures | symbolic: `kSign` injective and disjoint from adversary keys | hypothesis | ledger A-EUF |
 | `FpNoCollision` | hash | no fp collision among the trace's actions | hypothesis of the theorem, per trace | ledger A-CR |
 
@@ -210,7 +235,7 @@ Only these assumptions remain. Items marked IRREDUCIBLE are on the owner's irred
 | Id | Assumption | Where it enters | Status |
 |---|---|---|---|
 | A-EUF | EUF-CMA of Ed25519, in symbolic form: the kernel signature is injective on bodies and no adversary key produces it | `EufCma` | IRREDUCIBLE in substance (EUF-CMA). The symbolic form (injectivity) is stronger than EUF-CMA; the planned replacement is a trace form ("no forgery in this run"), like A-CR |
-| A-CR | collision resistance of JCS + SHA-256, as the per-run outcome "no collision among the actions of this trace", and of the audit entry hash, as "no journal the adversary presented in this run collides with the anchored one" (RT7-1; `Audit.Model` no longer has a total-injectivity field) | `FpNoCollision`, `JNoCollision`, `Audit.NoCollision` | IRREDUCIBLE (collision resistance, bounded adversary, one run) |
+| A-CR | collision resistance of JCS + SHA-256, as the per-run outcome "no collision among the actions of this trace", and of the audit entry hash, as "no journal the adversary presented in this run yields a collision of the implementation's hash model `jH` with the anchored one" (RT7-1; `Audit.Model` no longer has a total-injectivity field; RT8-1: the collision predicate is `jH.Coll`, defined from the hash model, not a free label) | `FpNoCollision`, `JNoCollision`, `Audit.NoCollision` | IRREDUCIBLE: these are COLLISION-GAME assumptions, one per hash, both of the same shape (the run contains no collision). The theorem says nothing about an adversary that finds a hash collision (a run with a collision is outside its hypotheses); that case is reduced to the collision resistance of the hash, the probability that a bounded adversary wins the collision game. A degenerate hash loses the game outright: `Stack.length_chain_broken` (the length anchor read as a chain digest forces an explicit collision) |
 | A-OS | the OS kernel enforces the confinement primitives (Landlock ABI 3, seccomp, uids) | discharge of `Mediation` by PR #37 | IRREDUCIBLE |
 | A-ATOM | the spent store's `try_spend_at` (records + durable mark) is one linearizable transaction, also across processes that share the store | semantics of the `spend` step | LIMITING: open (TLA+/Loom, F3-persistence) |
 | A-DUR | the durable mark and the records survive a crash (fsync/rename for the file store, `synchronous=FULL` for sqlite) | `PersistOblig` in Rust | LIMITING: the model proves the rule; the Rust needs a durability proof or fault-injection evidence |
@@ -265,6 +290,7 @@ Only these assumptions remain. Items marked IRREDUCIBLE are on the owner's irred
 | RT6-1: length anchor passes a same-length rewrite | `TamperDetects` replaces `AnchorDetects` as `hD`; `Reach.rewrite`; hash-chain discharge with interior verification | `rt6_1_length_anchor_misses_rewrite_refuted`, `rewrite_blocked`, `log_written`, `without_tamper_detects`, `StackDischarge.hash_tamper_detects`, `Regressions.reg_rt6_1_*` |
 | `reg_rt5_1` weaker than the original trace | restated on RedTeam5's exact trace (`rt5Trace`), shown reachable on `refMarkI`; the crash variant is A-VOLATILE | `Regressions.reg_rt5_1_refused_call_ignored` |
 | RT7-1: `Audit.Model.inj` unsatisfiable at a finite hash | field removed; per-log `Audit.NoCollision`; hypothesis `TamperDetectsUpTo`; per-run `JNoCollision`; `Ev.tamper`; `Reach.insert` | `Audit.model_exists_sha256`, `StackDischarge.rt7_1_refuted`, `model_no_unauthorized_effect_sha256`, `hash_tamper_detects`, `no_tamper_event`, `without_anchor_insert`, `Regressions.reg_rt7_1_*` |
+| RT8-1: `jColl` a free field, so `TamperDetectsUpTo` held for the length anchor by definition (`lenT`) | field removed; `Impl.Hash`, `Impl.jH : JHash`; `Impl.jColl := jH.Coll` defined; hypothesis `hD : ChainAnchor I`; `chain_upto`, `JHash.coll_of_digest`; Discharge `journalJH`, `journal_chain_anchor` | `rt8_1_refuted`, `length_chain_coll`, `length_chain_broken`, `length_not_chain`, `lenC_chain`, `Regressions.reg_rt8_1_tamper_hypothesis_is_a_label` |
 | RedTeam1-4 stopped building | every attack restated and refuted in `Regressions.lean`, checked by CI and `assemble.py --check` | `Regressions.reg_*` |
 | "weakening breaks the proof" overclaimed | necessity counterexamples; the claim is softened for the rest | section 12b |
 

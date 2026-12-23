@@ -1,4 +1,4 @@
-# Status: F1/F2 stack spec (`formal/f1-stack`), revision 8
+# Status: F1/F2 stack spec (`formal/f1-stack`), revision 9
 
 Branch `formal/f1-stack`, based on `origin/rust/integrate` @ 4b6f03a (local, unpushed).
 Design, obligation table and assumption ledger: `design/f1-stack.md`. **A proof is valid only
@@ -20,7 +20,12 @@ discharge with interior verification; `reg_rt5_1` on the exact RedTeam5 trace; A
 fix pending on fix/pep-clock-floor). Revision 8 answers round 7, `rt/f1-stack` cdbd2e4
 (RT7-1 refuted: `Audit.Model.inj` removed, per-log `Audit.NoCollision`, hypothesis
 `TamperDetectsUpTo`, per-run `JNoCollision`, model instantiated at `Fin (2^256)`; `Reach.insert`;
-`demo_anchor` labelled a perfect-oracle anchor).
+`demo_anchor` labelled a perfect-oracle anchor). Revision 9 answers round 8, `rt/f1-stack`
+63f15c0 (RT8-1 refuted: the free field `jColl` is removed; `Impl` carries a hash model `jH`,
+`Impl.jColl := jH.Coll` is defined, the anchor hypothesis is `ChainAnchor I` (verification
+implies equal chain digests under `jH`); a length anchor is a chain digest only for a hash with
+an explicit collision, and then `JNoCollision` fails on RedTeam8's trace; `JNoCollision` is
+described as the collision-game assumption, the same shape as `FpNoCollision`).
 
 ## The theorem
 
@@ -30,7 +35,7 @@ fix pending on fix/pep-clock-floor). Revision 8 answers round 7, `rt/f1-stack` c
 theorem no_unauthorized_effect (I : Impl S)
     (hFdk : FdkOblig S I.fdk) (hAuth : AuthOblig S I.authEval I.leaf) (hK : KernelOblig I)
     (hP : PepOblig I) (hPer : PersistOblig I) (hFC : FailClosed I) (hX : ExecOblig I)
-    (hT : NoLateRemote I) (hD : TamperDetectsUpTo I.jAnchor I.jVerify I.jColl) (hM : Mediation I) (hCan : CanonOblig I) (hL : AuditOblig I) (hE : EufCma I) :
+    (hT : NoLateRemote I) (hD : ChainAnchor I) (hM : Mediation I) (hCan : CanonOblig I) (hL : AuditOblig I) (hE : EufCma I) :
     ∀ c, Reach I c → FpNoCollision I c.tr → JNoCollision I c.tr → NoUnauthorizedEffect I c
 ```
 
@@ -63,13 +68,13 @@ Alarm reading (E-F1-1 revised): `Stack.audited_or_alarm`, `Stack.alarm_survives_
 | `lean formal/stack/Stack.lean` (4.37.0 / 4.36.0) | 0 / 0 | 0 errors (warnings: deprecations, unused simp args) |
 | `lean formal/pep/PepDurable.lean` (4.37.0 / 4.36.0) | 0 / 0 | 0 errors |
 | `python formal/stack/assemble.py` then `lean formal/stack/Discharge.lean` (4.37.0 / 4.36.0) | 0 / 0 | 0 errors |
-| `lean formal/stack/Regressions.lean` (4.37.0 / 4.36.0) | 0 / 0 | 0 errors; 14 trailing `#print axioms`, all standard, 0 `sorryAx` (`reg_rt4_restart_double_grant`: no axioms) |
+| `lean formal/stack/Regressions.lean` (4.37.0 / 4.36.0) | 0 / 0 | 0 errors; 15 trailing `#print axioms` (incl. `reg_rt8_1_tamper_hypothesis_is_a_label`), all standard, 0 `sorryAx` (`reg_rt4_restart_double_grant`: no axioms) |
 | `python formal/stack/assemble.py --check` | 0 | `Discharge.lean is up to date`, `Regressions.lean is up to date` |
-| CI-equivalent axiom loop, Stack.lean (4.37.0 / 4.36.0) | 0 / 0 | 100 theorems, 100 printed, no non-standard axiom, 0 `sorryAx` |
-| Discharge.lean trailing `#print axioms` (4.37.0 / 4.36.0) | 0 / 0 | 14 printed, all standard (incl. `journal_tamper_detects`, `hash_tamper_detects`, `model_no_unauthorized_effect_sha256`, `rt7_1_refuted`), 0 `sorryAx` |
+| CI-equivalent axiom loop, Stack.lean (4.37.0 / 4.36.0) | 0 / 0 | 116 theorems, 116 printed, no non-standard axiom, 0 `sorryAx` |
+| Discharge.lean trailing `#print axioms` (4.37.0 / 4.36.0) | 0 / 0 | 16 printed, all standard (incl. `journal_chain_anchor`, `journalJH_coll_is_audit_coll`, `journal_tamper_detects`, `hash_tamper_detects`, `model_no_unauthorized_effect_sha256`, `rt7_1_refuted`), 0 `sorryAx` |
 | `#print axioms` of `clock_bound`, `clock_mono`, `rt5_1_no_refused_rollback` / `rt5_1_*_refuted`, `without_refused_mark_raise`, `without_anchor_detects` / `truncate_blocked` | 0 | `[propext, Classical.choice]` / `[propext, Classical.choice, Quot.sound]` / no axioms |
 | CI-equivalent axiom loop, PepDurable.lean (4.37.0) | 0 | 20 theorems, 20 printed, no non-standard axiom, 0 `sorryAx` |
-| `#print axioms Stack.no_unauthorized_effect` | 0 | 4.37.0: `[propext, Classical.choice]`; 4.36.0: `[propext]` |
+| `#print axioms Stack.no_unauthorized_effect` | 0 | `[propext, Classical.choice, Quot.sound]` on 4.37.0 and 4.36.0; `rt8_1_refuted`, `chain_upto`, `JHash.coll_of_digest`, `length_chain_coll`, `lenC_chain`: the same; `length_chain_broken`, `length_not_chain`: `[propext]` |
 | `#print axioms` of `resolution_possible`, `without_*` (6), `rt1_*`, `rt2_*`, `rt3_*` | 0 | `[propext, Classical.choice, Quot.sound]`; `audited_or_alarm`, `rt2_1_grant_before_expiry_at_caller_time`: `[propext, Classical.choice]`; `rt2_2_crash_kills_permit`: no axioms |
 | `#print axioms StackDischarge.rust_clock_admissible` (now the `clock` field of `pep_oblig`) | 0 | `[propext]` |
 | `#print axioms Stack.rt3_1_te_below_mark_refuted` / `rt3_1_clock_above_mark` | 0 | `[propext, Classical.choice, Quot.sound]` / no axioms |
@@ -80,7 +85,10 @@ Alarm reading (E-F1-1 revised): `Stack.audited_or_alarm`, `Stack.alarm_survives_
 | mutation: each of the 13 hypotheses, `FpNoCollision` and `JNoCollision`, weakened to `True` in turn | 1 (x15) | every mutant fails to prove (below) |
 
 No `axiom` declaration anywhere. EUF-CMA and collision resistance are hypotheses (`EufCma`,
-`FpNoCollision`).
+`FpNoCollision`, `JNoCollision`). `FpNoCollision` and `JNoCollision` are COLLISION-GAME
+assumptions of the same shape (the run contains no collision of the fingerprint hash, resp. of
+the journal hash model `jH`). The theorem says nothing about an adversary that finds a hash
+collision; that case is reduced to the collision resistance of the hash (ledger A-CR).
 
 Mutation output, first error per mutant (script `f1mut.py` in the scratch dir; it cuts
 Stack.lean before section 10b and replaces one binder by `True`):
@@ -94,7 +102,7 @@ weaken-to-True (hPer : PersistOblig I)                    exit=1 first_error=: A
 weaken-to-True (hFC : FailClosed I)                       exit=1 first_error=: Application type mismatch: The argument
 weaken-to-True (hX : ExecOblig I)                         exit=1 first_error=: Application type mismatch: The argument
 weaken-to-True (hT : NoLateRemote I)                      exit=1 first_error=: Application type mismatch: The argument
-weaken-to-True (hD : TamperDetectsUpTo I.jAnchor I.jVerify I.jColl)   exit=1 first_error=: Application type mismatch: The argument
+weaken-to-True (hD : ChainAnchor I)                       exit=1 first_error=: Application type mismatch: The argument
 weaken-to-True (hM : Mediation I)                         exit=1 first_error=: Function expected at
 weaken-to-True (hCan : CanonOblig I)                      exit=1 first_error=: Function expected at
 weaken-to-True (hL : AuditOblig I)                        exit=1 first_error=: Application type mismatch: The argument
@@ -141,7 +149,8 @@ Round 2 (RedTeam2.lean, 3bf213c):
 | RedTeam5 `rt5_1_refused_call_ignored` | REFUTED: `refMarkI` fails `PepOblig.vol_raise`; `Stack.rt5_1_refused_call_ignored_refuted`, `rt5_1_store_refusal_refuted`, `clock_bound`, `clock_mono`; necessity `without_refused_mark_raise`. Across a crash a call refused before the store leaves no mark (A-VOLATILE, assumed as Rust behaves) |
 | RedTeam6 `rt6_1_length_anchor_misses_rewrite` | REFUTED: `Stack.rt6_1_length_anchor_misses_rewrite_refuted` (length anchor fails `TamperDetects`; the rewritten journal fails the demo anchor; `log_written`), `rewrite_blocked`; necessity `without_tamper_detects`; discharge `StackDischarge.hash_tamper_detects` |
 | RedTeam7 `rt7_1_no_audit_model_over_finite_hash` | REFUTED: `Audit.model_exists_sha256`, `StackDischarge.rt7_1_refuted`, `model_no_unauthorized_effect_sha256` (the composed theorem at `Fin (2^256)`); `hash_tamper_detects` under the per-log `NoCollision`; per-run `JNoCollision`; `no_tamper_event`; `Reach.insert`, necessity `without_anchor_insert` |
-| all rounds 1-7 | restated against the current model and REFUTED in `formal/stack/Regressions.lean` (`Regressions.reg_*`, CI-checked, `assemble.py --check`) |
+| RedTeam8 `rt8_1_tamper_hypothesis_is_a_label`, `lenT_safe` | REFUTED: `lenT` no longer typechecks (no `jColl` field; `Impl.jColl := jH.Coll`); hypothesis `ChainAnchor`; `Stack.rt8_1_refuted`: a length anchor that is a chain digest makes every same-length rewrite a `jH` collision (`length_chain_coll`) and forces an explicit hash collision (`length_chain_broken`); no collision-free `jH` allows it (`length_not_chain`); on RedTeam8's trace over the constant hash `lenC`, `JNoCollision` fails, so the theorem does not speak about it; `Regressions.reg_rt8_1_tamper_hypothesis_is_a_label` |
+| all rounds 1-8 | restated against the current model and REFUTED in `formal/stack/Regressions.lean` (`Regressions.reg_*`, CI-checked, `assemble.py --check`) |
 | `rt2_2_effect_after_expiry` | DECIDED, not refuted (A-SYNC): `Stack.rt2_2_effect_after_mark_raise_in_semantics` (the trace is reachable and satisfies the property, with Authorized at the grant instant, clock 5 < 100); the permit cannot cross a crash (`Ev.crash ∉ s`, `rt2_2_crash_kills_permit`) |
 
 ## Per-obligation status
@@ -169,12 +178,14 @@ theorem.
 | `ExecOblig` | OPEN | none | none |
 | `CanonOblig` | OPEN | none | none |
 | `FpNoCollision` | HYPOTHESIS (A-CR) | none | none |
+| `JNoCollision` | HYPOTHESIS (A-CR), collision game for the journal hash model `jH` (same shape as `FpNoCollision`) | none | none |
+| `ChainAnchor` | DISCHARGED (model) | `StackDischarge.journal_chain_anchor` (anchor = chain digest of `journalJH M`) | `dos-audit` anchor verification (open) |
 | `Mediation` | ASSUMPTION (A-MED), not discharged: a restatement of PR #37's claim, kept explicit until #37 merges | none in this repo | PR #37 task/os-boundary f492d29: `Boundary.confined_permitted_not_world`, `confined_external_effects_via_pep(_r3)` (unmerged; not mechanically linked to Stack.lean) |
 | `AuditOblig` | DISCHARGED (model) | `StackDischarge.audit_oblig` | none (open) |
 
 ```yaml
 f1_stack:
-  revision: 8
+  revision: 9
   base: decision-os rust/integrate@4b6f03a
   top_theorem: Stack.no_unauthorized_effect
   layers:

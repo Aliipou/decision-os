@@ -88,7 +88,7 @@ theorem reg_rt2_1_stale_clock :
     (∀ c, Reach demoI c → ∀ pid d t f, Ev.spend pid d t f true ∈ c.tr → t < d.body.exp) :=
   ⟨without_pep_clock.2.2.2.1, rt2_1_stale_clock_refuted,
     fun c hr pid d t f hs => rt2_1_grant_before_expiry_at_caller_time demoI demo_kernel demo_pep
-      demo_persist demo_failclosed demo_exec rfl demo_anchor demo_audit demo_euf c hr (fun _ _ _ h => h)
+      demo_persist demo_failclosed demo_exec rfl demo_anchor demo_audit demo_euf c hr (jnc_inj _ demo_jinj _)
       pid d t f hs⟩
 
 /-- RT2-2 (DECIDED, ledger A-SYNC): an effect after a later call raised the mark above the
@@ -221,6 +221,25 @@ theorem reg_rt7_1_no_audit_model_over_finite_hash :
       ∀ c, Reach I c → JNoCollision I c.tr → ∀ j j', Ev.tamper j j' ∉ c.tr) :=
   ⟨Audit.model_exists_sha256, fun I hD => no_tamper_event I hD⟩
 
+/-! ### RedTeam8.lean -/
+
+/-- RT8-1: `RedTeam8.lenT` sets the field `jColl`, which no longer exists (`Impl.jColl` is
+    defined as the collision predicate of the hash model `jH`), so the red-team file does not
+    typecheck. Its claim, restated: a length anchor meets the top theorem's anchor hypothesis
+    `ChainAnchor` only if every same-length rewrite is a collision of `jH`, and never for a
+    collision-free `jH`; on RedTeam8's trace (effect, then a rewrite forging the audit entry)
+    over the degenerate constant hash `lenC`, `JNoCollision` fails, so the top theorem does not
+    apply to that trace: the attack is a won collision game, reduced to collision resistance. -/
+theorem reg_rt8_1_tamper_hypothesis_is_a_label :
+    (∀ I : Impl demoS, LengthAnchor I → ChainAnchor I →
+      ∀ l l', l' ≠ l → l'.length = l.length → I.jColl l l') ∧
+    (∀ I : Impl demoS, LengthAnchor I → I.jH.Inj → ¬ ChainAnchor I) ∧
+    ¬ ChainAnchor lenI ∧
+    ∃ c, Reach lenC c ∧ Ev.effect (7 : Nat) (some 1) ∈ c.tr ∧
+      (∃ j j', Ev.tamper j j' ∈ c.tr) ∧ lenC.lEntries c.log = [(1, 7)] ∧ c.recon = [] ∧
+      ¬ JNoCollision lenC c.tr :=
+  ⟨rt8_1_refuted.1, rt8_1_refuted.2.2.1, len_not_chain, rt8_1_refuted.2.2.2.2.2.2⟩
+
 end Regressions
 
 #print axioms Regressions.reg_rt1_expired_token
@@ -237,3 +256,4 @@ end Regressions
 #print axioms Regressions.reg_rt5_1_refused_call_ignored
 #print axioms Regressions.reg_rt6_1_length_anchor_misses_rewrite
 #print axioms Regressions.reg_rt7_1_no_audit_model_over_finite_hash
+#print axioms Regressions.reg_rt8_1_tamper_hypothesis_is_a_label
