@@ -1,0 +1,20 @@
+﻿cargo :     Blocking waiting for file lock on package cache
+At C:\Users\admin\AppData\Local\Temp\claude\s\061296348558\scratchpad\ef-env.ps1:10 char:25
++ function Invoke-Cargo { cargo +1.96.0-x86_64-pc-windows-gnu @args }
++                         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (    Blocking wa...n package cache:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+    Blocking waiting for file lock on package cache
+   Compiling dos-lincheck v0.1.0 (D:\dos-wt\methods-ef\crates\dos-lincheck)
+    Finished `test` profile [unoptimized] target(s) in 3.53s
+     Running tests\linearizability.rs (D:\dos-target-shared\methodsef\debug\deps\linearizability-3475c648850a45fe.exe)
+
+running 2 tests
+LIN-EVIDENCE backend=file fixed_exp=true histories=12 ops=1342 first=41 expired_refusals=718 purged=37 unavailable=0 verdict=all-linearizable
+test file_store_histories_are_linearizable ... ok
+LIN-EVIDENCE backend=file fixed_exp=false histories=12 ops=1356 first=47 expired_refusals=668 purged=30 unavailable=0 verdict=all-linearizable
+test file_store_histories_with_extends_are_linearizable ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 6.82s
+

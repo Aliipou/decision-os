@@ -1,0 +1,32 @@
+{
+  "workstream": "verif/methods-ef",
+  "registry_tasks": ["DOS-P01", "DOS-A05", "DOS-P02", "DOS-A06", "DOS-P03"],
+  "base_commit": "a88da63",
+  "base_branch": "origin/fix/pep-durable-clock",
+  "tools": {
+    "rustc": "1.96.0 (x86_64-pc-windows-gnu)",
+    "loom": "0.7.3",
+    "rusqlite": "0.43 (bundled SQLite)",
+    "os": "Windows 10 19045"
+  },
+  "results": {
+    "linearizability_threads": {"status": "pass", "histories": 72, "backends": ["file", "sqlite", "model"], "runs_per_config": 12},
+    "linearizability_processes": {"status": "pass", "rounds_per_backend": 4, "kills_per_backend": 4},
+    "checker_self_test": {"status": "pass", "check_then_set_rejected": "40/40", "lost_mark_rejected": "40/40", "hand_made": "10/10"},
+    "loom": {"status": "pass", "tests": 3, "preemption_bound": "none"},
+    "crash_matrix": {"status": "pass", "rows": 68, "abort_rows": 52, "error_rows": 16, "failing": 0},
+    "mutants": {"m1_rt4_purge_before_mark": "killed", "m2_sqlite_nonatomic_spend": "killed", "m3_pep_mark_load_store": "killed", "m4_pep_no_recheck": "killed"}
+  },
+  "findings": [
+    {"id": "F-EF-1", "severity": "S2", "kind": "availability, fail closed", "summary": "dos_pep intent entry field `kid` is reserved by dos_audit::FileSink; Pep over FileSink refuses every permitted call as audit_unavailable", "reproducer": "cargo test -p dos-lincheck --test pep_filesink_compat -- --ignored", "status": "open, escalated"}
+  ],
+  "classification": {
+    "proved": ["Loom: every interleaving of the modelled in-process program (PEP atomics + mutex-modelled store) satisfies the three assertions"],
+    "tested": ["linearizability of File/Sqlite stores on sampled histories", "crash safety P1-P4 at 34 points x 2 backends under the kill -9 model"],
+    "assumed": ["abort == kill -9 (OS buffers survive)", "system clock not stepped during process histories", "workload times below the wall ceiling"],
+    "unknown": ["power loss / unsynced page loss", "NFS and other filesystems", "Linux/macOS until CI runs"]
+  },
+  "ci_workflow": ".github/workflows/methods-ef.yml",
+  "ci_run_url": null,
+  "reviewed": false
+}

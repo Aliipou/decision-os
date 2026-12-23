@@ -1,0 +1,32 @@
+RT-4 reintroduced: purge deletes the markers BEFORE it raises the durable mark.
+Expected: crash_matrix rows file/Purge `file.purge.after_delete=abort@1|@2` FAIL (P4 and P2).
+--- a/crates/dos-store/src/file.rs
++++ b/crates/dos-store/src/file.rs
+@@ -120,13 +120,6 @@
+                 doomed.push(path);
+             }
+         }
+-        if let Some(l) = largest {
+-            // l < cutoff <= i64::MAX, so l + 1 does not overflow.
+-            let needed = l.saturating_add(1);
+-            if mark.is_none_or(|m| m < needed) {
+-                self.write_clock(needed)?;
+-            }
+-        }
+         fail_point!("file.purge.after_mark");
+         let mut removed = 0u64;
+         for path in &doomed {
+@@ -135,6 +128,13 @@
+             removed = removed.saturating_add(1);
+             changed = true;
+         }
++        if let Some(l) = largest {
++            // MUTANT: mark raised only after the deletes
++            let needed = l.saturating_add(1);
++            if mark.is_none_or(|m| m < needed) {
++                self.write_clock(needed)?;
++            }
++        }
+         if changed {
+             fsutil::sync_dir(&self.dir)?;
+         }

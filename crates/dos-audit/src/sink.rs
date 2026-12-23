@@ -310,8 +310,11 @@ impl FileSink {
             let written = (|| -> Result<(), StoreError> {
                 f.seek(SeekFrom::Start(len))
                     .map_err(|_| StoreError::Unavailable)?;
+                fail_point!("audit.append.before_write");
                 f.write_all(&line).map_err(|_| StoreError::Unavailable)?;
+                fail_point!("audit.append.after_write");
                 f.sync_all().map_err(|_| StoreError::Unavailable)?;
+                fail_point!("audit.append.after_fsync");
                 // Publish under the lock so heads reach the anchor in order.
                 if let Some(a) = &self.anchor {
                     a.publish(&Head {
@@ -319,6 +322,7 @@ impl FileSink {
                         entry_hash: receipt.entry_hash.clone(),
                     })?;
                 }
+                fail_point!("audit.append.after_publish");
                 Ok(())
             })();
             if let Err(e) = written {
