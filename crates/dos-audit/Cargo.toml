@@ -10,8 +10,14 @@ publish = false
 [lints]
 workspace = true
 
+[features]
+# Test-only crash/fault injection (DOS-P02, verif/methods-ef). Never enable in a shipped
+# build; dos-failpoint is inert without debug_assertions in any case.
+failpoints = ["dep:dos-failpoint"]
+
 [dependencies]
 dos-core = { path = "../dos-core" }
+dos-failpoint = { path = "../dos-failpoint", optional = true }
 sha2 = { version = "=0.10.9", default-features = false }
 
 [dev-dependencies]

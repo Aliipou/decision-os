@@ -6,6 +6,20 @@
 //! is the Python oracle's (hash of every field except `entry_hash`), so each side can
 //! verify the other's log (see `VerifyOptions::python_compat`).
 
+/// A named crash/fault boundary (DOS-P02). With the test-only `failpoints` feature an
+/// armed point aborts the process or makes the enclosing function return `Unavailable`;
+/// without the feature it expands to nothing.
+macro_rules! fail_point {
+    ($name:literal) => {
+        #[cfg(feature = "failpoints")]
+        {
+            if dos_failpoint::hit($name).is_err() {
+                return Err(dos_core::store::StoreError::Unavailable);
+            }
+        }
+    };
+}
+
 mod anchor;
 pub mod cli;
 mod entry;

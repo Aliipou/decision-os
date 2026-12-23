@@ -1,0 +1,11 @@
+﻿cargo :     Finished `test` profile [unoptimized] target(s) in 0.66s
+At C:\Users\admin\AppData\Local\Temp\claude\s\061296348558\scratchpad\ef-env.ps1:10 char:25
++ function Invoke-Cargo { cargo +1.96.0-x86_64-pc-windows-gnu @args }
++                         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (    Finished `t...get(s) in 0.66s:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+     Running tests\lin_procs.rs (D:\dos-target-shared\methodsef\debug\deps\lin_procs-bf7f0a3e31443b80.exe)
+LIN-PROC-EVIDENCE backend=file rounds=4 processes_per_round=4(+1 restart) ops=480 pending_after_kill=4 first=10
+LIN-PROC-EVIDENCE backend=sqlite rounds=4 processes_per_round=4(+1 restart) ops=465 pending_after_kill=4 first=12
+lin_procs: ok

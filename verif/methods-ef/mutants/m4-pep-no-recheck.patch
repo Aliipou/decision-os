@@ -1,0 +1,15 @@
+Re-check at the raised mark removed (RV42 / S3): Pep::execute no longer re-runs the
+checks at the mark the spend returned.
+Expected: loom test recheck_at_the_raised_mark FAILS.
+--- a/crates/dos-pep/src/lib.rs
++++ b/crates/dos-pep/src/lib.rs
+@@ -177,7 +177,8 @@
+                     && at.high_water > now
+                     && at.high_water < checked.expires_at =>
+             {
+-                check::run(self.keys, self.revocations, req, at.high_water).err()
++                let _ = at; // MUTANT: no re-check at the raised mark
++                None
+             }
+             _ => None,
+         };

@@ -242,7 +242,9 @@ impl SqliteSpentStore {
         let n = tx
             .execute("DELETE FROM spent WHERE expires_at < ?1", params![cutoff])
             .map_err(u)?;
+        fail_point!("sqlite.purge.before_commit");
         tx.commit().map_err(u)?;
+        fail_point!("sqlite.purge.after_commit");
         Ok(u64::try_from(n).unwrap_or(u64::MAX))
     }
 }
@@ -302,7 +304,9 @@ impl SpentStore for SqliteSpentStore {
             }
         };
         self.still_present()?;
+        fail_point!("sqlite.spend.before_commit");
         tx.commit().map_err(u)?;
+        fail_point!("sqlite.spend.after_commit");
         Ok(SpendAt { spend, high_water })
     }
 

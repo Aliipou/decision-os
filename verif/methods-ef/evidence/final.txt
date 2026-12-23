@@ -1,0 +1,9 @@
+﻿dos-failpoint exit=0
+dos-store exit=0
+dos-pep exit=0
+dos-lincheck exit=0
+clippy exit=101
+clippy (dos-failpoint, dos-lincheck, all targets, -D warnings, after renaming Rng::next) exit=0
+clippy (dos-store, dos-audit, dos-pep, all targets, failpoints on, -D warnings) exit=0
+cargo test -p dos-audit --features failpoints exit=0
+rustfmt --check on modified lib.rs files exit=0

@@ -142,6 +142,7 @@ The benchmark program is a throwaway outside the repo. It is not committed.
 | Workflows | n/a | 11 | all green on `ecb093b` except supply chain |
 | Red-team rounds | each crate | 8 findings files | none yet on store, exec, llm, ui, cli |
 | Verifier rounds | each crate | 0 | not started |
+| Spent store / PEP concurrency and crashes (verif/methods-ef) | linearizable, crash-safe, Loom-clean, mutants killed | WGL checker (threads + killed processes), Loom 3 models, 68-row crash matrix, 4 mutants | all green locally on Windows; CI `methods-ef.yml` pending; F-EF-1 open (ESCALATION.md) |
 
 ## 5. Conformance vectors
 

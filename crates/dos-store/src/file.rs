@@ -127,9 +127,11 @@ impl FileSpentStore {
                 self.write_clock(needed)?;
             }
         }
+        fail_point!("file.purge.after_mark");
         let mut removed = 0u64;
         for path in &doomed {
             remove_if_present(path)?;
+            fail_point!("file.purge.after_delete");
             removed = removed.saturating_add(1);
             changed = true;
         }
@@ -178,10 +180,14 @@ impl FileSpentStore {
             .join(format!("{TMP_PREFIX}clock-{}-{n}", std::process::id()));
         let result = (|| {
             let mut f = create_exclusive(&tmp).map_err(|_| U)?;
+            fail_point!("file.clock.tmp_created");
             f.write_all(clock_content(mark).as_bytes()).map_err(|_| U)?;
+            fail_point!("file.clock.tmp_written");
             f.sync_all().map_err(|_| U)?;
             drop(f);
+            fail_point!("file.clock.before_rename");
             rename_retrying(&tmp, &self.clock_path(), self.options.lock_timeout)?;
+            fail_point!("file.clock.after_rename");
             fsutil::sync_dir(&self.dir)
         })();
         if result.is_err() {
@@ -210,12 +216,16 @@ impl FileSpentStore {
 
     /// Write the content of a marker we just created exclusively, make it durable.
     fn finish_first(&self, mut f: File, expires_at_unix_ms: i64) -> Result<Spend, StoreError> {
+        fail_point!("file.spend.after_create");
         f.write_all(content(expires_at_unix_ms).as_bytes())
             .map_err(|_| U)?;
+        fail_point!("file.spend.after_write");
         f.sync_all().map_err(|_| U)?;
         drop(f);
+        fail_point!("file.spend.after_fsync");
         fsutil::sync_dir(&self.dir)?;
         self.check_identity()?;
+        fail_point!("file.spend.after_commit");
         Ok(Spend::First)
     }
 
@@ -231,6 +241,7 @@ impl FileSpentStore {
                 .map_err(|_| U)?;
             f.sync_all().map_err(|_| U)?;
             drop(f);
+            fail_point!("file.extend.before_rename");
             fs::rename(&tmp, marker).map_err(|_| U)?;
             fsutil::sync_dir(&self.dir)
         })();
@@ -317,6 +328,7 @@ impl SpentStore for FileSpentStore {
         if mark != Some(high_water) {
             self.write_clock(high_water)?;
         }
+        fail_point!("file.spend_at.after_mark");
         if high_water >= expires_at_unix_ms {
             return Ok(SpendAt {
                 spend: Spend::AlreadySpent,

@@ -1,0 +1,2015 @@
+﻿cargo :    Compiling dos-store v0.1.0 (D:\dos-wt\methods-ef\crates\dos-store)
+At C:\Users\admin\AppData\Local\Temp\claude\s\061296348558\scratchpad\ef-env.ps1:10 char:25
++ function Invoke-Cargo { cargo +1.96.0-x86_64-pc-windows-gnu @args }
++                         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (   Compiling do...ates\dos-store):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+   Compiling dos-lincheck v0.1.0 (D:\dos-wt\methods-ef\crates\dos-lincheck)
+    Finished `test` profile [unoptimized] target(s) in 11.11s
+     Running tests\linearizability.rs (D:\dos-target-shared\methodsef\debug\deps\linearizability-3475c648850a45fe.exe)
+
+running 1 test
+
+thread 'sqlite_store_histories_are_linearizable' (2400) panicked at crates\dos-lincheck\tests\linearizability.rs:101:9:
+sqlite seed 0: NOT LINEARIZABLE: longest prefix 16 of 117 ops; spec state after it: State { mark: Some(1171), spent: 
+{0: 1150, 1: 1300, 2: 1450, 3: 1600} }
+  blocked #5 client 3 SpendAt { token: 1, exp: 1300, now: 940 } recorded Some((54, Spend { first: true, high_water: 
+1287 })), spec says Spend { first: false, high_water: 1171 }
+  blocked #7 client 2 SpendAt { token: 2, exp: 1450, now: 962 } recorded Some((32, Spend { first: true, high_water: 
+1171 })), spec says Spend { first: false, high_water: 1171 }
+
+history: [
+    Entry {
+        client: 2,
+        op: HighWater,
+        call: 0,
+        ret: Some(
+            (
+                4,
+                Mark(
+                    None,
+                ),
+            ),
+        ),
+    },
+    Entry {
+        client: 3,
+        op: Purge {
+            now: 961,
+        },
+        call: 1,
+        ret: Some(
+            (
+                6,
+                Purged(
+                    0,
+                ),
+            ),
+        ),
+    },
+    Entry {
+        client: 0,
+        op: Purge {
+            now: 975,
+        },
+        call: 2,
+        ret: Some(
+            (
+                8,
+                Purged(
+                    0,
+                ),
+            ),
+        ),
+    },
+    Entry {
+        client: 1,
+        op: SpendAt {
+            token: 2,
+            exp: 1450,
+            now: 916,
+        },
+        call: 3,
+        ret: Some(
+            (
+                18,
+                Spend {
+                    first: true,
+                    high_water: 1171,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 2,
+        op: SpendAt {
+            token: 3,
+            exp: 1600,
+            now: 1013,
+        },
+        call: 5,
+        ret: Some(
+            (
+                10,
+                Spend {
+                    first: true,
+                    high_water: 1013,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 3,
+        op: SpendAt {
+            token: 1,
+            exp: 1300,
+            now: 940,
+        },
+        call: 7,
+        ret: Some(
+            (
+                54,
+                Spend {
+                    first: true,
+                    high_water: 1287,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 0,
+        op: SpendAt {
+            token: 0,
+            exp: 1150,
+            now: 1031,
+        },
+        call: 9,
+        ret: Some(
+            (
+                12,
+                Spend {
+                    first: true,
+                    high_water: 1031,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 2,
+        op: SpendAt {
+            token: 2,
+            exp: 1450,
+            now: 962,
+        },
+        call: 11,
+        ret: Some(
+            (
+                32,
+                Spend {
+                    first: true,
+                    high_water: 1171,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 0,
+        op: SpendAt {
+            token: 3,
+            exp: 1600,
+            now: 1171,
+        },
+        call: 13,
+        ret: Some(
+            (
+                14,
+                Spend {
+                    first: false,
+                    high_water: 1171,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 0,
+        op: HighWater,
+        call: 15,
+        ret: Some(
+            (
+                16,
+                Mark(
+                    Some(
+                        1171,
+                    ),
+                ),
+            ),
+        ),
+    },
+    Entry {
+        client: 0,
+        op: SpendAt {
+            token: 3,
+            exp: 1600,
+            now: 1028,
+        },
+        call: 17,
+        ret: Some(
+            (
+                26,
+                Spend {
+                    first: false,
+                    high_water: 1171,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 1,
+        op: HighWater,
+        call: 19,
+        ret: Some(
+            (
+                20,
+                Mark(
+                    Some(
+                        1171,
+                    ),
+                ),
+            ),
+        ),
+    },
+    Entry {
+        client: 1,
+        op: HighWater,
+        call: 21,
+        ret: Some(
+            (
+                22,
+                Mark(
+                    Some(
+                        1171,
+                    ),
+                ),
+            ),
+        ),
+    },
+    Entry {
+        client: 1,
+        op: Purge {
+            now: 1119,
+        },
+        call: 23,
+        ret: Some(
+            (
+                24,
+                Purged(
+                    0,
+                ),
+            ),
+        ),
+    },
+    Entry {
+        client: 1,
+        op: SpendAt {
+            token: 2,
+            exp: 1450,
+            now: 1158,
+        },
+        call: 25,
+        ret: Some(
+            (
+                28,
+                Spend {
+                    first: false,
+                    high_water: 1171,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 0,
+        op: SpendAt {
+            token: 3,
+            exp: 1600,
+            now: 1127,
+        },
+        call: 27,
+        ret: Some(
+            (
+                34,
+                Spend {
+                    first: false,
+                    high_water: 1171,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 1,
+        op: HighWater,
+        call: 29,
+        ret: Some(
+            (
+                30,
+                Mark(
+                    Some(
+                        1171,
+                    ),
+                ),
+            ),
+        ),
+    },
+    Entry {
+        client: 1,
+        op: SpendAt {
+            token: 1,
+            exp: 1300,
+            now: 1098,
+        },
+        call: 31,
+        ret: Some(
+            (
+                36,
+                Spend {
+                    first: true,
+                    high_water: 1171,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 2,
+        op: SpendAt {
+            token: 3,
+            exp: 1600,
+            now: 1115,
+        },
+        call: 33,
+        ret: Some(
+            (
+                46,
+                Spend {
+                    first: false,
+                    high_water: 1261,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 0,
+        op: SpendAt {
+            token: 1,
+            exp: 1300,
+            now: 1261,
+        },
+        call: 35,
+        ret: Some(
+            (
+                38,
+                Spend {
+                    first: true,
+                    high_water: 1261,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 1,
+        op: SpendAt {
+            token: 3,
+            exp: 1600,
+            now: 1224,
+        },
+        call: 37,
+        ret: Some(
+            (
+                42,
+                Spend {
+                    first: false,
+                    high_water: 1261,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 0,
+        op: HighWater,
+        call: 39,
+        ret: Some(
+            (
+                40,
+                Mark(
+                    Some(
+                        1261,
+                    ),
+                ),
+            ),
+        ),
+    },
+    Entry {
+        client: 0,
+        op: SpendAt {
+            token: 3,
+            exp: 1600,
+            now: 1140,
+        },
+        call: 41,
+        ret: Some(
+            (
+                48,
+                Spend {
+                    first: false,
+                    high_water: 1261,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 1,
+        op: HighWater,
+        call: 43,
+        ret: Some(
+            (
+                44,
+                Mark(
+                    Some(
+                        1261,
+                    ),
+                ),
+            ),
+        ),
+    },
+    Entry {
+        client: 1,
+        op: SpendAt {
+            token: 0,
+            exp: 1150,
+            now: 1287,
+        },
+        call: 45,
+        ret: Some(
+            (
+                52,
+                Spend {
+                    first: false,
+                    high_water: 1287,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 2,
+        op: SpendAt {
+            token: 2,
+            exp: 1450,
+            now: 1160,
+        },
+        call: 47,
+        ret: Some(
+            (
+                72,
+                Spend {
+                    first: false,
+                    high_water: 1343,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 0,
+        op: HighWater,
+        call: 49,
+        ret: Some(
+            (
+                50,
+                Mark(
+                    Some(
+                        1261,
+                    ),
+                ),
+            ),
+        ),
+    },
+    Entry {
+        client: 0,
+        op: SpendAt {
+            token: 3,
+            exp: 1600,
+            now: 1343,
+        },
+        call: 51,
+        ret: Some(
+            (
+                56,
+                Spend {
+                    first: false,
+                    high_water: 1343,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 1,
+        op: SpendAt {
+            token: 1,
+            exp: 1300,
+            now: 1333,
+        },
+        call: 53,
+        ret: Some(
+            (
+                62,
+                Spend {
+                    first: false,
+                    high_water: 1343,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 3,
+        op: SpendAt {
+            token: 3,
+            exp: 1600,
+            now: 1148,
+        },
+        call: 55,
+        ret: Some(
+            (
+                60,
+                Spend {
+                    first: false,
+                    high_water: 1343,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 0,
+        op: Purge {
+            now: 1364,
+        },
+        call: 57,
+        ret: Some(
+            (
+                58,
+                Purged(
+                    2,
+                ),
+            ),
+        ),
+    },
+    Entry {
+        client: 0,
+        op: SpendAt {
+            token: 3,
+            exp: 1600,
+            now: 1262,
+        },
+        call: 59,
+        ret: Some(
+            (
+                74,
+                Spend {
+                    first: false,
+                    high_water: 1343,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 3,
+        op: SpendAt {
+            token: 3,
+            exp: 1600,
+            now: 1015,
+        },
+        call: 61,
+        ret: Some(
+            (
+                76,
+                Spend {
+                    first: false,
+                    high_water: 1343,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 1,
+        op: Purge {
+            now: 1326,
+        },
+        call: 63,
+        ret: Some(
+            (
+                64,
+                Purged(
+                    0,
+                ),
+            ),
+        ),
+    },
+    Entry {
+        client: 1,
+        op: HighWater,
+        call: 65,
+        ret: Some(
+            (
+                66,
+                Mark(
+                    Some(
+                        1343,
+                    ),
+                ),
+            ),
+        ),
+    },
+    Entry {
+        client: 1,
+        op: HighWater,
+        call: 67,
+        ret: Some(
+            (
+                68,
+                Mark(
+                    Some(
+                        1343,
+                    ),
+                ),
+            ),
+        ),
+    },
+    Entry {
+        client: 1,
+        op: HighWater,
+        call: 69,
+        ret: Some(
+            (
+                70,
+                Mark(
+                    Some(
+                        1343,
+                    ),
+                ),
+            ),
+        ),
+    },
+    Entry {
+        client: 1,
+        op: SpendAt {
+            token: 3,
+            exp: 1600,
+            now: 1443,
+        },
+        call: 71,
+        ret: Some(
+            (
+                78,
+                Spend {
+                    first: false,
+                    high_water: 1443,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 2,
+        op: SpendAt {
+            token: 0,
+            exp: 1150,
+            now: 1186,
+        },
+        call: 73,
+        ret: Some(
+            (
+                86,
+                Spend {
+                    first: false,
+                    high_water: 1488,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 0,
+        op: SpendAt {
+            token: 0,
+            exp: 1150,
+            now: 1416,
+        },
+        call: 75,
+        ret: Some(
+            (
+                84,
+                Spend {
+                    first: false,
+                    high_water: 1488,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 3,
+        op: SpendAt {
+            token: 1,
+            exp: 1300,
+            now: 1018,
+        },
+        call: 77,
+        ret: Some(
+            (
+                80,
+                Spend {
+                    first: false,
+                    high_water: 1443,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 1,
+        op: SpendAt {
+            token: 2,
+            exp: 1450,
+            now: 1488,
+        },
+        call: 79,
+        ret: Some(
+            (
+                82,
+                Spend {
+                    first: false,
+                    high_water: 1488,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 3,
+        op: SpendAt {
+            token: 3,
+            exp: 1600,
+            now: 1058,
+        },
+        call: 81,
+        ret: Some(
+            (
+                88,
+                Spend {
+                    first: false,
+                    high_water: 1488,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 1,
+        op: SpendAt {
+            token: 2,
+            exp: 1450,
+            now: 1456,
+        },
+        call: 83,
+        ret: Some(
+            (
+                90,
+                Spend {
+                    first: false,
+                    high_water: 1488,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 0,
+        op: SpendAt {
+            token: 3,
+            exp: 1600,
+            now: 1385,
+        },
+        call: 85,
+        ret: Some(
+            (
+                92,
+                Spend {
+                    first: false,
+                    high_water: 1488,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 2,
+        op: SpendAt {
+            token: 1,
+            exp: 1300,
+            now: 1068,
+        },
+        call: 87,
+        ret: Some(
+            (
+                94,
+                Spend {
+                    first: false,
+                    high_water: 1488,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 3,
+        op: SpendAt {
+            token: 2,
+            exp: 1450,
+            now: 1173,
+        },
+        call: 89,
+        ret: Some(
+            (
+                104,
+                Spend {
+                    first: false,
+                    high_water: 1488,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 1,
+        op: SpendAt {
+            token: 0,
+            exp: 1150,
+            now: 1426,
+        },
+        call: 91,
+        ret: Some(
+            (
+                106,
+                Spend {
+                    first: false,
+                    high_water: 1488,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 0,
+        op: SpendAt {
+            token: 2,
+            exp: 1450,
+            now: 1369,
+        },
+        call: 93,
+        ret: Some(
+            (
+                110,
+                Spend {
+                    first: false,
+                    high_water: 1488,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 2,
+        op: HighWater,
+        call: 95,
+        ret: Some(
+            (
+                96,
+                Mark(
+                    Some(
+                        1488,
+                    ),
+                ),
+            ),
+        ),
+    },
+    Entry {
+        client: 2,
+        op: Purge {
+            now: 1101,
+        },
+        call: 97,
+        ret: Some(
+            (
+                98,
+                Purged(
+                    0,
+                ),
+            ),
+        ),
+    },
+    Entry {
+        client: 2,
+        op: Purge {
+            now: 1151,
+        },
+        call: 99,
+        ret: Some(
+            (
+                100,
+                Purged(
+                    0,
+                ),
+            ),
+        ),
+    },
+    Entry {
+        client: 2,
+        op: Purge {
+            now: 1257,
+        },
+        call: 101,
+        ret: Some(
+            (
+                102,
+                Purged(
+                    0,
+                ),
+            ),
+        ),
+    },
+    Entry {
+        client: 2,
+        op: SpendAt {
+            token: 1,
+            exp: 1300,
+            now: 1236,
+        },
+        call: 103,
+        ret: Some(
+            (
+                114,
+                Spend {
+                    first: false,
+                    high_water: 1488,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 3,
+        op: SpendAt {
+            token: 0,
+            exp: 1150,
+            now: 1082,
+        },
+        call: 105,
+        ret: Some(
+            (
+                118,
+                Spend {
+                    first: false,
+                    high_water: 1488,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 1,
+        op: Purge {
+            now: 1398,
+        },
+        call: 107,
+        ret: Some(
+            (
+                108,
+                Purged(
+                    0,
+                ),
+            ),
+        ),
+    },
+    Entry {
+        client: 1,
+        op: SpendAt {
+            token: 2,
+            exp: 1450,
+            now: 1531,
+        },
+        call: 109,
+        ret: Some(
+            (
+                120,
+                Spend {
+                    first: false,
+                    high_water: 1531,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 0,
+        op: HighWater,
+        call: 111,
+        ret: Some(
+            (
+                112,
+                Mark(
+                    Some(
+                        1488,
+                    ),
+                ),
+            ),
+        ),
+    },
+    Entry {
+        client: 0,
+        op: SpendAt {
+            token: 2,
+            exp: 1450,
+            now: 1403,
+        },
+        call: 113,
+        ret: Some(
+            (
+                130,
+                Spend {
+                    first: false,
+                    high_water: 1555,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 2,
+        op: Purge {
+            now: 1238,
+        },
+        call: 115,
+        ret: Some(
+            (
+                116,
+                Purged(
+                    0,
+                ),
+            ),
+        ),
+    },
+    Entry {
+        client: 2,
+        op: SpendAt {
+            token: 1,
+            exp: 1300,
+            now: 1319,
+        },
+        call: 117,
+        ret: Some(
+            (
+                128,
+                Spend {
+                    first: false,
+                    high_water: 1555,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 3,
+        op: SpendAt {
+            token: 1,
+            exp: 1300,
+            now: 1273,
+        },
+        call: 119,
+        ret: Some(
+            (
+                126,
+                Spend {
+                    first: false,
+                    high_water: 1555,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 1,
+        op: HighWater,
+        call: 121,
+        ret: Some(
+            (
+                122,
+                Mark(
+                    Some(
+                        1531,
+                    ),
+                ),
+            ),
+        ),
+    },
+    Entry {
+        client: 1,
+        op: SpendAt {
+            token: 1,
+            exp: 1300,
+            now: 1555,
+        },
+        call: 123,
+        ret: Some(
+            (
+                124,
+                Spend {
+                    first: false,
+                    high_water: 1555,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 1,
+        op: SpendAt {
+            token: 2,
+            exp: 1450,
+            now: 1533,
+        },
+        call: 125,
+        ret: Some(
+            (
+                134,
+                Spend {
+                    first: false,
+                    high_water: 1555,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 3,
+        op: SpendAt {
+            token: 0,
+            exp: 1150,
+            now: 1314,
+        },
+        call: 127,
+        ret: Some(
+            (
+                136,
+                Spend {
+                    first: false,
+                    high_water: 1555,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 2,
+        op: SpendAt {
+            token: 3,
+            exp: 1600,
+            now: 1261,
+        },
+        call: 129,
+        ret: Some(
+            (
+                138,
+                Spend {
+                    first: false,
+                    high_water: 1555,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 0,
+        op: Purge {
+            now: 1388,
+        },
+        call: 131,
+        ret: Some(
+            (
+                132,
+                Purged(
+                    0,
+                ),
+            ),
+        ),
+    },
+    Entry {
+        client: 0,
+        op: SpendAt {
+            token: 1,
+            exp: 1300,
+            now: 1589,
+        },
+        call: 133,
+        ret: Some(
+            (
+                142,
+                Spend {
+                    first: false,
+                    high_water: 1589,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 1,
+        op: SpendAt {
+            token: 1,
+            exp: 1300,
+            now: 1661,
+        },
+        call: 135,
+        ret: Some(
+            (
+                148,
+                Spend {
+                    first: false,
+                    high_water: 1661,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 3,
+        op: SpendAt {
+            token: 1,
+            exp: 1300,
+            now: 1225,
+        },
+        call: 137,
+        ret: Some(
+            (
+                150,
+                Spend {
+                    first: false,
+                    high_water: 1661,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 2,
+        op: Purge {
+            now: 1396,
+        },
+        call: 139,
+        ret: Some(
+            (
+                140,
+                Purged(
+                    0,
+                ),
+            ),
+        ),
+    },
+    Entry {
+        client: 2,
+        op: SpendAt {
+            token: 3,
+            exp: 1600,
+            now: 1344,
+        },
+        call: 141,
+        ret: Some(
+            (
+                152,
+                Spend {
+                    first: false,
+                    high_water: 1661,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 0,
+        op: Purge {
+            now: 1500,
+        },
+        call: 143,
+        ret: Some(
+            (
+                144,
+                Purged(
+                    1,
+                ),
+            ),
+        ),
+    },
+    Entry {
+        client: 0,
+        op: HighWater,
+        call: 145,
+        ret: Some(
+            (
+                146,
+                Mark(
+                    Some(
+                        1589,
+                    ),
+                ),
+            ),
+        ),
+    },
+    Entry {
+        client: 0,
+        op: SpendAt {
+            token: 0,
+            exp: 1150,
+            now: 1594,
+        },
+        call: 147,
+        ret: Some(
+            (
+                158,
+                Spend {
+                    first: false,
+                    high_water: 1661,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 1,
+        op: SpendAt {
+            token: 0,
+            exp: 1150,
+            now: 1598,
+        },
+        call: 149,
+        ret: Some(
+            (
+                160,
+                Spend {
+                    first: false,
+                    high_water: 1661,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 3,
+        op: SpendAt {
+            token: 3,
+            exp: 1600,
+            now: 1189,
+        },
+        call: 151,
+        ret: Some(
+            (
+                162,
+                Spend {
+                    first: false,
+                    high_water: 1661,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 2,
+        op: HighWater,
+        call: 153,
+        ret: Some(
+            (
+                154,
+                Mark(
+                    Some(
+                        1661,
+                    ),
+                ),
+            ),
+        ),
+    },
+    Entry {
+        client: 2,
+        op: Purge {
+            now: 1537,
+        },
+        call: 155,
+        ret: Some(
+            (
+                156,
+                Purged(
+                    0,
+                ),
+            ),
+        ),
+    },
+    Entry {
+        client: 2,
+        op: SpendAt {
+            token: 0,
+            exp: 1150,
+            now: 1469,
+        },
+        call: 157,
+        ret: Some(
+            (
+                168,
+                Spend {
+                    first: false,
+                    high_water: 1661,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 0,
+        op: SpendAt {
+            token: 2,
+            exp: 1450,
+            now: 1651,
+        },
+        call: 159,
+        ret: Some(
+            (
+                170,
+                Spend {
+                    first: false,
+                    high_water: 1661,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 1,
+        op: SpendAt {
+            token: 0,
+            exp: 1150,
+            now: 1699,
+        },
+        call: 161,
+        ret: Some(
+            (
+                174,
+                Spend {
+                    first: false,
+                    high_water: 1699,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 3,
+        op: Purge {
+            now: 1220,
+        },
+        call: 163,
+        ret: Some(
+            (
+                164,
+                Purged(
+                    0,
+                ),
+            ),
+        ),
+    },
+    Entry {
+        client: 3,
+        op: HighWater,
+        call: 165,
+        ret: Some(
+            (
+                166,
+                Mark(
+                    Some(
+                        1661,
+                    ),
+                ),
+            ),
+        ),
+    },
+    Entry {
+        client: 3,
+        op: SpendAt {
+            token: 1,
+            exp: 1300,
+            now: 1320,
+        },
+        call: 167,
+        ret: Some(
+            (
+                178,
+                Spend {
+                    first: false,
+                    high_water: 1699,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 2,
+        op: SpendAt {
+            token: 2,
+            exp: 1450,
+            now: 1538,
+        },
+        call: 169,
+        ret: Some(
+            (
+                180,
+                Spend {
+                    first: false,
+                    high_water: 1699,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 0,
+        op: HighWater,
+        call: 171,
+        ret: Some(
+            (
+                172,
+                Mark(
+                    Some(
+                        1661,
+                    ),
+                ),
+            ),
+        ),
+    },
+    Entry {
+        client: 0,
+        op: SpendAt {
+            token: 0,
+            exp: 1150,
+            now: 1571,
+        },
+        call: 173,
+        ret: Some(
+            (
+                182,
+                Spend {
+                    first: false,
+                    high_water: 1699,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 1,
+        op: HighWater,
+        call: 175,
+        ret: Some(
+            (
+                176,
+                Mark(
+                    Some(
+                        1699,
+                    ),
+                ),
+            ),
+        ),
+    },
+    Entry {
+        client: 1,
+        op: SpendAt {
+            token: 0,
+            exp: 1150,
+            now: 1633,
+        },
+        call: 177,
+        ret: Some(
+            (
+                186,
+                Spend {
+                    first: false,
+                    high_water: 1699,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 3,
+        op: SpendAt {
+            token: 0,
+            exp: 1150,
+            now: 1384,
+        },
+        call: 179,
+        ret: Some(
+            (
+                187,
+                Spend {
+                    first: false,
+                    high_water: 1699,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 2,
+        op: SpendAt {
+            token: 2,
+            exp: 1450,
+            now: 1599,
+        },
+        call: 181,
+        ret: Some(
+            (
+                189,
+                Spend {
+                    first: false,
+                    high_water: 1699,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 0,
+        op: HighWater,
+        call: 183,
+        ret: Some(
+            (
+                184,
+                Mark(
+                    Some(
+                        1699,
+                    ),
+                ),
+            ),
+        ),
+    },
+    Entry {
+        client: 0,
+        op: SpendAt {
+            token: 2,
+            exp: 1450,
+            now: 1710,
+        },
+        call: 185,
+        ret: Some(
+            (
+                191,
+                Spend {
+                    first: false,
+                    high_water: 1710,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 3,
+        op: SpendAt {
+            token: 0,
+            exp: 1150,
+            now: 1320,
+        },
+        call: 188,
+        ret: Some(
+            (
+                198,
+                Spend {
+                    first: false,
+                    high_water: 1710,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 2,
+        op: SpendAt {
+            token: 2,
+            exp: 1450,
+            now: 1615,
+        },
+        call: 190,
+        ret: Some(
+            (
+                194,
+                Spend {
+                    first: false,
+                    high_water: 1710,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 0,
+        op: SpendAt {
+            token: 1,
+            exp: 1300,
+            now: 1676,
+        },
+        call: 192,
+        ret: Some(
+            (
+                193,
+                Spend {
+                    first: false,
+                    high_water: 1710,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 2,
+        op: HighWater,
+        call: 195,
+        ret: Some(
+            (
+                196,
+                Mark(
+                    Some(
+                        1710,
+                    ),
+                ),
+            ),
+        ),
+    },
+    Entry {
+        client: 2,
+        op: SpendAt {
+            token: 3,
+            exp: 1600,
+            now: 1517,
+        },
+        call: 197,
+        ret: Some(
+            (
+                202,
+                Spend {
+                    first: false,
+                    high_water: 1710,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 3,
+        op: HighWater,
+        call: 199,
+        ret: Some(
+            (
+                200,
+test sqlite_store_histories_are_linearizable ... FAILED
+
+failures:
+
+failures:
+    sqlite_store_histories_are_linearizable
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 7 filtered out; finished in 1.42s
+
+                Mark(
+                    Some(
+                        1710,
+                    ),
+                ),
+            ),
+        ),
+    },
+    Entry {
+        client: 3,
+        op: SpendAt {
+            token: 3,
+            exp: 1600,
+            now: 1539,
+        },
+        call: 201,
+        ret: Some(
+            (
+                204,
+                Spend {
+                    first: false,
+                    high_water: 1710,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 2,
+        op: SpendAt {
+            token: 3,
+            exp: 1600,
+            now: 1548,
+        },
+        call: 203,
+        ret: Some(
+            (
+                210,
+                Spend {
+                    first: false,
+                    high_water: 1710,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 3,
+        op: HighWater,
+        call: 205,
+        ret: Some(
+            (
+                206,
+                Mark(
+                    Some(
+                        1710,
+                    ),
+                ),
+            ),
+        ),
+    },
+    Entry {
+        client: 3,
+        op: HighWater,
+        call: 207,
+        ret: Some(
+            (
+                208,
+                Mark(
+                    Some(
+                        1710,
+                    ),
+                ),
+            ),
+        ),
+    },
+    Entry {
+        client: 3,
+        op: SpendAt {
+            token: 2,
+            exp: 1450,
+            now: 1433,
+        },
+        call: 209,
+        ret: Some(
+            (
+                212,
+                Spend {
+                    first: false,
+                    high_water: 1710,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 2,
+        op: SpendAt {
+            token: 3,
+            exp: 1600,
+            now: 1639,
+        },
+        call: 211,
+        ret: Some(
+            (
+                216,
+                Spend {
+                    first: false,
+                    high_water: 1710,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 3,
+        op: Purge {
+            now: 1577,
+        },
+        call: 213,
+        ret: Some(
+            (
+                214,
+                Purged(
+                    0,
+                ),
+            ),
+        ),
+    },
+    Entry {
+        client: 3,
+        op: SpendAt {
+            token: 2,
+            exp: 1450,
+            now: 1517,
+        },
+        call: 215,
+        ret: Some(
+            (
+                218,
+                Spend {
+                    first: false,
+                    high_water: 1710,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 2,
+        op: SpendAt {
+            token: 0,
+            exp: 1150,
+            now: 1657,
+        },
+        call: 217,
+        ret: Some(
+            (
+                220,
+                Spend {
+                    first: false,
+                    high_water: 1710,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 3,
+        op: SpendAt {
+            token: 1,
+            exp: 1300,
+            now: 1619,
+        },
+        call: 219,
+        ret: Some(
+            (
+                222,
+                Spend {
+                    first: false,
+                    high_water: 1710,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 2,
+        op: SpendAt {
+            token: 3,
+            exp: 1600,
+            now: 1771,
+        },
+        call: 221,
+        ret: Some(
+            (
+                224,
+                Spend {
+                    first: false,
+                    high_water: 1771,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 3,
+        op: SpendAt {
+            token: 1,
+            exp: 1300,
+            now: 1737,
+        },
+        call: 223,
+        ret: Some(
+            (
+                227,
+                Spend {
+                    first: false,
+                    high_water: 1771,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 2,
+        op: SpendAt {
+            token: 2,
+            exp: 1450,
+            now: 1666,
+        },
+        call: 225,
+        ret: Some(
+            (
+                226,
+                Spend {
+                    first: false,
+                    high_water: 1771,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 3,
+        op: SpendAt {
+            token: 2,
+            exp: 1450,
+            now: 1585,
+        },
+        call: 228,
+        ret: Some(
+            (
+                229,
+                Spend {
+                    first: false,
+                    high_water: 1771,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 3,
+        op: SpendAt {
+            token: 1,
+            exp: 1300,
+            now: 1757,
+        },
+        call: 230,
+        ret: Some(
+            (
+                231,
+                Spend {
+                    first: false,
+                    high_water: 1771,
+                },
+            ),
+        ),
+    },
+    Entry {
+        client: 3,
+        op: HighWater,
+        call: 232,
+        ret: Some(
+            (
+                233,
+                Mark(
+                    Some(
+                        1771,
+                    ),
+                ),
+            ),
+        ),
+    },
+]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+error: test failed, to rerun pass `-p dos-lincheck --test linearizability`
