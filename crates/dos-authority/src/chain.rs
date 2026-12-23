@@ -20,10 +20,14 @@ use dos_core::sign::{Domain, Kid, SignError, VerifyingKey};
 use dos_core::store::{KeyStore, RevocationSource};
 
 use crate::anchor::{OwnerKind, TrustAnchors, check_owner};
+use crate::attn;
+use crate::facts::{body_of, error_of, lives_of};
 
 #[cfg(kani)]
 use crate::cap::RightSet;
-use crate::cap::{CapId, Capability, Link, MAX_CHAIN_LEN, Right, SignedCapability, covers};
+use crate::cap::{CapId, Capability, Link, MAX_CHAIN_LEN, SignedCapability};
+#[cfg(any(kani, test))]
+use crate::cap::{Right, covers};
 use crate::error::AuthorityError;
 
 /// A chain that passed every check at the given time. Only [`verify_chain`] makes one.
@@ -56,23 +60,41 @@ fn sig_error(e: SignError) -> AuthorityError {
     }
 }
 
-/// Every resource of `child` is covered by some resource of `parent`.
+/// Every resource of `child` is covered by some resource of `parent` (string form; the
+/// production check is `attn::scope_within`, equal on valid resources: `equiv` below).
+#[cfg(any(kani, test))]
 pub(crate) fn scope_within(child: &[String], parent: &[String]) -> bool {
     child.iter().all(|c| parent.iter().any(|p| covers(p, c)))
 }
 
 /// A child never outlives its parent.
+#[cfg(any(kani, test))]
 pub(crate) fn expiry_narrows(child_ms: i64, parent_ms: i64) -> bool {
     child_ms <= parent_ms
 }
 
 /// A child's epoch is never below its parent's.
+#[cfg(any(kani, test))]
 pub(crate) fn epoch_narrows(child: u64, parent: u64) -> bool {
     child >= parent
 }
 
-/// `child` narrows `parent` in every dimension, and `parent` may delegate.
+/// `child` narrows `parent` in every dimension, and `parent` may delegate. The verdict is
+/// `attn::attenuation`'s (proved against `Authority.lean`, status/refine-authority.md).
 fn check_attenuation(parent: &Capability, child: &Capability) -> Result<(), AuthorityError> {
+    match attn::attenuation(&body_of(parent), &body_of(child)) {
+        None => Ok(()),
+        Some(e) => Err(error_of(e)),
+    }
+}
+
+/// The check `check_attenuation` made before the attenuation core (kept verbatim as the
+/// reference of the equivalence tests in `equiv`).
+#[cfg(test)]
+fn check_attenuation_reference(
+    parent: &Capability,
+    child: &Capability,
+) -> Result<(), AuthorityError> {
     if !parent.rights().contains(Right::Delegate) {
         return Err(AuthorityError::ParentLacksDelegate);
     }
@@ -204,14 +226,14 @@ fn verify_inner<R: RevocationSource + ?Sized>(
         let Link::Delegated { parent, issuer_key } = cap.link() else {
             return Err(AuthorityError::UnexpectedRoot);
         };
-        if parent != prev.id() {
-            return Err(AuthorityError::ParentMismatch);
-        }
-        if issuer_key.kid() != *cap.kid() {
-            return Err(AuthorityError::KidMismatch);
-        }
-        if cap.kid().to_hex() != prev.capability().subject() {
-            return Err(AuthorityError::IssuerNotParentSubject);
+        // Context binding: the three comparisons are read here, the verdict (and its order:
+        // parent, issuer key, subject) is `attn::link_binding`'s.
+        if let Some(e) = attn::link_binding(
+            parent == prev.id(),
+            issuer_key.kid() == *cap.kid(),
+            cap.kid().to_hex() == prev.capability().subject(),
+        ) {
+            return Err(error_of(e));
         }
         issuer_key
             .verify_with_kid(
@@ -226,10 +248,8 @@ fn verify_inner<R: RevocationSource + ?Sized>(
     }
 
     // 4. Every link is alive at `now` (refused at and after expiry).
-    if chain
-        .iter()
-        .any(|l| now_unix_ms >= l.capability().expires_at_ms())
-    {
+    let lives = lives_of(chain);
+    if attn::any_expired(now_unix_ms, &lives) {
         return Err(AuthorityError::Expired);
     }
 
@@ -237,7 +257,7 @@ fn verify_inner<R: RevocationSource + ?Sized>(
     let min_epoch = revocations
         .min_epoch(&root_kid_hex)
         .map_err(|_| AuthorityError::StoreUnavailable)?;
-    if chain.iter().any(|l| l.capability().epoch() < min_epoch) {
+    if attn::any_stale(min_epoch, &lives) {
         return Err(AuthorityError::StaleEpoch);
     }
 
@@ -350,5 +370,214 @@ mod proofs {
             "right passes the subset check"
         );
         kani::cover!(!child.is_subset(parent), "amplifying child refused");
+    }
+}
+
+/// Old-vs-new equivalence of the checks moved into the attenuation core (`attn`). The
+/// references are the string/bit-set forms the shell used before (kept verbatim above); the
+/// inputs are generated exhaustively or from a fixed-seed generator (no new dependency).
+#[cfg(test)]
+mod equiv {
+    use alloc::string::{String, ToString};
+    use alloc::vec;
+    use alloc::vec::Vec;
+
+    use dos_core::sign::Kid;
+
+    use super::*;
+    use crate::attn;
+    use crate::cap::{RightSet, resource_is_valid};
+    use crate::facts::{res_of, rights_of, scope_of};
+
+    /// Every string over `alphabet` of length at most `n`.
+    fn strings(alphabet: &[char], n: usize) -> Vec<String> {
+        let mut all = vec![String::new()];
+        let mut layer = vec![String::new()];
+        for _ in 0..n {
+            let mut next = Vec::new();
+            for s in &layer {
+                for c in alphabet {
+                    let mut t = s.clone();
+                    t.push(*c);
+                    next.push(t);
+                }
+            }
+            all.extend(next.iter().cloned());
+            layer = next;
+        }
+        all
+    }
+
+    fn valid_resources() -> Vec<String> {
+        strings(&['a', 'b', '*'], 5)
+            .into_iter()
+            .filter(|r| resource_is_valid(r))
+            .collect()
+    }
+
+    /// The item at `i` (always in range here; no indexing panic path).
+    fn at(rs: &[String], i: u64) -> String {
+        usize::try_from(i)
+            .ok()
+            .and_then(|i| rs.get(i))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// A small deterministic generator (xorshift64).
+    struct Gen(u64);
+    impl Gen {
+        fn next(&mut self) -> u64 {
+            let mut x = self.0;
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            self.0 = x;
+            x
+        }
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+    }
+
+    #[test]
+    fn covers_equals_the_string_covers_on_every_valid_pair() {
+        let rs = valid_resources();
+        assert!(rs.len() > 50, "{} resources", rs.len());
+        let mut checked = 0usize;
+        for p in &rs {
+            for c in &rs {
+                assert_eq!(
+                    attn::covers(&res_of(p), &res_of(c)),
+                    covers(p, c),
+                    "covers({p:?}, {c:?})"
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked > 2500, "{checked}");
+    }
+
+    #[test]
+    fn scope_checks_equal_the_string_forms() {
+        let rs = valid_resources();
+        let mut g = Gen(0x9e37_79b9_7f4a_7c15);
+        for _ in 0..20_000 {
+            let pick = |g: &mut Gen| -> Vec<String> {
+                let n = g.below(4) as usize;
+                (0..n).map(|_| at(&rs, g.below(rs.len() as u64))).collect()
+            };
+            let (child, parent) = (pick(&mut g), pick(&mut g));
+            assert_eq!(
+                attn::scope_within(&scope_of(&child), &scope_of(&parent)),
+                scope_within(&child, &parent),
+                "scope_within({child:?}, {parent:?})"
+            );
+            let item = &at(&rs, g.below(rs.len() as u64));
+            if !item.contains('*') {
+                assert_eq!(
+                    attn::scope_covers(&scope_of(&parent), &res_of(item)),
+                    parent.iter().any(|p| covers(p, item)),
+                    "scope_covers({parent:?}, {item:?})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rights_subset_equals_is_subset_on_every_pair() {
+        for c in 0..=u8::MAX {
+            for p in 0..=u8::MAX {
+                let (c, p) = (RightSet::from_bits(c), RightSet::from_bits(p));
+                assert_eq!(
+                    attn::rights_subset(&rights_of(c), &rights_of(p)),
+                    c.is_subset(p)
+                );
+            }
+        }
+    }
+
+    fn cap(rights: u8, resources: Vec<String>, expires: i64, epoch: u64) -> Option<Capability> {
+        Capability::new(
+            Kid::from_bytes(&[7; 16]),
+            "subject".to_string(),
+            resources,
+            RightSet::from_bits(rights),
+            expires,
+            epoch,
+            Link::Root,
+        )
+        .ok()
+    }
+
+    #[test]
+    fn check_attenuation_equals_the_old_check() {
+        let rs = valid_resources();
+        let mut g = Gen(0x0123_4567_89ab_cdef);
+        let mut compared = 0usize;
+        let mut outcomes = Vec::new();
+        for _ in 0..40_000 {
+            let pick = |g: &mut Gen| -> Vec<String> {
+                let n = 1 + g.below(3) as usize;
+                let mut v: Vec<String> =
+                    (0..n).map(|_| at(&rs, g.below(rs.len() as u64))).collect();
+                v.sort();
+                v.dedup();
+                v
+            };
+            let (pr, cr) = (pick(&mut g), pick(&mut g));
+            let p = cap(g.below(256) as u8, pr, g.below(5) as i64 * 100, g.below(4));
+            let c = cap(g.below(256) as u8, cr, g.below(5) as i64 * 100, g.below(4));
+            let (Some(p), Some(c)) = (p, c) else { continue };
+            let new = check_attenuation(&p, &c);
+            assert_eq!(new, check_attenuation_reference(&p, &c), "{p:?} / {c:?}");
+            compared += 1;
+            if !outcomes.contains(&new) {
+                outcomes.push(new);
+            }
+        }
+        assert!(compared > 20_000, "{compared}");
+        // every outcome (Ok and the five refusals) was reached
+        assert_eq!(outcomes.len(), 6, "{outcomes:?}");
+    }
+
+    #[test]
+    fn expiry_and_epoch_scans_equal_the_old_scans() {
+        let mut g = Gen(0xdead_beef_cafe_f00d);
+        for _ in 0..20_000 {
+            let n = g.below(5) as usize;
+            let links: Vec<(i64, u64)> = (0..n).map(|_| (g.below(6) as i64, g.below(6))).collect();
+            let mut lives = attn::Lives::Nil;
+            for (e, ep) in links.iter().rev() {
+                lives = attn::Lives::Cons(*e, *ep, alloc::boxed::Box::new(lives));
+            }
+            let now = g.below(6) as i64;
+            let min = g.below(6);
+            assert_eq!(
+                attn::any_expired(now, &lives),
+                links.iter().any(|(e, _)| now >= *e)
+            );
+            assert_eq!(
+                attn::any_stale(min, &lives),
+                links.iter().any(|(_, ep)| *ep < min)
+            );
+        }
+    }
+
+    #[test]
+    fn link_binding_is_the_old_order() {
+        for bits in 0u8..8 {
+            let (a, b, c) = (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0);
+            let old = if !a {
+                Some(AuthorityError::ParentMismatch)
+            } else if !b {
+                Some(AuthorityError::KidMismatch)
+            } else if !c {
+                Some(AuthorityError::IssuerNotParentSubject)
+            } else {
+                None
+            };
+            assert_eq!(attn::link_binding(a, b, c).map(error_of), old);
+        }
     }
 }

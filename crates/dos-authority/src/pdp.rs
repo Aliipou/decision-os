@@ -13,9 +13,11 @@ use dos_core::store::{KeyStore, RevocationSource};
 use dos_core::verdict::{self, Verdict};
 
 use crate::anchor::TrustAnchors;
+use crate::attn;
 use crate::cap::{CapId, MAX_STR_BYTES, RightSet, SignedCapability};
 use crate::chain::{ValidChain, verify_chain, verify_chain_owned};
 use crate::error::AuthorityError;
+use crate::facts::{res_of, rights_of, scope_of};
 
 /// Bound on a foreign PDP's reason, in characters (oracle `MAX_REASON_CHARS`).
 pub const MAX_REASON_CHARS: usize = 1024;
@@ -91,10 +93,11 @@ impl BuiltinPdp {
         if leaf.subject() != r.actor {
             return Err(AuthorityError::ActorMismatch);
         }
-        if !leaf.covers(r.resource) {
+        // The grant check of `Authority.grants`: verdicts from the attenuation core.
+        if !attn::scope_covers(&scope_of(leaf.resources()), &res_of(r.resource)) {
             return Err(AuthorityError::ResourceNotCovered);
         }
-        if !r.rights.is_subset(leaf.rights()) {
+        if !attn::rights_subset(&rights_of(r.rights), &rights_of(leaf.rights())) {
             return Err(AuthorityError::RightsNotCovered);
         }
         for label in r.data_labels {

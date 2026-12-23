@@ -1,0 +1,382 @@
+# Authority layer: the attenuation core of crates/dos-authority (src/attn.rs: coverage, scope and
+# rights subset, attenuation, context binding, expiry/epoch scans), proved twice on the shipped
+# source against formal/authority/Authority.lean, with mutants that must break BOTH proofs.
+# HONEST SCOPE: status/refine-authority.md.
+#
+# Every step runs (`if: always()`); a failed step fails its job, and the `verdict` job fails unless
+# every job succeeded. Nothing is skipped and nothing is `continue-on-error`.
+#
+# Jobs:
+#   rust        cargo tests of dos-authority (incl. the old-vs-new equivalence tests in chain::equiv)
+#   lean-model  Authority + AuthCore (the core's functions and their meaning in Authority.lean),
+#               witnesses, axioms, no holes
+#   verus       Verus on the shipped attn.rs (specs in-file, cfg(verus_keep_ghost)), + every mutant must fail
+#   aeneas      Charon/Aeneas extraction of the shipped code, Refinement.lean, axioms, leanchecker,
+#               + every mutant: clean base proof, valid extraction AND the refinement proof fails
+#   verdict     fails unless all four succeeded
+name: refine-authority
+
+on:
+  push:
+    branches: [refine/authority]
+  pull_request:
+    paths:
+      - crates/dos-authority/**
+      - crates/dos-core/**
+      - formal/authority/**
+      - formal/authority-aeneas/**
+      - verif-inputs/authority/**
+      - verif-inputs/authority-verus/**
+      - .github/workflows/refine-authority.yml
+      - Cargo.toml
+      - Cargo.lock
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Every `run:` gets `bash --noprofile --norc -eo pipefail {0}` (GitHub adds pipefail only when the
+# shell is named); the steps below also set it explicitly where an exit code is the check.
+defaults:
+  run:
+    shell: bash
+
+env:
+  LEAN_MODEL_TOOLCHAIN: leanprover/lean4:v4.36.0
+  VERUS_VERSION: 0.2026.12.20.7c69201
+  VERUS_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
+  AENEAS_REV: 6aaefc2be07fd1dc53a4074c383c29b33ff369fb   # same pin as refine-aeneas / refine-fdk
+  AUTH_START: >-
+    --start-from dos_authority::attn::bytes_eq
+    --start-from dos_authority::attn::is_prefix
+    --start-from dos_authority::attn::covers
+    --start-from dos_authority::attn::scope_covers
+    --start-from dos_authority::attn::scope_within
+    --start-from dos_authority::attn::rights_subset
+    --start-from dos_authority::attn::attenuation
+    --start-from dos_authority::attn::link_binding
+    --start-from dos_authority::attn::any_expired
+    --start-from dos_authority::attn::any_stale
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        if: always()
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Tests of dos-authority (equivalence tests included)
+        if: always()
+        run: |
+          set -o pipefail
+          cargo test -p dos-authority --locked 2>&1 | tee "$RUNNER_TEMP/test.log" | grep -E "^test result|^test .*(FAILED|equiv)|panicked"
+          grep -E "^test result" "$RUNNER_TEMP/test.log" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: The equivalence tests ran (not filtered away)
+        if: always()
+        run: |
+          for t in covers_equals_the_string_covers_on_every_valid_pair scope_checks_equal_the_string_forms \
+                   rights_subset_equals_is_subset_on_every_pair check_attenuation_equals_the_old_check \
+                   expiry_and_epoch_scans_equal_the_old_scans link_binding_is_the_old_order; do
+            grep -E "test chain::equiv::$t \.\.\. ok" "$RUNNER_TEMP/test.log" | tee -a "$GITHUB_STEP_SUMMARY" || { echo "missing: $t"; exit 1; }
+          done
+      - name: No unsafe / unwrap / expect / panic! in the core and the shell
+        if: always()
+        run: bash scripts/check-rust-policy.sh && ! grep -nE "\b(unwrap|expect)\(|panic!|unsafe " crates/dos-authority/src/attn.rs crates/dos-authority/src/facts.rs
+
+  lean-model:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install elan + the model toolchain
+        if: always()
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain "$LEAN_MODEL_TOOLCHAIN"
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Build Authority and AuthCore
+        if: always()
+        run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/olean"
+          lean --version | tee -a "$GITHUB_STEP_SUMMARY"
+          export LEAN_PATH="$RUNNER_TEMP/olean:$(lean --print-libdir)"
+          lean -o "$RUNNER_TEMP/olean/Authority.olean" formal/authority/Authority.lean 2>&1 | tee "$RUNNER_TEMP/authority.log"
+          lean -o "$RUNNER_TEMP/olean/AuthCore.olean" formal/authority-aeneas/AuthCore.lean 2>&1 | tee "$RUNNER_TEMP/core.log"
+          if grep -qE "declaration uses .sorry." "$RUNNER_TEMP/authority.log" "$RUNNER_TEMP/core.log"; then echo "sorry: FAIL"; exit 1; fi
+      - name: No holes (sorry / admit / axiom / native_decide / implemented_by / extern) in the model and the proof
+        if: always()
+        run: python3 verif-inputs/authority/no_holes.py formal/authority/Authority.lean formal/authority-aeneas/AuthCore.lean formal/authority-aeneas/Refinement.lean
+      - name: "#print axioms of every Authority and AuthCore theorem: only propext, Classical.choice, Quot.sound"
+        if: always()
+        run: |
+          set -o pipefail
+          export LEAN_PATH="$RUNNER_TEMP/olean:$(lean --print-libdir)"
+          {
+            echo "import AuthCore"
+            grep -oE "^theorem [A-Za-z_0-9']+" formal/authority/Authority.lean | awk '{print "#print axioms Authority." $2}'
+            grep -oE "^theorem [A-Za-z_0-9']+" formal/authority-aeneas/AuthCore.lean | awk '{print "#print axioms AuthCore." $2}'
+          } > "$RUNNER_TEMP/AxModel.lean"
+          lean "$RUNNER_TEMP/AxModel.lean" 2>&1 | tee "$RUNNER_TEMP/ax.log" | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 verif-inputs/authority/check_axioms.py "$RUNNER_TEMP/ax.log" "$(cat formal/authority/Authority.lean formal/authority-aeneas/AuthCore.lean | grep -cE '^theorem ')"
+
+  verus:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install the official Verus release and its pinned Rust toolchain
+        if: always()
+        run: |
+          set -o pipefail
+          curl -sSfL -o "$RUNNER_TEMP/verus.zip" \
+            "https://github.com/verus-lang/verus/releases/download/release/${VERUS_VERSION}/verus-${VERUS_VERSION}-x86-linux.zip"
+          unzip -q "$RUNNER_TEMP/verus.zip" -d "$HOME/verus"
+          echo "$HOME/verus/verus-x86-linux" >> "$GITHUB_PATH"
+          rustup toolchain install "$VERUS_TOOLCHAIN" --profile minimal
+          cat "$HOME/verus/verus-x86-linux/version.json" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Verus on the shipped attn.rs (must report "N verified, 0 errors")
+        if: always()
+        run: |
+          set -o pipefail
+          bash verif-inputs/authority/verus.sh . 2>&1 | tee "$RUNNER_TEMP/verus.log"
+          grep -E "verification results:: [0-9]+ verified, 0 errors" "$RUNNER_TEMP/verus.log" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Trusted-base audit (no external_body / assume / admit / assume_specification in the core)
+        if: always()
+        run: |
+          ! grep -nE "external_body|assume_specification|admit\(|assume\(|verifier::external|uninterp" crates/dos-authority/src/attn.rs
+      - name: Every mutant must make Verus report a verification error (a compile error is not a kill)
+        if: always()
+        run: |
+          set -o pipefail
+          killed=0; n=0
+          for m in $(python3 verif-inputs/authority/mutate.py --list); do
+            n=$((n+1)); d="$RUNNER_TEMP/mut-$m"; rm -rf "$d"; cp -r "$GITHUB_WORKSPACE" "$d"
+            python3 verif-inputs/authority/mutate.py "$m" "$d"
+            if bash verif-inputs/authority/verus.sh "$d" > "$d.log" 2>&1; then
+              echo "verus mutant $m: SURVIVED" | tee -a "$GITHUB_STEP_SUMMARY"
+            elif grep -qE "verification results:: [0-9]+ verified, [1-9][0-9]* errors" "$d.log"; then
+              killed=$((killed+1)); echo "verus mutant $m: KILLED ($(grep -m1 -E '^error' "$d.log"))" | tee -a "$GITHUB_STEP_SUMMARY"
+            else
+              echo "verus mutant $m: INVALID (no verification result)" | tee -a "$GITHUB_STEP_SUMMARY"; tail -20 "$d.log"
+            fi
+          done
+          echo "verus mutants killed $killed/$n" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$n" -gt 0 && test "$killed" = "$n"
+      - name: Erasure - a normal build ignores every Verus annotation (cfg not set)
+        if: always()
+        run: |
+          set -o pipefail
+          rustup show active-toolchain || rustup toolchain install
+          cargo build -p dos-authority --locked 2>&1 | tail -3
+          ! RUSTFLAGS="--cfg verus_keep_ghost" cargo check -p dos-authority --locked > "$RUNNER_TEMP/erase.log" 2>&1
+          echo "with --cfg verus_keep_ghost a plain rustc build FAILS (vstd missing), without it it builds: the annotations exist only for Verus" | tee -a "$GITHUB_STEP_SUMMARY"
+          grep -m2 -E "^error" "$RUNNER_TEMP/erase.log" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  aeneas:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+      - uses: actions/checkout@v5
+        if: always()
+      - uses: ocaml/setup-ocaml@v3
+        if: always()
+        with:
+          ocaml-compiler: 5.3.0
+      - name: Restore tool build
+        id: toolcache
+        if: always()
+        uses: actions/cache@v4
+        with:
+          path: ~/aeneas
+          key: aeneas-${{ env.AENEAS_REV }}-v1
+      - name: Build Aeneas + Charon (pinned)
+        if: always()
+        run: |
+          if [ -x "$HOME/aeneas/bin/aeneas" ] && [ -x "$HOME/aeneas/charon/bin/charon" ]; then echo "tools restored from cache"; exit 0; fi
+          eval "$(opam env --switch="$GITHUB_WORKSPACE" --set-switch)"
+          rm -rf "$HOME/aeneas"
+          git clone https://github.com/AeneasVerif/aeneas "$HOME/aeneas"
+          cd "$HOME/aeneas"
+          git checkout "$AENEAS_REV"
+          opam install ./src --deps-only -y
+          make setup-charon
+          opam install ./charon --deps-only -y
+          make
+      - name: Record tool versions
+        if: always()
+        run: |
+          cd "$HOME/aeneas"
+          {
+            echo "### Tools"
+            echo "- aeneas: $(git rev-parse HEAD)"
+            echo "- charon: $(git -C charon rev-parse HEAD 2>/dev/null || tail -1 charon-pin)"
+            echo "- lean (aeneas lib): $(cat backends/lean/lean-toolchain)"
+            echo "- decision-os tree: $GITHUB_SHA"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Extract every variant (original + each mutant; one cannot abort another)
+        if: always()
+        run: |
+          set +e
+          bash verif-inputs/authority/extract.sh original "$GITHUB_WORKSPACE"
+          for m in $(python3 verif-inputs/authority/mutate.py --list); do
+            d="$HOME/src-$m"; rm -rf "$d"; cp -r "$GITHUB_WORKSPACE" "$d"
+            python3 verif-inputs/authority/mutate.py "$m" "$d"
+            bash verif-inputs/authority/extract.sh "$m" "$d"
+          done
+          cat "$HOME/out/summary.md" | tee -a "$GITHUB_STEP_SUMMARY"
+          # the ORIGINAL must extract cleanly (exit 0 both tools, zero sorry)
+          grep -qE "^\| original \| charon 0 \| aeneas 0 \| sorry 0 \|" "$HOME/out/summary.md"
+      - name: Install elan
+        if: always()
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Restore Aeneas Lean library build
+        if: always()
+        uses: actions/cache@v4
+        with:
+          path: ~/aeneas/backends/lean/.lake
+          key: aeneas-lean-${{ env.AENEAS_REV }}-v1
+      - name: Build the Aeneas Lean library (Mathlib cache)
+        if: always()
+        run: |
+          cd "$HOME/aeneas/backends/lean"
+          lake exe cache get || true
+          lake build
+      - name: Wire the model and every variant into lake libs
+        if: always()
+        run: bash verif-inputs/authority/wire.sh
+      - name: Probe (prints the generated definitions; informative, never fails the job)
+        if: always()
+        run: |
+          cd "$HOME/aeneas/backends/lean"
+          sed 's/^import V\./import V_original./' "$GITHUB_WORKSPACE/formal/authority-aeneas/Probe.lean" > ProbeAuth.lean
+          rc=0; lake env lean ProbeAuth.lean > "$HOME/out/probe.log" 2>&1 || rc=$?
+          echo "probe exit: $rc (informative)" | tee -a "$GITHUB_STEP_SUMMARY"
+          head -c 30000 "$HOME/out/probe.log"
+      - name: Typecheck the original extraction + the model
+        if: always()
+        run: |
+          cd "$HOME/aeneas/backends/lean"
+          set -o pipefail
+          lake build AuthModel V_original.DosAuthority.Funs 2>&1 | tail -60 | tee "$HOME/out/typecheck.log"
+      - name: Refinement proof on the original extraction (writes the base_proof_ok marker)
+        if: always()
+        run: |
+          set -o pipefail   # a failing command before `| tee/tail/grep` must fail the step
+          cd "$HOME/aeneas/backends/lean"
+          rm -f "$HOME/out/base_proof_ok"
+          fail=0
+          # the FULL log is kept (artifact): round 4 kept only `tail -80`, which hid every error but the last
+          rc=0; lake build V_original.Refinement > "$HOME/out/refinement.log" 2>&1 || rc=$?
+          grep -nE "^error|: error" "$HOME/out/refinement.log" | head -100 || true
+          grep -vE "^(✔|info:)" "$HOME/out/refinement.log" | tail -60 || true
+          echo "refinement (original) build exit: $rc" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$rc" = 0 ] || fail=1
+          # a sorry is only a warning to lake: count it as a failure too
+          if grep -qE "declaration uses .sorry." "$HOME/out/refinement.log"; then
+            echo "sorry in the build: FAIL" | tee -a "$GITHUB_STEP_SUMMARY"; fail=1; fi
+          hrc=0; python3 "$GITHUB_WORKSPACE/verif-inputs/authority/no_holes.py" V_original/Refinement.lean \
+            V_original/DosAuthority/*.lean \
+            "$GITHUB_WORKSPACE/formal/authority/Authority.lean" "$GITHUB_WORKSPACE/formal/authority-aeneas/AuthCore.lean" || hrc=$?
+          echo "no_holes exit: $hrc" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$hrc" = 0 ] || fail=1
+          # the mutant step counts kills ONLY against a base proof that built cleanly in THIS run;
+          # the axiom step below removes the marker again if any axiom check fails
+          if [ "$fail" = 0 ]; then echo ok > "$HOME/out/base_proof_ok"; echo "base proof: CLEAN (marker written)" | tee -a "$GITHUB_STEP_SUMMARY"; fi
+          exit $fail
+      - name: "#print axioms of every Refinement theorem: only propext, Classical.choice, Quot.sound"
+        if: always()
+        run: |
+          set -o pipefail
+          cd "$HOME/aeneas/backends/lean"
+          { echo "import V_original.Refinement"; grep -oE "^theorem [A-Za-z_0-9']+" V_original/Refinement.lean | awk '{print "#print axioms AuthRefine." $2}'; } > AxAuth.lean
+          arc=0; lake env lean AxAuth.lean > "$HOME/out/axioms.log" 2>&1 || arc=$?
+          tee -a "$GITHUB_STEP_SUMMARY" < "$HOME/out/axioms.log"
+          echo "axioms exit: $arc" | tee -a "$GITHUB_STEP_SUMMARY"
+          crc=0; python3 "$GITHUB_WORKSPACE/verif-inputs/authority/check_axioms.py" "$HOME/out/axioms.log" "$(grep -cE '^theorem ' V_original/Refinement.lean)" || crc=$?
+          if [ "$arc" != 0 ] || [ "$crc" != 0 ]; then
+            rm -f "$HOME/out/base_proof_ok"; echo "axiom check failed: base_proof_ok removed" | tee -a "$GITHUB_STEP_SUMMARY"; exit 1; fi
+      - name: leanchecker re-checks the kernel terms (the checker shipped in the Lean toolchain)
+        if: always()
+        run: |
+          set -euo pipefail
+          cd "$HOME/aeneas/backends/lean"
+          # leanprover/lean4checker has no v4.36 tag (run 51165513673: "pathspec 'v4.36.0' did not match");
+          # the 4.36 toolchain ships bin/leanchecker, which replays every constant of a module through
+          # the kernel and exits 1 on a missing module or a rejected declaration.
+          chk="$(lake env lean --print-prefix)/bin/leanchecker"
+          test -x "$chk"
+          lake env lean --version | tee -a "$GITHUB_STEP_SUMMARY"
+          for m in Authority AuthCore V_original.DosAuthority.Funs V_original.Refinement; do
+            rc=0; lake env "$chk" "$m" > "$HOME/out/leanchecker_$m.log" 2>&1 || rc=$?
+            tail -20 "$HOME/out/leanchecker_$m.log"
+            echo "leanchecker $m: exit $rc" | tee -a "$GITHUB_STEP_SUMMARY"
+            test "$rc" = 0
+          done
+          # the checker must be able to fail: a module that does not exist is an error
+          if lake env "$chk" No.Such.Module > /dev/null 2>&1; then echo "leanchecker accepts anything" >&2; exit 1; fi
+      - name: Every mutant must break the refinement proof (with a valid, sorry-free extraction)
+        if: always()
+        run: |
+          set -o pipefail
+          set +e   # a failing lake build is the expected outcome for a mutant; never abort the loop
+          cd "$HOME/aeneas/backends/lean"
+          # a mutant's failing build proves nothing unless the SAME proof built cleanly on the shipped
+          # code in this run (run 51165513673 reported 9/9 kills while the base proof itself failed)
+          if [ ! -f "$HOME/out/base_proof_ok" ]; then
+            echo "aeneas mutants NOT evaluated: the base proof did not build cleanly (or its axiom check failed) in this run, so a failing mutant build proves nothing" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          killed=0; n=0
+          for m in $(python3 "$GITHUB_WORKSPACE/verif-inputs/authority/mutate.py" --list); do
+            n=$((n+1)); lib="V_$m"
+            # the mutant's Refinement.lean must be the base proof, only renamed (V_original. -> V_m.)
+            if ! diff <(sed "s/^import $lib\./import V_original./" "$lib/Refinement.lean") V_original/Refinement.lean > /dev/null; then
+              echo "aeneas mutant $m: INVALID (its Refinement.lean is not the base proof modulo the library rename)" | tee -a "$GITHUB_STEP_SUMMARY"; continue; fi
+            if ! grep -qE "^\| $m \| charon 0 \| aeneas 0 \| sorry 0 \|" "$HOME/out/summary.md"; then
+              echo "aeneas mutant $m: INVALID (extraction not clean)" | tee -a "$GITHUB_STEP_SUMMARY"; continue; fi
+            if ! lake build "$lib.DosAuthority.Funs" > "$HOME/out/mut_${m}_funs.log" 2>&1; then
+              echo "aeneas mutant $m: INVALID (extraction does not typecheck)" | tee -a "$GITHUB_STEP_SUMMARY"; tail -20 "$HOME/out/mut_${m}_funs.log"; continue; fi
+            lake build "$lib.Refinement" > "$HOME/out/mut_$m.log" 2>&1; rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "aeneas mutant $m: proof still builds (SURVIVED)" | tee -a "$GITHUB_STEP_SUMMARY"; continue; fi
+            # a kill counts only if the FIRST error of the build is inside the mutant's own Refinement.lean,
+            # at a line where the base proof (the same file) reported no error in this run
+            first=$(grep -m1 -E "^error|: error" "$HOME/out/mut_$m.log")
+            loc=$(printf '%s\n' "$first" | grep -oE "$lib/Refinement\.lean:[0-9]+:[0-9]+")
+            if [ -z "$loc" ]; then
+              echo "aeneas mutant $m: build failed OUTSIDE its Refinement.lean: INVALID, not a kill ($(printf '%s' "$first" | cut -c1-160))" | tee -a "$GITHUB_STEP_SUMMARY"; continue; fi
+            line=${loc#*:}; line=${line%%:*}
+            if grep -qE "V_original/Refinement\.lean:$line:[0-9]+:.*error|error.*V_original/Refinement\.lean:$line:" "$HOME/out/refinement.log"; then
+              echo "aeneas mutant $m: first error at line $line, where the base proof also fails: INVALID, not a kill" | tee -a "$GITHUB_STEP_SUMMARY"; continue; fi
+            thm=$(head -n "$line" "$lib/Refinement.lean" | grep -E '^(theorem|lemma) ' | tail -1 | awk '{print $2}')
+            killed=$((killed+1))
+            echo "aeneas mutant $m: KILLED at $loc (in \`$thm\`): $(printf '%s' "$first" | cut -c1-160)" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+          echo "aeneas mutants killed $killed/$n" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$n" -gt 0 && test "$killed" = "$n"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: authority-aeneas-extraction
+          path: ~/out
+
+  verdict:
+    needs: [rust, lean-model, verus, aeneas]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every job must have succeeded
+        run: |
+          echo "rust=${{ needs.rust.result }} lean-model=${{ needs.lean-model.result }} verus=${{ needs.verus.result }} aeneas=${{ needs.aeneas.result }}" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "${{ needs.rust.result }}" = success
+          test "${{ needs.lean-model.result }}" = success
+          test "${{ needs.verus.result }}" = success
+          test "${{ needs.aeneas.result }}" = success
