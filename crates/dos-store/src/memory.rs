@@ -47,6 +47,13 @@ impl SpentStore for MemorySpentStore {
         crate::wall_ceiling().map(Some)
     }
 
+    fn raise_high_water(&self, now_unix_ms: i64) -> Result<i64, StoreError> {
+        let mut mark = self.mark.lock().map_err(|_| StoreError::Unavailable)?;
+        let high_water = raised_mark(*mark, now_unix_ms)?;
+        *mark = Some(high_water);
+        Ok(high_water)
+    }
+
     fn high_water(&self) -> Result<Option<i64>, StoreError> {
         Ok(*self.mark.lock().map_err(|_| StoreError::Unavailable)?)
     }

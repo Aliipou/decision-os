@@ -10,10 +10,10 @@
 
 mod common;
 use common::*;
+use dos_core::store::SpentStore;
 use dos_core::verdict::Verdict;
 use dos_pep::{Code, Pep, Request};
 use dos_store::{FileSpentStore, SqliteSpentStore};
-use dos_core::store::SpentStore;
 use std::sync::atomic::Ordering;
 
 fn short_token() -> Dec {
@@ -57,7 +57,11 @@ fn refused_call_time_survives_restart_file() {
     // Restart, clock rolled back to 50.
     let second = call(&env, &FileSpentStore::open(&dir).unwrap(), 50);
     let _ = std::fs::remove_dir_all(&dir);
-    assert_eq!(second, Err(Code::Expired), "expired token granted after restart");
+    assert_eq!(
+        second,
+        Err(Code::Expired),
+        "expired token granted after restart"
+    );
     assert_eq!(env.effect_count(), 0);
 }
 
@@ -73,6 +77,10 @@ fn refused_call_time_survives_restart_sqlite() {
     );
     let second = call(&env, &SqliteSpentStore::open(&db).unwrap(), 50);
     let _ = std::fs::remove_dir_all(&dir);
-    assert_eq!(second, Err(Code::Expired), "expired token granted after restart");
+    assert_eq!(
+        second,
+        Err(Code::Expired),
+        "expired token granted after restart"
+    );
     assert_eq!(env.effect_count(), 0);
 }

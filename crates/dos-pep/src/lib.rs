@@ -129,8 +129,13 @@ impl<'a, K: KeyStore, R: RevocationSource, S: SpentStore, A: AuditSink> Pep<'a, 
         {
             return Err(Code::BadTime);
         }
-        let durable = self.spent.high_water().map_err(unavailable)?;
-        let now = now.max(durable.unwrap_or(i64::MIN));
+        // E-A8: a store that trusts the host clock gives a floor; a lower `now` is raised.
+        let floor = self.spent.time_floor().map_err(unavailable)?;
+        let now = now.max(floor.unwrap_or(i64::MIN));
+        // The time is made durable before any check uses it, so even a call refused
+        // before the spend moves the mark, and a restart cannot go back (F1 round 6).
+        let durable = self.spent.raise_high_water(now).map_err(unavailable)?;
+        let now = now.max(durable);
         Ok(self.high_water.fetch_max(now, Ordering::SeqCst).max(now))
     }
 

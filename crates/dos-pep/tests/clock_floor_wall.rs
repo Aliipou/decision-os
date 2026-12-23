@@ -53,7 +53,11 @@ fn caller_now_below_wall_is_raised_file() {
         .set("issued_at_ms", "0")
         .set("token_expires_at_ms", "100");
     let r = call(&env, &store, &old, 0);
-    assert_eq!(r, Err(Code::Expired), "caller now=0 accepted on a fresh store");
+    assert_eq!(
+        r,
+        Err(Code::Expired),
+        "caller now=0 accepted on a fresh store"
+    );
     // A token valid at the real time still runs.
     let live = Dec::allow()
         .set("issued_at_ms", "0")

@@ -34,6 +34,8 @@ pub struct FileSpentStore {
     dir_id: FsId,
     lock_id: FsId,
     options: StoreOptions,
+    /// Raise a caller's `now` to the host clock (E-A8). Off unless `with_wall_floor`.
+    wall_floor: bool,
 }
 
 /// What a read of an existing marker found.
@@ -66,9 +68,18 @@ impl FileSpentStore {
             dir_id,
             lock_id,
             options,
+            wall_floor: false,
         };
         store.check_identity()?;
         Ok(store)
+    }
+
+    /// Trust the host clock as a floor for every caller's `now` (E-A8): a `now` below it
+    /// is raised to it. Production stores should turn this on; it is off by default
+    /// because tests run on fixed historical times.
+    pub fn with_wall_floor(mut self) -> Self {
+        self.wall_floor = true;
+        self
     }
 
     pub fn dir(&self) -> &Path {
@@ -292,6 +303,25 @@ impl FileSpentStore {
 impl SpentStore for FileSpentStore {
     fn time_ceiling(&self) -> Result<Option<i64>, StoreError> {
         crate::wall_ceiling().map(Some)
+    }
+
+    fn time_floor(&self) -> Result<Option<i64>, StoreError> {
+        if self.wall_floor {
+            crate::wall_ms().map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn raise_high_water(&self, now_unix_ms: i64) -> Result<i64, StoreError> {
+        let _lock = fsutil::lock_exclusive(&self.lock_path(), self.options.lock_timeout)?;
+        self.check_identity()?;
+        let mark = self.read_clock()?;
+        let high_water = raised_mark(mark, now_unix_ms)?;
+        if mark != Some(high_water) {
+            self.write_clock(high_water)?;
+        }
+        Ok(high_water)
     }
 
     fn high_water(&self) -> Result<Option<i64>, StoreError> {
