@@ -332,12 +332,29 @@ impl FileSink {
             })();
             if let Err(e) = written {
                 // Err must mean "no entry": take back what was written (best effort).
-                let _ = f.set_len(len);
-                let _ = f.sync_all();
+                let _ = rollback(&f, len);
                 return Err(e);
             }
             Ok(receipt)
         })
+    }
+}
+
+/// Truncates a failed append back to `len` and makes that durable.
+fn rollback(f: &File, len: u64) -> std::io::Result<()> {
+    #[cfg(test)]
+    if seam::FAIL_ROLLBACK.with(std::cell::Cell::get) {
+        return Err(std::io::Error::other("injected rollback failure"));
+    }
+    f.set_len(len)?;
+    f.sync_all()
+}
+
+#[cfg(test)]
+mod seam {
+    thread_local! {
+        /// Test-only fault injection: the rollback of a failed append fails.
+        pub(super) static FAIL_ROLLBACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 }
 
@@ -410,4 +427,87 @@ fn has_python_line_break(line: &[u8]) -> bool {
         || line
             .windows(3)
             .any(|w| w == [0xE2, 0x80, 0xA8] || w == [0xE2, 0x80, 0xA9])
+}
+
+#[cfg(test)]
+mod rollback_tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    /// An anchor whose publish fails on demand: the entry's bytes are written and synced,
+    /// then the append fails (a write failure after the bytes land).
+    struct FlakyAnchor(Arc<AtomicBool>);
+    impl Anchor for FlakyAnchor {
+        fn publish(&self, _head: &Head) -> Result<(), StoreError> {
+            if self.0.load(Ordering::SeqCst) {
+                Err(StoreError::Unavailable)
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    fn lines(p: &Path) -> usize {
+        fs::read(p).unwrap().iter().filter(|b| **b == b'\n').count()
+    }
+
+    /// A-ROLLBACK: the append fails after its bytes landed and the rollback also fails.
+    /// The entry stays in the log while the caller saw Err; a retry through this sink
+    /// must then refuse instead of writing a second copy.
+    #[test]
+    fn failed_rollback_poisons_the_sink() {
+        let dir = std::env::temp_dir().join(format!("dos-audit-rollback-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("audit.log");
+        let fail = Arc::new(AtomicBool::new(true));
+        let sink = FileSink::open_with_anchor(
+            &path,
+            &[9u8; 32],
+            Some(Box::new(FlakyAnchor(fail.clone()))),
+        )
+        .unwrap();
+        let entry = br#"{"kind":"outcome","ran":true,"tok":"t1"}"#;
+
+        seam::FAIL_ROLLBACK.with(|c| c.set(true));
+        let first = sink.append(entry);
+        seam::FAIL_ROLLBACK.with(|c| c.set(false));
+        assert_eq!(first, Err(StoreError::Unavailable), "append must report failure");
+        // The state the bug leaves: the entry is still in the log and verifies.
+        assert_eq!(lines(&path), 1, "entry still present after a failed rollback");
+        assert!(sink.verify_own(None).is_ok(), "the leftover entry verifies");
+
+        // A retry (now with everything healthy) must not write a duplicate entry.
+        fail.store(false, Ordering::SeqCst);
+        let retry = sink.append(entry);
+        let n = lines(&path);
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(retry, Err(StoreError::Unavailable), "poisoned sink must refuse");
+        assert_eq!(n, 1, "retry wrote a duplicate entry");
+    }
+
+    /// A failed append whose rollback works leaves no entry and does not poison.
+    #[test]
+    fn successful_rollback_does_not_poison() {
+        let dir = std::env::temp_dir().join(format!("dos-audit-rollback-ok-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("audit.log");
+        let fail = Arc::new(AtomicBool::new(true));
+        let sink = FileSink::open_with_anchor(
+            &path,
+            &[9u8; 32],
+            Some(Box::new(FlakyAnchor(fail.clone()))),
+        )
+        .unwrap();
+        let entry = br#"{"kind":"outcome","ran":true,"tok":"t1"}"#;
+        assert_eq!(sink.append(entry), Err(StoreError::Unavailable));
+        assert_eq!(lines(&path), 0);
+        fail.store(false, Ordering::SeqCst);
+        let r = sink.append(entry);
+        let n = lines(&path);
+        let _ = fs::remove_dir_all(&dir);
+        assert!(r.is_ok(), "{r:?}");
+        assert_eq!(n, 1);
+    }
 }
