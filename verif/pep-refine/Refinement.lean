@@ -202,13 +202,8 @@ macro "norm_step" : tactic =>
       absV_toV, toV, not_true_eq_false, not_false_eq_true, and_true, and_false, true_and,
       false_and, ite_true, ite_false])
 
-/-- The code computes the LIMIT debt as `if s then true else if a then true else any_limit`
-    (with the world threaded through); the table has `s || a || any_limit`. -/
-theorem owed_ite {α : Type} (p : α) (s a L : Bool) :
-    (if s = true then ok (p, true) else if a = true then ok (p, true) else ok (p, L) :
-      Result (α × Bool)) = ok (p, s || a || L) := by
-  cases s <;> cases a <;> rfl
-
+-- the mock run (local) needs between 50k and 200k; the real library's simp may be slower
+set_option maxHeartbeats 1000000 in
 theorem admit_eq (w : W) (f : gate.Facts) (auth : RV) (evs : Slice RV) (now : Std.I64) :
     gate.admit ports w f auth evs now =
       ok (out (PepTable.table K (fun m => m.val) w (absF f) (absV auth) (evs.val.map absV) now.val)) := by
@@ -234,11 +229,6 @@ theorem admit_eq (w : W) (f : gate.Facts) (auth : RV) (evs : Slice RV) (now : St
   generalize decide (absV signed = Pep.Verdict.limit) = s
   generalize decide (absV auth = Pep.Verdict.limit) = a
   generalize PepTable.anyLimit (evs.val.map absV) = L
-  -- one LIMIT-debt flag on both sides
-  simp only [owed_ite, bind_ok, Aeneas.Std.uncurry_apply_pair]
-  obtain ⟨O, hO⟩ : ∃ O, (s || a || L) = O := ⟨_, rfl⟩
-  simp only [hO]
-  clear hO
   -- rows 15, 16 (DEFER, DENY): decided by E alone
   cases E <;> norm_step
   -- row 17 (token), 18 (not yet valid), 19 (expired: none or now >= exp)
@@ -268,7 +258,13 @@ theorem admit_eq (w : W) (f : gate.Facts) (auth : RV) (evs : Slice RV) (now : St
   -- row 22 (CONTAIN), 23 (LIMIT without payload)
   all_goals cases contain_ok
   all_goals norm_step
-  all_goals cases O
+  -- the LIMIT debt: the code tests `s`, then `a`, then threads `any_limit`; splitting `s` and `a`
+  -- turns each of its `if`s into `ok ..` whatever shape the do-elaboration gave the bind (round 6:
+  -- a lemma matching one shape made no progress on the real library)
+  all_goals cases s
+  all_goals cases a
+  all_goals norm_step
+  all_goals cases L
   all_goals cases has_transformed
   all_goals norm_step
   -- payload row, 24 (audit intent), 25 (the one-time spend)

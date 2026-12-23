@@ -127,6 +127,15 @@ Mock result: the whole Refinement.lean elaborates with 0 errors (only unused-sim
 Workflow: the step now prints every `error` line with 15 lines of context before the tail, and
 refinement.log is also uploaded on its own (`refine-pep-refinement-log`).
 
+## Round 7 (2026-12-23): CI run 51267392975 on 477040e
+
+One error left: `simp only [owed_ite, ..]` made no progress on the real library (in CI
+`bind_tc_ok` is unused at the first simp while the mock uses it, so the bind shapes differ).
+`owed_ite` and the folded flag are gone. The tail splits `s` and `a` instead, so each of the
+code's `if`s becomes `ok ..` whatever the bind shape. Mock: 0 errors (27 s); admit_eq needs
+50k-200k heartbeats there, so it gets `maxHeartbeats 1000000`. Every other step uses only generic
+lemmas present in both (bind_ok, bind_tc_ok, uncurry_apply_pair, ↓reduceIte, ...) inside `try`.
+
 ## Evidence (local)
 
 Tests (`cargo +1.96.0-x86_64-pc-windows-gnu test -p dos-pep -- --nocapture`, target dir on C:
