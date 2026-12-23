@@ -307,6 +307,30 @@ theorem hash_tamper_detects {Hash : Type} (M : Audit.Model (Nat × Nat) Hash) :
   apply hne
   rw [← s'.2, ← s.2, hc]
 
+/-- NEW (RT8-1): the journal hash model of the stack (`Stack.JHash`): the audit entry hash `M.h`
+    over the encoded record, at the record's position after the previous hash. The model
+    journal's anchor is its chain digest (length, head hash); verification recomputes the chain
+    from the presented records (every link rebuilt) and compares the digest. -/
+def journalJH {Hash : Type} (M : Audit.Model (Nat × Nat) Hash) :
+    JHash (Sum (Nat × Nat) (Nat × Nat)) Hash :=
+  ⟨M.genesis, fun s p b => M.h s p (jEnc b)⟩
+
+/-- A collision of `journalJH M` is a collision of the audit entry hash `M.h` (`jEnc` is
+    injective): equal output, different (position, previous hash, encoded record). -/
+theorem journalJH_coll_is_audit_coll {Hash : Type} (M : Audit.Model (Nat × Nat) Hash)
+    (i i' : Nat × Hash × Sum (Nat × Nat) (Nat × Nat))
+    (he : (journalJH M).h i.1 i.2.1 i.2.2 = (journalJH M).h i'.1 i'.2.1 i'.2.2) (hne : i ≠ i') :
+    M.h i.1 i.2.1 (jEnc i.2.2) = M.h i'.1 i'.2.1 (jEnc i'.2.2) ∧
+      (i.1, i.2.1, jEnc i.2.2) ≠ (i'.1, i'.2.1, jEnc i'.2.2) := by
+  refine ⟨he, fun e => hne ?_⟩
+  simp only [Prod.mk.injEq] at e
+  obtain ⟨h1, h2, h3⟩ := e
+  have h4 := jEnc_inj _ _ h3
+  obtain ⟨a, b, c⟩ := i
+  obtain ⟨a', b', c'⟩ := i'
+  simp only at h1 h2 h4
+  rw [h1, h2, h4]
+
 def modelImpl (db : CoreV2.DB) (env : Authority.Env) (rightOf : Nat → Authority.Right)
     {Hash : Type} (M : Audit.Model (Nat × Nat) Hash)
     (Sig : Type) [DecidableEq Sig] (kSign aSign : Body → Sig)
@@ -340,9 +364,10 @@ def modelImpl (db : CoreV2.DB) (env : Authority.Env) (rightOf : Nat → Authorit
   lWrite := auditWrite M
   lEntries := fun l => l.1.map (fun e => e.body)
   Anc := Nat × Hash
-  jAnchor := jAnchorH M
-  jVerify := jVerifyH M
-  jColl := jCollH M
+  jAnchor := (journalJH M).digest
+  jVerify := fun l a => (journalJH M).digest l = a
+  Hash := Hash
+  jH := journalJH M
   AOp := AOp
   permits := permits
   world := world
@@ -577,14 +602,21 @@ theorem anchor_detects_model {Hash : Type} (M : Audit.Model (Nat × Nat) Hash) :
       (fun l' a => Audit.Matches M a.1 a.2 l') :=
   fun _ _ h => Audit.truncation_visible M h
 
-/-- A-ANCHOR DISCHARGED for the model journal (the `TamperDetectsUpTo` hypothesis of the top
-    theorem): hash chain with interior verification, anchor (length, head hash), up to a
-    collision `jCollH`, which the per-run assumption `JNoCollision` excludes. -/
+/-- A-ANCHOR DISCHARGED for the model journal (RT8-1: the `ChainAnchor` hypothesis of the top
+    theorem): the anchor is the chain digest of the journal hash model. -/
+theorem journal_chain_anchor :
+    ChainAnchor (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote) :=
+  fun _ _ h => h
+
+/-- Hence the model journal detects every tamper up to a collision of `journalJH M` (a collision
+    of the audit entry hash, `journalJH_coll_is_audit_coll`), which the per-run collision-game
+    assumption `JNoCollision` excludes. The Audit-vocabulary form (interior verification with
+    `Audit.Valid`, collision as `¬ Audit.NoCollision`) is `hash_tamper_detects`. -/
 theorem journal_tamper_detects :
     TamperDetectsUpTo (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote).jAnchor
       (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote).jVerify
       (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote).jColl :=
-  hash_tamper_detects M
+  chain_upto _ (journal_chain_anchor db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote)
 
 /-- Every reachable audit log of the model stack is a valid hash chain. -/
 theorem audit_log_valid
@@ -618,7 +650,7 @@ theorem model_no_unauthorized_effect
     (pep_oblig db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote)
     (persist_model db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote)
     (failclosed_model db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote) hX hT
-    (journal_tamper_detects db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote) hM hCan
+    (journal_chain_anchor db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote) hM hCan
     (audit_oblig db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote) hE
 
 
@@ -677,6 +709,8 @@ end StackDischarge
 #print axioms StackDischarge.rust_clock_admissible
 #print axioms StackDischarge.anchor_detects_model
 #print axioms StackDischarge.journal_tamper_detects
+#print axioms StackDischarge.journal_chain_anchor
+#print axioms StackDischarge.journalJH_coll_is_audit_coll
 #print axioms StackDischarge.hash_tamper_detects
 #print axioms StackDischarge.persist_model
 #print axioms StackDischarge.audit_oblig
