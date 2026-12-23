@@ -13,6 +13,7 @@ mod fs;
 mod http;
 mod manifest;
 mod path;
+mod route;
 
 use std::fmt;
 use std::path::PathBuf;
@@ -27,10 +28,11 @@ pub use manifest::{
     EffectKind, FsGrant, Grant, HostGrant, HttpGrant, Manifest, ResourceType, Tool, seal_manifest,
     verify_manifest,
 };
+pub use route::{Connectors, Route, UNKNOWN_EFFECT};
 
 /// Why the broker refused. `code` is stable: `manifest`, `grant`, `unknown_tool`,
 /// `bad_argument`, `bad_path`, `bad_url`, `outside_grant`, `hard_link`, `too_large`, `io`,
-/// `http`.
+/// `http`, `unknown_effect` ([`Connectors`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BrokerError {
     pub code: &'static str,

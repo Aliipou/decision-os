@@ -19,9 +19,11 @@ The broker removes that class for the tools it knows:
    carries the grant: the filesystem root, or the HTTP hosts and ports.
 2. A tool with a manifest is **executed by the gateway itself** through a typed connector,
    after the existing decision. It is never forwarded.
-3. A tool without a manifest has an `unknown_effect`. The broker never executes it (DEFER).
-   The gateway keeps the current forwarding path for it, and the audit says
-   `"effect":"unknown_effect"`.
+3. A tool without a manifest has an `unknown_effect`. It DEFERs (CEE B7: uncertain state, no
+   new privileged effect): `Connectors::execute` meets the call with a live DEFER through the
+   PEP evaluator seam, so the PEP refuses it (`verdict_defer`), audits the refusal, and the
+   one-time token stays unspent. It is never forwarded. A legacy forward, if ever kept, needs
+   an explicit, audited owner override (`design/cee/design.md` 2.1).
 4. Every brokered call is audited with its effect and its resource ids before the effect.
 
 Out of scope: sandboxing the upstream MCP servers (B5), per-task capabilities minted by the
@@ -106,7 +108,8 @@ broker there would run effects without a token. It lands with the trusted-path P
 `Brokered::{Unknown, Refuse(reason), Run(BrokeredCall)}` and `Proxy::with_broker`. In
 `release` (only reached after `Allow`):
 
-- `Unknown`: audit `ALLOW` with `effect: unknown_effect`, forward as today.
+- `Unknown`: DEFER, audited, never forwarded (superseded the earlier "forward as today";
+  CEE B7, `Connectors` / `Route` in `dos-broker` have no forward disposition).
 - `Refuse`: audit `DENY` with the effect, reply `isError`.
 - `Run`: audit `ALLOW` with effect and resource ids (fail closed if the write fails), run the
   connector, reply `{"result": {"content": [...], "isError": false}}`. A connector error
@@ -118,8 +121,8 @@ keep working; `CoreAudit` writes `effect` and `resources` into the entry.
 
 `dos-gateway`: `GatewaySettings::broker: Option<Broker>`; `from_home` loads
 `<home>/connectors/*.json` when `<home>/keys/owner.pub` exists. A manifest that does not
-verify is not loaded and is reported on stderr; its tools then fall back to `unknown_effect`
-forwarding, never to unchecked brokering. A manifest whose grant cannot be opened (root
+verify is not loaded and is reported on stderr; its tools then DEFER as `unknown_effect`,
+never forwarded and never brokered unchecked. A manifest whose grant cannot be opened (root
 missing) is likewise not loaded.
 
 ## 4. Failure modes (each must refuse)
@@ -197,7 +200,7 @@ Tests first, see them fail, then code.
   exact tool and arguments, untrusted key, DENY, forged token, bad signature, audit down.
 - Later (with section 3.3), `dos-gateway/tests/broker_e2e.rs`: real proxy with the fake MCP server and a signed
   manifest; brokered write lands in the root and never reaches the server; escape attempt
-  refused and audited; unmanifested tool forwarded and audited `unknown_effect`; audit log
+  refused and audited; unmanifested tool deferred and audited, never forwarded; audit log
   verifies. Throwaway HOME for everything that touches config.
 
 ## 6. Decisions recorded
