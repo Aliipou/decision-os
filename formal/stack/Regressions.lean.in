@@ -2,7 +2,7 @@
 
 GENERATED into `Regressions.lean` by `formal/stack/assemble.py` (Stack.lean + pep/PepDurable.lean
 + this file), so that CI checks it standalone like every formal file. The red-team files
-(`rt/f1-stack`: RedTeam.lean .. RedTeam5.lean) import an older `Stack` and no longer build; each of
+(`rt/f1-stack`: RedTeam.lean .. RedTeam6.lean) import an older `Stack` and no longer build; each of
 their attacks is restated here against the current definitions (only constructor arity adapted)
 and proved refuted, so an old attack cannot silently come back. RT2-2 was DECIDED (ledger
 A-SYNC), not refuted: the in-semantics trace and the refuted crash-crossing variant are both here.
@@ -18,7 +18,8 @@ A-SYNC), not refuted: the in-semantics trace and the refuted crash-crossing vari
 | RedTeam3 RT3-1 | authority checked at a clock below the store's mark | `reg_rt3_1_*` |
 | RedTeam4 RT4-1 | store never raises its mark: clock rollback | `reg_rt4_1_*` |
 | RedTeam4 RT4-2 | failed audit write still appends: duplicate entry | `reg_rt4_2_*` |
-| RedTeam5 RT5-1 | mark raised on grants only: refused call ignored | `reg_rt5_1_*` |
+| RedTeam5 RT5-1 | mark raised on grants only: refused call ignored | `reg_rt5_1_*` (exact trace) |
+| RedTeam6 RT6-1 | length anchor passes a same-length rewrite | `reg_rt6_1_*` |
 -/
 
 namespace Regressions
@@ -151,24 +152,60 @@ theorem reg_rt4_2_failed_write_duplicates :
 
 /-! ### RedTeam5.lean -/
 
-/-- RT5-1: the store that raises its mark only on grants fails `PepOblig` (`vol_raise`), and the
-    red-team's claimed configuration (grant of expiry 100 at caller time 0 after a call at 2000
-    refused by a fault, no crash between, with the property holding) does not exist. Across a
-    crash a call refused before the store leaves no mark (ledger A-VOLATILE). -/
+/-- RedTeam5's exact trace (`rt5_1_refused_call_ignored`, steps r1..r8), newest first: request,
+    legit, auth at 0, sign, a call at caller time 2000 refused by a timeout, a call at caller
+    time 0 granted, prepare, effect. -/
+def rt5Trace : List refMarkI.E :=
+  [Ev.effect 7 (some 1), Ev.prep 1 7, Ev.spend 0 dOk 0 .none true, Ev.auth 7 () 0 .none true,
+   Ev.spend 0 dOk 2000 .timeout false, Ev.auth 7 () 2000 .timeout false, Ev.sign dOk,
+   Ev.auth 7 () 0 .none true, Ev.legit 7 .none .allow, Ev.request 7 ()]
+
+/-- RT5-1, restated EXACTLY: RedTeam5's trace is still reachable on `refMarkI` (so this is the
+    red-team's own trace), and no configuration with that trace satisfies the property; also
+    `refMarkI` fails `PepOblig` (`vol_raise`), and on the demo stack the pattern is unreachable.
+    NOT claimed: the membership-only variant with a crash between the two calls; that is ledger
+    A-VOLATILE (real Rust behaviour, code fix pending on fix/pep-clock-floor). -/
 theorem reg_rt5_1_refused_call_ignored :
+    (∃ c, Reach refMarkI c ∧ c.tr = rt5Trace) ∧
+    (¬ ∃ c, Reach refMarkI c ∧ NoUnauthorizedEffect refMarkI c ∧ c.tr = rt5Trace) ∧
     ¬ PepOblig refMarkI ∧
-    (¬ ∃ c, Reach refMarkI c ∧ NoUnauthorizedEffect refMarkI c ∧ Ev.effect (7 : Nat) (some 1) ∈ c.tr ∧
-      ∃ post pre, c.tr = post ++ Ev.spend 0 dOk 0 .none true :: pre ∧
-        Ev.spend 0 dOk 2000 .timeout false ∈ pre ∧ Ev.crash ∉ pre ∧ dOk.body.exp ≤ 2000) ∧
     (¬ ∃ c post s q, Reach demoI c ∧
       c.tr = post ++ Ev.spend 0 dOk 0 .none true :: (s ++ Ev.spend 0 dOk 2000 .timeout false :: q) ∧
       Ev.crash ∉ s) := by
-  refine ⟨without_refused_mark_raise.2.2.2.2.2.2.2.1, ?_, rt5_1_refused_call_ignored_refuted⟩
-  rintro ⟨c, _, h, _, post, pre, e, hm, hcr, _⟩
-  obtain ⟨s, q, hpre⟩ := List.append_of_mem hm
-  have := h.2.2.2.2 post pre 0 dOk 0 .none e s q 0 dOk 2000 .timeout false hpre
-    (fun hx => hcr (by rw [hpre]; exact List.mem_append_left _ hx)) (by decide)
-  exact absurd this (by decide)
+  refine ⟨?_, ?_, without_refused_mark_raise.2.2.2.2.2.2.2.1, rt5_1_refused_call_ignored_refuted⟩
+  · have r1 := Reach.request _ (7 : Nat) () (Reach.init (I := refMarkI))
+    have r2 := Reach.legit _ (7 : Nat) () .none r1 (by simp)
+    have r3 := Reach.auth _ (7 : Nat) () 0 .none r2 (by simp)
+    have r4 := Reach.sign _ bOk r3 (by
+      refine ⟨⟨7, .none, rfl, by simp [demoI, bOk], fun _ => ⟨(), 0, .none, ?_⟩⟩, ?_⟩
+      · simp [demoI]
+      · intro d h; simp at h)
+    have r5 := Reach.spend _ 0 dOk (7 : Nat) () 2000 .timeout 2000 false false ([], 0) r4
+      (Or.inl ⟨dOk, by simp [dOk], rfl⟩) (by decide) (by decide) (by decide)
+    have r6 := Reach.spend _ 0 dOk (7 : Nat) () 0 .none 0 true true ([1], 0) r5
+      (Or.inl ⟨dOk, by simp [dOk], rfl⟩) (by decide) (by decide) (by decide)
+    have r7 := Reach.prepare _ dOk (7 : Nat) r6 (by simp) rfl
+    have r8 := Reach.effect _ dOk (7 : Nat) r7 (by simp [dOk, bOk])
+    exact ⟨_, r8, rfl⟩
+  · rintro ⟨c, _, h, e⟩
+    have := h.2.2.2.2 [Ev.effect 7 (some 1), Ev.prep 1 7] _ 0 dOk 0 .none e
+      [Ev.auth 7 () 0 .none true] _ 0 dOk 2000 .timeout false rfl (by simp) (by decide)
+    exact absurd this (by decide)
+
+/-! ### RedTeam6.lean -/
+
+/-- RT6-1: the length anchor (`lenI`) meets `AnchorDetects` but not the hypothesis
+    `TamperDetects`, and with it the `rewrite` step forges an audit entry; against the demo
+    anchor the red-team's rewritten journal fails verification; every reachable demo log holds
+    exactly the written entries. -/
+theorem reg_rt6_1_length_anchor_misses_rewrite :
+    ¬ TamperDetects lenI.jAnchor lenI.jVerify ∧
+    ¬ demoI.jVerify (journal demoI [(1, 7)] []) (demoI.jAnchor (journal demoI [] [(1, 7)])) ∧
+    (∀ c, Reach demoI c → demoI.lEntries c.log = audits c.tr) ∧
+    (∃ c, Reach lenI c ∧ lenI.lEntries c.log = [(1, 7)] ∧ audits c.tr = []) :=
+  ⟨rt6_1_length_anchor_misses_rewrite_refuted.2.1, rt6_1_length_anchor_misses_rewrite_refuted.2.2.1,
+    rt6_1_length_anchor_misses_rewrite_refuted.2.2.2,
+    without_tamper_detects.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2⟩
 
 end Regressions
 
@@ -184,3 +221,4 @@ end Regressions
 #print axioms Regressions.reg_rt4_1_clock_rollback
 #print axioms Regressions.reg_rt4_2_failed_write_duplicates
 #print axioms Regressions.reg_rt5_1_refused_call_ignored
+#print axioms Regressions.reg_rt6_1_length_anchor_misses_rewrite
