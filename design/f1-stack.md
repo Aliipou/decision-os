@@ -1,4 +1,4 @@
-# F1/F2: stack-wide specification of "No Unauthorized Effect" (revision 5)
+# F1/F2: stack-wide specification of "No Unauthorized Effect" (revision 6)
 
 **A proof is valid only for the exact implementation and assumptions it covers.** Everything
 below is a statement about Lean models at named commits. None of it is a proof about the Rust
@@ -26,6 +26,22 @@ leaves the entries unchanged); `auditFail` now keeps the returned log. A-ANCHOR 
 predicate `AnchorDetects`; A-TIMEOUT is the named hypothesis `NoLateRemote`
 (`without_no_late_remote`).
 
+Revision 6 answers red-team round 5 (`rt/f1-stack` 27da88b, `RedTeam5.lean`). RT5-1 (S2,
+`mark_raise` covered grants only, so a call refused by a fault left no mark) is refuted by the
+in-memory mark `Impl.pVol` and three new `PepOblig` fields: `mark_store` (every fault-free call
+that passed the pre-store checks `PreOk` raises the DURABLE mark to its clock, granted or refused,
+as `try_spend_at` does also for `AlreadySpent`), `vol_raise` (every call without a storage fault
+raises the IN-MEMORY mark, as `clock()` does) and `vol_spend`/`vol_tick` (monotone until a
+crash); `clock` also bounds `pVol`. `NoUnauthorizedEffect` gains two no-rollback conjuncts (via
+`clock_bound`); `clock_mono` gives the per-call form; `without_refused_mark_raise` shows the
+clause is necessary. What is ASSUMED instead (ledger A-VOLATILE): across a crash, a call refused
+BEFORE the store leaves no mark. A-ANCHOR (S3) is now a hypothesis of the top theorem: the
+adversary step `Reach.truncate` rolls the journal (alarms, which Rust derives from the log, plus
+audit entries) back to any strictly shorter journal that verifies against its anchor; the
+hypothesis `AnchorDetects I.jAnchor I.jVerify` rules it out (`without_anchor_detects`: necessary).
+`NoLateRemote` is described as what it is (a declared bit, A-TIMEOUT). Every earlier red-team
+attack is ported to the current model and refuted in `formal/stack/Regressions.lean`.
+
 Revision 4 answers red-team round 3 (`rt/f1-stack` 4dd8a69, `RedTeam3.lean`): RT3-1 (`te`
 below the store's mark) is refuted by restoring `te = pNow pep t` with the obligation
 `PepOblig.clock` (`t ≤ te ∧ mark ≤ te`), discharged by `StackDischarge.rust_clock_admissible`.
@@ -37,7 +53,7 @@ A-ANCHOR). The cross-process race G-CHAIN-RACE is now outside the model (S3 gap)
 Target (ROADMAP-2): `∀ e, Executed(e) ⇒ Legitimate(e) ∧ Authorized(e) ∧ SpentOnce(e) ∧ Audited(e)`.
 Revision 3 proves the weaker, honest Audited: `Audited(e) ∨ AlarmRaised(e)` (E-F1-1 revised).
 
-`Stack.no_unauthorized_effect`: for every implementation `I` meeting the twelve hypotheses
+`Stack.no_unauthorized_effect`: for every implementation `I` meeting the thirteen hypotheses
 (table below), every reachable configuration `c` whose trace has no fingerprint collision
 satisfies `NoUnauthorizedEffect I c`. For every effect `a` in the trace there is a signed
 decision `d` earlier in the trace such that:
@@ -51,7 +67,10 @@ decision `d` earlier in the trace such that:
 | permit lifetime | no `crash` between the grant and the effect (the permit is volatile, single-use, and dies with its process) |
 | Audited ∨ Alarm | exactly one matching audit entry `(tok, fp a)` in the log, OR the alarm `(tok, fp a)` is open: a pending record in the durable reconciliation store |
 
-Also: no effect carries the token of a signed decision that does not permit.
+Also: no effect carries the token of a signed decision that does not permit. No clock rollback:
+every grant's token is unexpired at the caller time of every earlier grant (RT4-1), of every
+earlier call that reached the store, granted or refused (RT5-1, durable mark), and of every
+earlier call without a storage fault since the last crash (RT5-1, in-memory mark).
 
 The alarm reading (E-F1-1, revised in revision 3): `audited_or_alarm` states the disjunction
 on its own; `alarm_survives_crash` (the alarm is durable); `pending_until_audited` (an alarm
@@ -76,6 +95,10 @@ one, and reaches a configuration where `NoUnauthorizedEffect` is false:
 | `without_durable_mark` | `PersistOblig` (restart loses the mark; all of `PepOblig` holds) | grant, effect, GC, crash, second grant, second effect |
 | `without_mediation` | `Mediation` | a permitted operation has a direct world effect |
 | `without_failclosed` | `FailClosed` | a timed-out FDK answers ALLOW, illegitimate effect |
+| `without_mark_raise` | `PepOblig.mark_raise` (store never raises its mark, RT4-1) | grant at caller time 2000, then expiry-100 token granted at caller time 0, effect runs |
+| `without_no_late_remote` | `NoLateRemote` | an effect runs after the crash of the process that held its permit |
+| `without_refused_mark_raise` | `PepOblig.vol_raise` (mark raised on grants only, RT5-1; every other `PepOblig` field and `mark_raise` hold) | call at 2000 refused by a timeout, then expiry-100 token granted at caller time 0, effect runs |
+| `without_anchor_detects` | `AnchorDetects` (verifier accepts any journal, h04) | effect pending audit; the adversary truncates the journal: neither audited nor alarmed |
 
 The other hypotheses (`FdkOblig`, `KernelOblig`, `ExecOblig`, `CanonOblig`, `AuditOblig`,
 `EufCma`, `FpNoCollision`) are shown USED only; no necessity counterexample is claimed for them.
@@ -89,11 +112,14 @@ The other hypotheses (`FdkOblig`, `KernelOblig`, `ExecOblig`, `CanonOblig`, `Aud
 | `formal/stack/Discharge.lean.in` | discharge of FDK, authority (time + revocation), PEP (durable clock), persistence, fail-closed and audit by the DOS models; `StackDischarge.model_no_unauthorized_effect` | assembled, then Lean 4.37.0 / 4.36.0 |
 | `formal/stack/Discharge.lean` | GENERATED: Stack.lean + CoreV2.lean + Authority.lean + Pep.lean + PepDurable.lean + Audit.lean + Discharge.lean.in, byte for byte | standalone (CI) |
 | `formal/stack/SgBridge.lean.in` | discharge of `AuthOblig` by the Sluicegate chain model | assembled with FreedomKernel at sluicegate 87b219a, Lean 4.14.0 (local only) |
-| `formal/stack/assemble.py` | the assembler; `--check` fails if Discharge.lean is stale | python |
+| `formal/stack/Regressions.lean.in` | every earlier red-team attack (RedTeam1-5) restated against the current model and refuted (`Regressions.reg_*`) | assembled |
+| `formal/stack/Regressions.lean` | GENERATED: Stack.lean + PepDurable.lean + Regressions.lean.in | standalone (CI), Lean 4.37.0 / 4.36.0 |
+| `formal/stack/assemble.py` | the assembler; `--check` fails if Discharge.lean or Regressions.lean is stale | python |
 
 No lake build step is needed: every file is standalone. The red-team's `RedTeam.lean` imports
 compiled modules, so it is not added to `formal/` (CI's loop would fail on it); its theorems are
-re-proved in Stack.lean (RT-1..3) and PepDurable.lean (RT-4).
+re-proved in Stack.lean (RT-1..3) and PepDurable.lean (RT-4), and every attack of rounds 1-5 is
+restated and refuted in one file, `Regressions.lean`, which CI checks.
 
 ## The model (revision 2)
 
@@ -133,14 +159,15 @@ down), `crash` (at any time: loses `ready` and `staged`; the store recovers by `
 | `FdkOblig` | FDK legitimacy | fault-free permitting verdict ⇒ `Legit` | `StackDischarge.fdk_core_oblig` (CoreV2) | refine/fdk: `Refinement.rust_refines_decideN`, `gate_core_refines` / `gate_core_complete` (extracted gate = `decideN`; needs CI); the link from decideN to CoreV2 `evaluate` (open) |
 | `AuthOblig` | Sluicegate / dos-authority chain | fault-free accept under revocation list `R` at `t` ⇒ `AuthValid` (grants, anchored, `t < exp`, no link in `R`) | `StackDischarge.auth_dos_oblig` (expiry and revocation from `Authority.verify_parts`); `StackSg.sg_auth_oblig` | sluicegate `Refinement.validate_chain_refines` / `validate_chain_complete` (dag.rs = `chainOk`, CI, 87b219a); the engine's revocation check refined to the bridge's revocation conjunct (open); dos-authority `verify_chain` to `Authority.verify` (open) |
 | `KernelOblig` | decision signing | signed body bound to the fp of an action with a legitimacy event; a permitting authority verdict backed by an auth event; fresh token | none (OPEN) | the issuer (owner question 1) |
-| `PepOblig` | PEP spend | fault-free grant at PEP clock `te` ⇒ kernel signature, every verdict permits, grant-time authority verdict true, action fp = decision fp, `te < exp` AND durable mark `< exp`; `clock`: `t ≤ pNow st t ∧ pMark st ≤ pNow st t`; `mark_raise`: a grant raises the mark to `te`; `mark_spend`/`mark_tick`: the mark never decreases; a grant creates the record; `Held` (record OR `exp ≤ durable mark`) survives every op; held ⇒ refused | `StackDischarge.pep_oblig` from `Pep.final_permitting`, `PepDurable.grant_unexpired`, `rust_clock_admissible` (clock), `grant_held`, `step_held`, `held_refuses` | refine/pep: `PepTable.table_grant_unexpired`, `table_expired_refused`, `table_grant_permitting`, `table_held_refuses`, `table_keeps_held`, `Refinement.admit_grant_iff`, `admit_grant_unexpired`, `admit_keeps_held` (CI). It must be rebased on fix/pep-durable-clock, so that the clock it refines is `max(now, high_water, durable mark)` (today `clock_max_eq` covers only the in-memory mark) and the store operation is `try_spend_at` |
+| `PepOblig` | PEP spend | fault-free grant at PEP clock `te` ⇒ kernel signature, every verdict permits, grant-time authority verdict true, action fp = decision fp, `te < exp` AND durable mark `< exp`; `clock`: `t ≤ pNow st t ∧ pMark st ≤ pNow st t`; `mark_raise`: a grant raises the mark to `te`; `mark_store`: every fault-free call that passed the pre-store checks raises the durable mark to `te`, granted or refused (RT5-1); `vol_raise`: every call without a storage fault raises the in-memory mark `pVol` to `te` (`clock()`); `clock` also bounds `pVol`; `mark_spend`/`mark_tick`/`vol_spend`/`vol_tick`: the marks never decrease; a grant creates the record; `Held` (record OR `exp ≤ durable mark`) survives every op; held ⇒ refused | `StackDischarge.pep_oblig` from `Pep.final_permitting`, `PepDurable.grant_unexpired`, `rust_clock_admissible` (clock), `grant_held`, `step_held`, `held_refuses` | refine/pep: `PepTable.table_grant_unexpired`, `table_expired_refused`, `table_grant_permitting`, `table_held_refuses`, `table_keeps_held`, `Refinement.admit_grant_iff`, `admit_grant_unexpired`, `admit_keeps_held` (CI). It must be rebased on fix/pep-durable-clock, so that the clock it refines is `max(now, high_water, durable mark)` (today `clock_max_eq` covers only the in-memory mark) and the store operation is `try_spend_at` |
 | `PersistOblig` | persistence | `Held` survives restart (records AND durable mark); the mark does not decrease across a restart | `StackDischarge.persist_model` = `PepDurable.restart_held` | fix/pep-durable-clock store tests (`dos-store/tests/clock.rs`, `dos-pep/tests/durable_clock.rs`, `rt4_restart_replay.rs`); a proof that the file/sqlite mark write is durable and in one transaction with the records (TLA+/Loom, open) |
 | `FailClosed` | failure semantics | any fault ⇒ FDK DENY, authority false, no grant | `StackDischarge.failclosed_model` | refine/pep store-down/unavailable rows (`table_store_down`); the FDK and chain fault paths (open) |
 | `ExecOblig` | executor | local check: `fpExec a = d.fp` | none (OPEN) | `dos-exec/src/proxy.rs`, `dos-pep/src/lib.rs::execute` (fingerprint compare; the effect closure runs once per `Permit`) |
-| `NoLateRemote` | executor timeouts (A-TIMEOUT) | `lateRemote = false`: no effect after the crash of its process | none (OPEN) | `dos_pep::execute`: the effect closure completes (or is cancelled) before `execute` returns; a remote operation must not outlive the call |
+| `NoLateRemote` | executor timeouts (A-TIMEOUT) | `lateRemote = false`: a DECLARED BIT of the implementation, not a model of executor behaviour; with `true` a crash keeps the staged actions | none (OPEN) | `dos_pep::execute`: the effect closure completes (or is cancelled) before `execute` returns; a remote operation must not outlive the call |
 | `Mediation` | OS boundary | a permitted operation has no direct world effect | NONE: an explicit ASSUMPTION (A-MED). It restates PR #37's claim; nothing here proves it | PR #37 (task/os-boundary f492d29): `Boundary.confined_permitted_not_world`, main result `confined_external_effects_via_pep` / `confined_external_effects_via_pep_r3` under `Enforces` / `EnforcesR3` (kernel enforcement is ledger A-OS) |
 | `CanonOblig` | canonicalization | `fpExec = S.fp` | none (OPEN) | `dos-core/src/canon.rs`, `fingerprint.rs` against the oracle |
 | `AuditOblig` | audit sink | the log starts empty; a successful write appends exactly the entry; a fault-free write succeeds; a FAILED write leaves the entries unchanged (RT4-2; Rust: A-ROLLBACK finding) | `StackDischarge.audit_oblig` (hash chain valid by `Audit.append_valid`) | `dos-audit/src/sink.rs::FileSink::append` refined to `Audit.mk` (open); `dos-pep/src/audit.rs::intent` is the durable pending record written before the effect, and `unknown_outcomes` is the reconciler (open) |
+| `AnchorDetects` | audit anchor (A-ANCHOR) | `AnchorDetects I.jAnchor I.jVerify`: against the anchor of the journal, every strictly shorter journal fails verification; this disables the adversary step `Reach.truncate` | `StackDischarge.journal_anchor_detects` (length anchor = the Rust anchor's `seq`); `anchor_detects_model` for the hash chain | `dos-audit` anchor verification (`tail_truncation_needs_anchor`); the anchor kept out of band (h04) |
 | `EufCma` | signatures | symbolic: `kSign` injective and disjoint from adversary keys | hypothesis | ledger A-EUF |
 | `FpNoCollision` | hash | no fp collision among the trace's actions | hypothesis of the theorem, per trace | ledger A-CR |
 
@@ -162,9 +189,10 @@ Only these assumptions remain. Items marked IRREDUCIBLE are on the owner's irred
 | A-MED | complete mediation: an operation the OS boundary permits has no direct world effect | `Mediation`, hypothesis of the top theorem | LIMITING: an explicit assumption until PR #37 (`confined_external_effects_via_pep`) merges and a bridge proves `Mediation` for the boundary model; `without_mediation` shows it is necessary |
 | A-SYNC | SCOPE: the theorem covers the `dos_pep::execute` path only. The shipped `dos-exec` proxy `release()` does not call dos-pep at all (the mediation gap), so the theorem applies to the shipped gateway only after #17 lands AND the E33 trusted-default flip (owner decided YES). On that path the effect runs synchronously with its grant (the effect closure runs inside the `execute` call that spent the token) | RT2-2: Authorized/SpentOnce are stated at the grant instant | DECIDED: the model proves the permit cannot cross a crash (`Ev.crash ∉ s`) and is used once. Expiry or revocation AFTER the grant instant does not retract a running call, in the model and in Rust. A re-check at the effect was not chosen: Rust does not do it, and it would only shrink the window (the effect itself takes time) |
 | G-CHAIN-RACE | S3 GAP: the chain's expiry and revocation are evaluated at the clock read `te`, before `try_spend_at` raises the mark. #42's verifier: `clock()` clamps `now` up to the durable mark before `check::run`, so the gap is only a cross-process race (another process's purge raises the mark between the read and the spend) | NOT MODELLED: `Reach.spend` is atomic, `te = pNow pep t ≥ pMark pep` at the spend (revision 3 tried a free `te`; RT3-1 showed it admits `te` below the mark of the same store) | OPEN, S3: in Rust, Authorized holds at `te`, which may lie below the mark at the spend when another process purges in between; the token itself is still refused on the raised mark. Closing it needs a re-check of the chain at the spend's mark inside the store transaction, or a two-step model (clock read, then spend) |
-| A-TIMEOUT | NAMED HYPOTHESIS `NoLateRemote I` (`I.lateRemote = false`): no effect takes place after the executing process crashed, i.e. no remote side keeps running past its call. With `lateRemote = true` a crash keeps the staged actions | hypothesis `hT` of `no_unauthorized_effect` | LIMITING: open for Rust (`dos_pep::execute` runs the closure under `catch_unwind`; a closure that starts a remote operation and returns on timeout violates it). Necessary: `without_no_late_remote` (effect after the crash of the permit's process) |
+| A-TIMEOUT | NAMED HYPOTHESIS `NoLateRemote I` (`I.lateRemote = false`): no effect takes place after the executing process crashed, i.e. no remote side keeps running past its call. HONEST READING: `lateRemote` is a constant Bool field of the implementation, i.e. a DECLARED capability, not a behavioural model of executors, timeouts or remote calls; the hypothesis only says "the implementation declares it has none", and nothing in the model checks that declaration against executor code. With `lateRemote = true` a crash keeps the staged actions | hypothesis `hT` of `no_unauthorized_effect` | LIMITING: open for Rust (`dos_pep::execute` runs the closure under `catch_unwind`; a closure that starts a remote operation and returns on timeout violates it). Necessary: `without_no_late_remote` (effect after the crash of the permit's process) |
 | A-LOGSHAPE | the abstraction `lEntries` maps the Rust audit log to its OUTCOME entries with `ran = true`, one (token, fp) each; intent entries (written for every attempt, refused replays included) and `ran = false` outcomes are filtered out. "Exactly one audit entry" means exactly one ran-outcome per (token, fp) | `AuditOblig`, `Audited ∨ Alarm` | LIMITING: the abstraction is part of the audit refinement (open). Intents are not modelled explicitly |
-| A-ANCHOR | NAMED PREDICATE `AnchorDetects anchorOf verify`: against the anchor of a log, every strictly shorter log fails verification | the alarm: in Rust it is DERIVED from the log (intents with no outcome), modelled as the separate durable store `recon` | Model: DISCHARGED for the hash chain by `StackDischarge.anchor_detects_model` (`Audit.truncation_visible`, anchor = (length, head hash)); non-vacuity `Stack.length_anchor_detects`. Rust evidence: `dos-audit/tests/audit.rs::tail_truncation_needs_anchor` (truncated log verifies without the anchor, fails `Truncated` with it). LIMIT: `tests/redteam2.rs::h04_anchor_rollback_with_matching_truncation_verifies`: an attacker who rolls the anchor back together with the log is not detected, so the anchor must live out of band. The predicate is not yet a hypothesis of the top theorem (no refinement links `recon` to the Rust log) |
+| A-ANCHOR | NAMED PREDICATE `AnchorDetects anchorOf verify`: against the anchor of a log, every strictly shorter log fails verification | the alarm: in Rust it is DERIVED from the log (intents with no outcome), modelled as the separate durable store `recon` | Model: DISCHARGED for the hash chain by `StackDischarge.anchor_detects_model` (`Audit.truncation_visible`, anchor = (length, head hash)); non-vacuity `Stack.length_anchor_detects`. Rust evidence: `dos-audit/tests/audit.rs::tail_truncation_needs_anchor` (truncated log verifies without the anchor, fails `Truncated` with it). LIMIT: `tests/redteam2.rs::h04_anchor_rollback_with_matching_truncation_verifies`: an attacker who rolls the anchor back together with the log is not detected, so the anchor must live out of band. Revision 6: a HYPOTHESIS of the top theorem (`hD`), used: the adversary step `Reach.truncate` replaces the journal (`journal`: alarms, then audit entries; truncating the log drops the alarms derived from it) by any strictly shorter journal that verifies against the anchor, and `hD` rules it out; necessary by `without_anchor_detects`. Model discharge `StackDischarge.journal_anchor_detects`. LIMITS: the alarm/log link is this abstraction, not a refinement of the Rust log; a same-length rewrite is not a `truncate` step (content integrity is the hash chain, `Audit.anchor_binds`) |
+| A-VOLATILE | RT5-1 residue: the in-memory mark is volatile. Across a crash, a call refused BEFORE the store (fault after `clock()`, failed checks) leaves no mark; a call with a storage fault at the clock's durable read raises no mark at all. A later call with an earlier caller time can then be granted a token that expired before the refused call's time | `vol_raise` (no crash, `f ≠ storage`), `mark_store` (reached the store) | ASSUMED, as Rust behaves: `high_water` is in memory, and only `try_spend_at` writes the durable mark. Closing it needs a durable mark write in `clock()` |
 | A-ROLLBACK | RUST FINDING (RT4-2): `dos-audit/src/sink.rs::FileSink::append_locked` rolls a failed append back with `let _ = f.set_len(len)`, ignoring the error. If `set_len` (or the following `sync_all`) fails, `append` returns `Err` while the line stays in the log: exactly the hidden duplicate ran-outcome entry RT4-2 describes. `AuditOblig`'s fourth clause (failed write ⇒ entries unchanged) is therefore NOT met by the Rust in that path | `AuditOblig` | OPEN: no dos-audit test covers a failing rollback (MISSING test). Fix options: return a distinct "poisoned" error and refuse further appends until verification, or make the entry visible to `unknown_outcomes` as a duplicate |
 | A-FAIR | (retired from the theorem) weak fairness of a reconciler, and a sink that is eventually up | would give liveness of Audited | NOT USED: E-F1-1 now uses the alarm reading. Returns with task T-RECON (a Rust reconciler for `unknown_outcomes`) |
 | A-REVFRESH | the revocation set the authority check reads is the current revocation state at the call (no propagation delay) | `spend` passes `revs tr` | LIMITING: open. With a delayed revocation list, the theorem's "unrevoked at te" is relative to the delayed list |
@@ -203,6 +231,10 @@ Only these assumptions remain. Items marked IRREDUCIBLE are on the owner's irred
 | RT4-2: failed write appends (`lossyI`) | `AuditOblig` fourth clause; `auditFail` keeps the returned log; Rust finding A-ROLLBACK | `rt4_2_failed_write_duplicates_refuted` |
 | A-ANCHOR prose | named predicate `AnchorDetects`, model discharge, Rust test named | `anchor_detects_model`, `length_anchor_detects` |
 | A-TIMEOUT prose | named hypothesis `NoLateRemote` | `without_no_late_remote` |
+| RT5-1: mark raised on grants only (`refMarkI`) | `Impl.pVol`, `PreOk`, `PepOblig.mark_store`, `vol_raise`, `vol_spend`, `vol_tick`; `clock` bounds `pVol`; fourth and fifth conjuncts of `NoUnauthorizedEffect`; `StackDischarge.volRaise` (refused calls raise `vol`) | `rt5_1_refused_call_ignored_refuted`, `rt5_1_store_refusal_refuted`, `rt5_1_no_refused_rollback`, `clock_bound`, `clock_mono`, `without_refused_mark_raise`, `Regressions.reg_rt5_1_refused_call_ignored` |
+| A-ANCHOR outside the theorem, no truncation step | `Reach.truncate`, `journal`, `Impl.jAnchor`/`jVerify`, hypothesis `hD` | `truncate_blocked`, `without_anchor_detects`, `StackDischarge.journal_anchor_detects` |
+| `NoLateRemote` is a constant bit | ledger A-TIMEOUT states it as a declared capability | |
+| RedTeam1-4 stopped building | every attack restated and refuted in `Regressions.lean`, checked by CI and `assemble.py --check` | `Regressions.reg_*` |
 | "weakening breaks the proof" overclaimed | necessity counterexamples; the claim is softened for the rest | section 12b |
 
 ## Two approaches for the file layout, and the choice
