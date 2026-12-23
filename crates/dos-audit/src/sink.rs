@@ -66,7 +66,8 @@ impl FileSink {
 
     /// Lets the first append continue a non-empty log that has no anchor (a log written by
     /// the Python oracle). Off by default: a non-empty log without an anchor is refused, so
-    /// a deleted anchor or a forged history cannot be signed over.
+    /// a deleted anchor or a forged history cannot be signed over. The one exception is a
+    /// single entry signed by this sink's key, which a crash before the first anchor leaves.
     pub fn adopt_unanchored(mut self, yes: bool) -> FileSink {
         self.adopt_unanchored = yes;
         self
@@ -257,31 +258,39 @@ impl FileSink {
         };
         let head_seq = st.next_seq.checked_sub(1);
         match anchor.latest()? {
-            None => {
-                // A non-empty log with no anchor was never ours (or its anchor was deleted).
-                if head_seq.is_some() && !self.adopt_unanchored {
-                    return Err(StoreError::Unavailable);
-                }
-                Ok(())
-            }
+            None => match head_seq {
+                None => Ok(()),
+                _ if self.adopt_unanchored => Ok(()),
+                // A crash (kill -9, power loss) after the first entry is synced and before
+                // its anchor is published leaves exactly this: one entry, no anchor. Continue
+                // it only if the entry is ours (strict, signed by this key). This gives an
+                // attacker nothing new: one who can delete the anchor can also empty the log,
+                // and an empty log with no anchor is already continued.
+                Some(0) => self.verify_own(None),
+                // Any longer log with no anchor was never ours (or its anchor was deleted).
+                Some(_) => Err(StoreError::Unavailable),
+            },
             Some(a) => match head_seq {
                 Some(h) if h == a.seq && st.last_hash == a.entry_hash => Ok(()),
-                Some(h) if h > a.seq => {
-                    let bytes = fs::read(&self.path).map_err(|_| StoreError::Unavailable)?;
-                    let keys = OwnKey(self.key.kid().to_hex(), self.key.verifying_key().to_bytes());
-                    let opts = VerifyOptions {
-                        keys: &keys,
-                        now_unix_ms: 0,
-                        python_compat: false,
-                        anchor: Some(a),
-                    };
-                    verify_bytes(&bytes, &opts)
-                        .map(|_| ())
-                        .map_err(|_| StoreError::Unavailable)
-                }
+                Some(h) if h > a.seq => self.verify_own(Some(a)),
                 _ => Err(StoreError::Unavailable),
             },
         }
+    }
+
+    /// The whole log verifies strictly, signed by this sink's key, against `anchor` if set.
+    fn verify_own(&self, anchor: Option<Head>) -> Result<(), StoreError> {
+        let bytes = fs::read(&self.path).map_err(|_| StoreError::Unavailable)?;
+        let keys = OwnKey(self.key.kid().to_hex(), self.key.verifying_key().to_bytes());
+        let opts = VerifyOptions {
+            keys: &keys,
+            now_unix_ms: 0,
+            python_compat: false,
+            anchor,
+        };
+        verify_bytes(&bytes, &opts)
+            .map(|_| ())
+            .map_err(|_| StoreError::Unavailable)
     }
 
     fn append_locked(&self, entry_jcs: &[u8]) -> Result<AuditReceipt, StoreError> {
