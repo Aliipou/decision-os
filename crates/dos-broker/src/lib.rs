@@ -14,6 +14,7 @@ mod fs;
 mod http;
 mod manifest;
 mod path;
+pub mod pure;
 mod route;
 
 use std::fmt;

@@ -1,0 +1,166 @@
+# Broker refinement (refine/broker): the pure decision core crates/dos-broker/src/pure.rs is
+# checked by Verus (contracts inline, cfg verus_keep_ghost) and by Kani (harnesses inline,
+# cfg kani) through formal/broker-core, which compiles that same file. Every mutant must make
+# the proofs fail, and mutants only run after the clean base passed (needs:).
+# Scope and what a green run means: formal/broker-core/README.md.
+name: broker-refine
+
+on:
+  push:
+    branches: [refine/broker]
+  pull_request:
+    paths:
+      - "crates/dos-broker/**"
+      - "formal/broker-core/**"
+      - "scripts/broker_mutate.sh"
+      - ".github/workflows/broker-refine.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash -eo pipefail {0}
+
+env:
+  VERUS_VERSION: 0.2026.12.20.7c69201
+  VERUS_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
+  KANI_VERSION: "0.68.0"
+
+jobs:
+  tests:
+    name: dos-broker tests (incl. pre-split equivalence) + clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: cargo test -p dos-broker --locked 2>&1 | tee test.log
+      - run: grep -E "Running tests/refine_broker_equiv.rs" -A3 test.log | tee -a "$GITHUB_STEP_SUMMARY"
+      - run: cargo clippy -p dos-broker --all-targets --locked -- -D warnings
+
+  verus:
+    name: Verus (clean base)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - &install-verus
+        name: Install the official Verus release and its pinned Rust toolchain
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/verus.zip" \
+            "https://github.com/verus-lang/verus/releases/download/release/${VERUS_VERSION}/verus-${VERUS_VERSION}-x86-linux.zip"
+          unzip -q "$RUNNER_TEMP/verus.zip" -d "$HOME/verus"
+          echo "$HOME/verus/verus-x86-linux" >> "$GITHUB_PATH"
+          rustup toolchain install "$VERUS_TOOLCHAIN" --profile minimal
+          cat "$HOME/verus/verus-x86-linux/version.json" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Verus must report "N verified, 0 errors"
+        env:
+          RUSTUP_TOOLCHAIN: ${{ env.VERUS_TOOLCHAIN }}
+        run: |
+          verus formal/broker-core/src/lib.rs --crate-type=lib --crate-name broker_core --edition=2021 2>&1 | tee verus.log
+          grep -E "verification results:: [1-9][0-9]* verified, 0 errors" verus.log | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Trusted-base audit (nothing assumed in the core)
+        run: |
+          if grep -nE "external_body|uninterp|assume_specification|admit\(|assume\(" crates/dos-broker/src/pure.rs; then
+            echo "trusted escape hatch in pure.rs" >&2; exit 1
+          fi
+          echo "no external_body / uninterp / assume / admit in pure.rs" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  kani:
+    name: Kani (clean base)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - &install-kani
+        name: Install Kani
+        run: |
+          cargo install --locked kani-verifier --version "${KANI_VERSION}"
+          cargo kani setup
+      - name: Kani harnesses on the pure core must all pass
+        working-directory: formal/broker-core
+        run: |
+          cargo kani --output-format terse 2>&1 | tee kani.log
+          grep -E "Complete - [0-9]+ successfully verified harnesses, 0 failures" kani.log | tee -a "$GITHUB_STEP_SUMMARY"
+
+  verus-mutants:
+    name: Verus mutant ${{ matrix.mutant }}
+    needs: verus
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        mutant: [unknown_to_forward, no_ancestor_walk, identity_index_only]
+    steps:
+      - uses: actions/checkout@v5
+      - *install-verus
+      - run: bash scripts/broker_mutate.sh "${{ matrix.mutant }}"
+      - name: Verus must FAIL with a verification error (a compile error is not a kill)
+        env:
+          RUSTUP_TOOLCHAIN: ${{ env.VERUS_TOOLCHAIN }}
+        run: |
+          if verus formal/broker-core/src/lib.rs --crate-type=lib --crate-name broker_core --edition=2021 > mutant.log 2>&1; then
+            echo "MUTANT SURVIVED: ${{ matrix.mutant }}" | tee -a "$GITHUB_STEP_SUMMARY"; exit 1
+          fi
+          if grep -qE "verification results:: [0-9]+ verified, [1-9][0-9]* errors" mutant.log; then
+            grep -E "^error|verification results" mutant.log | head -4 | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "mutant ${{ matrix.mutant }} KILLED by a failed proof obligation" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "mutant ${{ matrix.mutant }}: no verification verdict (build error?); not a kill"; tail -40 mutant.log; exit 1
+          fi
+
+  kani-mutants:
+    name: Kani mutant ${{ matrix.mutant }}
+    needs: kani
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        mutant: [unknown_to_forward, no_ancestor_walk, identity_index_only]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - *install-kani
+      - run: bash scripts/broker_mutate.sh "${{ matrix.mutant }}"
+      - name: Kani must report a FAILED harness (a compile error is not a kill)
+        working-directory: formal/broker-core
+        run: |
+          if cargo kani --output-format terse > mutant.log 2>&1; then
+            echo "MUTANT SURVIVED: ${{ matrix.mutant }}" | tee -a "$GITHUB_STEP_SUMMARY"; exit 1
+          fi
+          if grep -q "VERIFICATION:- FAILED" mutant.log; then
+            grep -E "Checking harness|VERIFICATION:- FAILED|Complete" mutant.log | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "mutant ${{ matrix.mutant }} KILLED by Kani" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "mutant ${{ matrix.mutant }}: no Kani verdict (build error?); not a kill"; tail -40 mutant.log; exit 1
+          fi
+
+  io-spelling:
+    name: I/O guard on Windows (clean base, then the path-text mutant)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash -eo pipefail {0}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Clean base - the RT spelling probes pass
+        run: cargo test -p dos-broker --locked --test rt_cee_fix1_control_spelling 2>&1 | tee base.log
+      - run: bash scripts/broker_mutate.sh path_text_compare
+        env:
+          PY: python
+      - name: Path-text mutant - an RT spelling probe must FAIL (a compile error is not a kill)
+        run: |
+          set +e
+          cargo test -p dos-broker --locked --test rt_cee_fix1_control_spelling > mutant.log 2>&1
+          rc=$?
+          set -e
+          if [ "$rc" = 0 ]; then echo "MUTANT SURVIVED: path_text_compare" | tee -a "$GITHUB_STEP_SUMMARY"; exit 1; fi
+          if grep -qE "^test rt_root_reached_through_admin_share_equal_to_home_is_refused \.\.\. FAILED" mutant.log; then
+            grep -E "^test |test result" mutant.log | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "mutant path_text_compare KILLED by the RT spelling probe" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "no test verdict (build error?); not a kill"; tail -40 mutant.log; exit 1
+          fi

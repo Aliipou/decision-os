@@ -18,6 +18,7 @@ use cap_std::ambient_authority;
 use cap_std::fs::{Dir, Metadata};
 
 use crate::BrokerError;
+use crate::pure;
 
 /// The directories no brokered effect may touch, as configured (resolved at each check).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,21 +58,26 @@ fn refuse(detail: impl Into<String>) -> BrokerError {
     BrokerError::new("control_plane", detail)
 }
 
-/// File identity of an open directory handle.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Id(u64, u64);
+/// File identity of an open directory handle (the pure core's type).
+pub(crate) use crate::pure::FileId as Id;
 
 #[cfg(windows)]
 fn id_of_meta(m: &Metadata) -> Option<Id> {
     // Filled from GetFileInformationByHandle for metadata read from an open handle.
     use cap_primitives::fs::_WindowsByHandle;
-    Some(Id(u64::from(m.volume_serial_number()?), m.file_index()?))
+    Some(Id {
+        vol: u64::from(m.volume_serial_number()?),
+        idx: m.file_index()?,
+    })
 }
 
 #[cfg(unix)]
 fn id_of_meta(m: &Metadata) -> Option<Id> {
     use cap_std::fs::MetadataExt;
-    Some(Id(m.dev(), m.ino()))
+    Some(Id {
+        vol: m.dev(),
+        idx: m.ino(),
+    })
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -129,17 +135,9 @@ impl Chain {
             .map(Chain)
     }
 
-    fn head(&self) -> Option<Id> {
-        self.0.first().copied()
-    }
-
-    /// `b` is `a` or lies beneath it.
-    fn within(b: &Chain, a: &Chain) -> bool {
-        a.head().is_some_and(|h| b.0.contains(&h))
-    }
-
-    fn overlaps(&self, other: &Chain) -> bool {
-        Chain::within(self, other) || Chain::within(other, self)
+    /// The directory itself is `h`.
+    fn is(&self, h: Id) -> bool {
+        self.0.first().is_some_and(|&x| pure::same(x, h))
     }
 }
 
@@ -166,17 +164,21 @@ impl Guard {
     /// checked at load, the configured root must still name it, and neither it nor its
     /// ancestors may meet a freshly resolved control plane (nor contain one).
     pub(crate) fn check(&self, handle: Id) -> Result<(), BrokerError> {
-        if handle != self.handle {
+        if !pure::same(handle, self.handle) {
             return Err(refuse("the effect handle is not the checked grant root"));
         }
         let planes = self.cp.resolve()?;
         let root = Chain::of(&self.root, "grant")?;
-        if root.head() != Some(handle) {
+        if !root.is(handle) {
             return Err(refuse(
                 "the grant root path no longer names the opened root",
             ));
         }
-        if planes.iter().any(|p| p.overlaps(&root)) {
+        // The decision is the pure core's (Verus and Kani: formal/broker-core).
+        if planes
+            .iter()
+            .any(|p| matches!(pure::guard(&root.0, &p.0), pure::Verdict::Refuse))
+        {
             return Err(refuse(
                 "the grant root equals, contains or lies inside the control plane",
             ));

@@ -11,6 +11,7 @@ use dos_core::store::{AuditSink, KeyStore, RevocationSource, SpentStore};
 use dos_core::verdict::Verdict;
 use dos_pep::{Executed, Pep, Permit, Refusal, Request};
 
+use crate::pure::{self, Disposition};
 use crate::{Broker, BrokerError, Output};
 
 /// The effect name (and broker error code) of a call no connector manifest describes.
@@ -33,10 +34,9 @@ impl Connectors {
     /// call would depend on which one is picked. Refuses (`control_plane`) a filesystem
     /// broker opened without the control-plane guard.
     pub fn new(brokers: Vec<Broker>) -> Result<Connectors, BrokerError> {
-        let mut seen = std::collections::BTreeSet::new();
         for b in &brokers {
             for t in b.manifest().tools.keys() {
-                if !seen.insert(t.as_str()) {
+                if matches!(pure::route(&hits(&brokers, t)), Disposition::Refuse) {
                     return Err(BrokerError::new(
                         "manifest",
                         format!("tool {t:?} is described by more than one connector manifest"),
@@ -68,14 +68,18 @@ impl Connectors {
         Connectors::new(brokers)
     }
 
+    /// The decision is [`pure::route`] over the connectors that declare `tool`. Its only
+    /// running outcome is `Run`; DEFER, refuse (unreachable: `new` refuses duplicates) and the
+    /// never-produced `Forward` all map to DEFER, so nothing but a declared tool runs.
     pub fn route(&self, tool: &str) -> Route<'_> {
-        match self
-            .brokers
-            .iter()
-            .find(|b| b.manifest().tools.contains_key(tool))
-        {
-            Some(b) => Route::Broker(b),
-            None => Route::Defer {
+        match pure::route(&hits(&self.brokers, tool)) {
+            Disposition::Run(i) => match self.brokers.get(i) {
+                Some(b) => Route::Broker(b),
+                None => Route::Defer {
+                    reason: UNKNOWN_EFFECT,
+                },
+            },
+            Disposition::Defer | Disposition::Refuse | Disposition::Forward => Route::Defer {
                 reason: UNKNOWN_EFFECT,
             },
         }
@@ -125,6 +129,17 @@ impl Connectors {
         // closure still refuses an unknown tool, should it ever be reached.
         pep.execute(&deferred, |permit| self.perform(permit))
     }
+}
+
+/// The indices of the connectors whose signed manifest declares `tool`: the I/O half of
+/// routing (name matching only); the decision is [`pure::route`].
+fn hits(brokers: &[Broker], tool: &str) -> Vec<usize> {
+    brokers
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| b.manifest().tools.contains_key(tool))
+        .map(|(i, _)| i)
+        .collect()
 }
 
 /// The `tool` member of the proposed action. The PEP binds the action to the signed decision,

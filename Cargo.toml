@@ -12,8 +12,9 @@ repository = "https://github.com/Aliipou/decision-os"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
-# Kani harnesses live under #[cfg(kani)] next to the code they prove.
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
+# Kani harnesses live under #[cfg(kani)] next to the code they prove; Verus contracts under
+# cfg(verus_keep_ghost), which only the Verus driver sets (crates/dos-broker/src/pure.rs).
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)", "cfg(verus_keep_ghost)"] }
 
 [workspace.lints.clippy]
 unwrap_used = "deny"
