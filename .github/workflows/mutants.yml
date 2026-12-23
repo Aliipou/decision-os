@@ -57,6 +57,11 @@ jobs:
         run: |
           # Exit code 2/3 (missed/timeout) is judged by the gate in the verdict job; the run
           # itself must still produce outcomes.json, which the gate requires per shard.
+          # Cap address space for the whole tree: a mutant that turns a loop into an
+          # allocating infinite loop (sink.rs read_tail `64 * 1024 -> 64 / 1024`) otherwise
+          # exhausts the runner's memory and the runner is killed before the timeout, so the
+          # shard never reports. Under the cap it fails fast and counts as caught.
+          ulimit -v 12000000
           set +e
           cargo mutants \
             --file crates/dos-pep/src/lib.rs --file crates/dos-pep/src/check.rs \
