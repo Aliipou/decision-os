@@ -46,6 +46,8 @@ fn write_mark(tx: &Transaction<'_>, mark: i64) -> Result<(), StoreError> {
 
 pub struct SqliteSpentStore {
     conn: Mutex<Connection>,
+    /// Raise a caller's `now` to the host clock (E-A8). Off unless `with_wall_floor`.
+    wall_floor: bool,
     #[cfg_attr(not(unix), allow(dead_code))]
     path: PathBuf,
     /// (device, inode) of the db file as opened. An unlinked or replaced file keeps
@@ -177,10 +179,18 @@ impl SqliteSpentStore {
         }
         Ok(SqliteSpentStore {
             conn: Mutex::new(conn),
+            wall_floor: false,
             path: path.to_path_buf(),
             #[cfg(unix)]
             ident: file_ident(path)?,
         })
+    }
+
+    /// Trust the host clock as a floor for every caller's `now` (E-A8); see
+    /// `FileSpentStore::with_wall_floor`.
+    pub fn with_wall_floor(mut self) -> Self {
+        self.wall_floor = true;
+        self
     }
 
     /// Err unless the path still names the file this store opened.
@@ -250,6 +260,30 @@ impl SqliteSpentStore {
 impl SpentStore for SqliteSpentStore {
     fn time_ceiling(&self) -> Result<Option<i64>, StoreError> {
         crate::wall_ceiling().map(Some)
+    }
+
+    fn time_floor(&self) -> Result<Option<i64>, StoreError> {
+        if self.wall_floor {
+            crate::wall_ms().map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn raise_high_water(&self, now_unix_ms: i64) -> Result<i64, StoreError> {
+        let mut conn = self.conn.lock().map_err(u)?;
+        self.still_present()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(u)?;
+        let mark = read_mark(&tx)?;
+        let high_water = raised_mark(mark, now_unix_ms)?;
+        if mark != Some(high_water) {
+            write_mark(&tx, high_water)?;
+        }
+        self.still_present()?;
+        tx.commit().map_err(u)?;
+        Ok(high_water)
     }
 
     fn high_water(&self) -> Result<Option<i64>, StoreError> {

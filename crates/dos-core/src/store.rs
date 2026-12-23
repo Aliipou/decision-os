@@ -54,6 +54,21 @@ pub trait SpentStore {
         Ok(None)
     }
 
+    /// Raise the durable mark to `max(mark, now_unix_ms)` and return it, durably, before
+    /// the caller checks anything at that time (so a refused call's time also survives a
+    /// restart, F1 round 6). Default: no durable mark (`max(high_water, now)`).
+    fn raise_high_water(&self, now_unix_ms: i64) -> Result<i64, StoreError> {
+        Ok(self
+            .high_water()?
+            .map_or(now_unix_ms, |m| m.max(now_unix_ms)))
+    }
+
+    /// The earliest time a caller's `now` may be (the trusted host clock, E-A8), or
+    /// `None` for no floor. The PEP raises a lower `now` to it. Default: `None`.
+    fn time_floor(&self) -> Result<Option<i64>, StoreError> {
+        Ok(None)
+    }
+
     /// The latest time the store accepts as a mark (for a durable store: the host wall
     /// clock plus its skew allowance), or `None` for no bound. The PEP refuses a request
     /// `now` above it before that `now` can raise any mark (RV42-1). Default: `None`.

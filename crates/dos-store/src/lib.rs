@@ -52,6 +52,14 @@ pub fn validate_token_id(token_id: &str) -> Result<(), StoreError> {
 /// until the clock caught up. See design/pep-durable-clock.md.
 pub const MAX_AHEAD_OF_WALL_MS: i64 = 5 * 60 * 1000;
 
+/// The host wall clock in Unix ms, or `Unavailable` if it cannot be read.
+pub(crate) fn wall_ms() -> Result<i64, StoreError> {
+    let d = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| StoreError::Unavailable)?;
+    i64::try_from(d.as_millis()).map_err(|_| StoreError::Unavailable)
+}
+
 /// `wall + MAX_AHEAD_OF_WALL_MS`, or `Unavailable` if the wall clock cannot be read.
 pub(crate) fn wall_ceiling() -> Result<i64, StoreError> {
     let d = SystemTime::now()
