@@ -1,0 +1,410 @@
+# F3-AUDIT (design/refine-audit.md): the shipped crates/dos-audit/src/chain.rs (what the entry hash
+# covers, the per-line link check, the verifier's walk with the anchor) is proved twice, and both
+# proofs must break on every mutant.
+#   tests  - dos-audit tests, incl. chain_equiv (the proved walk == verify_bytes on the chain, on
+#            signed logs and their tamperings, with and without anchors)
+#   model  - formal/audit/Audit.lean + verif/audit-refine/AuditLines.lean (pure Lean; the walk over
+#            parsed lines accepts exactly the Audit.Valid logs; fork_free / anchor_binds)
+#   aeneas - Charon/Aeneas extraction of the real chain.rs; Refinement.lean (extraction == walk);
+#            #print axioms; leanchecker (toolchain); every mutant must make the refinement fail
+#   verus  - Verus on the real crate (specs in chain.rs, cfg(verus_keep_ghost)); every mutant must fail
+# NO SKIPS: every step after checkout runs (`if: always()`), whatever failed before it. Only the
+# probe is non-gating. A failed gating step fails the job; the summary says which.
+name: refine-audit
+
+on:
+  push:
+    branches: [refine/audit]
+  pull_request:
+    paths:
+      - crates/dos-audit/**
+      - formal/audit/**
+      - verif/audit-refine/**
+      - .github/workflows/refine-audit.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# every run block: exit on the first failing command, and a pipeline fails if any part of it does
+# (steps that must survive a failing command, the mutant loops, say `set +e` explicitly)
+defaults:
+  run:
+    shell: bash -eo pipefail {0}
+
+env:
+  LEAN_VERSION: "4.36.0"
+  AENEAS_REV: 6aaefc2be07fd1dc53a4074c383c29b33ff369fb   # AeneasVerif/aeneas main, 2026-12-20 (Lean 4.36.0)
+  VERUS_VERSION: 0.2026.12.20.7c69201
+  VERUS_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
+  CARGO_TERM_COLOR: never
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - name: dos-audit tests (incl. chain_equiv)
+        if: always()
+        run: |
+          set -eo pipefail
+          cargo test -p dos-audit --locked -- --nocapture 2>&1 | tee "$RUNNER_TEMP/test.log" | grep -E "test result|cases agree|FAILED|panicked at"
+          grep -E "test result|cases agree" "$RUNNER_TEMP/test.log" | tee -a "$GITHUB_STEP_SUMMARY"
+          # the equivalence test must have run (a filtered-out test is not a pass)
+          grep -q "chain_equiv: [0-9]* cases agree" "$RUNNER_TEMP/test.log"
+      - name: clippy (dos-audit, all targets, deny warnings)
+        if: always()
+        run: cargo clippy -p dos-audit --all-targets --locked -- -D warnings
+      - name: Rust policy (no unsafe, purity, debug macros)
+        if: always()
+        run: bash scripts/check-rust-policy.sh
+      - name: Ghost code is erased in cargo builds (no vstd dependency, specs only under cfg(verus_keep_ghost))
+        if: always()
+        run: |
+          set -o pipefail   # a failing command before `| tee/tail/grep` must fail the step
+          if grep -n "vstd\|verus" crates/dos-audit/Cargo.toml Cargo.lock; then echo "Verus in the build" >&2; exit 1; fi
+          # every Verus construct in chain.rs/lib.rs sits behind cfg(verus_keep_ghost)
+          python3 - <<'PY'
+          import re, sys
+          bad = []
+          for p in ("crates/dos-audit/src/chain.rs", "crates/dos-audit/src/lib.rs"):
+              lines = open(p).read().splitlines()
+              for i, l in enumerate(lines):
+                  if l.lstrip().startswith("//"):
+                      continue
+                  if re.search(r"verus_spec|verus_verify|vstd", l) and "verus_keep_ghost" not in l \
+                          and "verus_keep_ghost" not in lines[i - 1]:
+                      bad.append(f"{p}:{i+1}: {l.strip()}")
+                  if re.match(r"\s*verus!\s*\{", l) and lines[i - 1].strip() != "#[cfg(verus_keep_ghost)]":
+                      bad.append(f"{p}:{i+1}: ungated verus! block")
+          print("\n".join(bad) or "all Verus constructs are behind cfg(verus_keep_ghost)")
+          sys.exit(1 if bad else 0)
+          PY
+
+  model:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Lean
+        if: always()
+        run: |
+          set -o pipefail   # a failing command before `| tee/tail/grep` must fail the step
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+            | sh -s -- -y --default-toolchain "leanprover/lean4:v${LEAN_VERSION}"
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Audit.lean + AuditLines.lean check, no sorry/axiom, standard axioms only
+        if: always()
+        run: |
+          set -euo pipefail
+          lean --version | grep -q "version ${LEAN_VERSION}"
+          # holes in code only: a word like "admit" in a comment is not a hole
+          python3 verif/audit-refine/no_holes.py formal/audit/Audit.lean verif/audit-refine/AuditLines.lean
+          d="$RUNNER_TEMP/model"; mkdir -p "$d"
+          lean -o "$d/Audit.olean" formal/audit/Audit.lean
+          LEAN_PATH="$d" lean -o "$d/AuditLines.olean" verif/audit-refine/AuditLines.lean
+          names=$(grep -E '^theorem ' verif/audit-refine/AuditLines.lean | awk '{print "AuditLines."$2}')
+          { echo "import AuditLines"; for n in $names; do echo "#print axioms $n"; done; } > "$d/Ax.lean"
+          LEAN_PATH="$d" lean "$d/Ax.lean" > "$d/ax.log" 2>&1
+          # Lean wraps long axiom lists: the checker joins them before it reads them
+          python3 verif/audit-refine/check_axioms.py "$d/ax.log" $names | tee -a "$GITHUB_STEP_SUMMARY"
+
+  aeneas:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - name: Free disk space
+        run: |
+          set -o pipefail   # a failing command before `| tee/tail/grep` must fail the step
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+      - uses: actions/checkout@v5
+      - uses: ocaml/setup-ocaml@v3
+        if: always()
+        with:
+          ocaml-compiler: 5.3.0
+      - name: Restore tool build
+        if: always()
+        id: toolcache
+        uses: actions/cache@v4
+        with:
+          path: ~/aeneas
+          key: aeneas-${{ env.AENEAS_REV }}-v1
+      - name: Build Aeneas + Charon (pinned)
+        if: always()
+        run: |
+          set -o pipefail   # a failing command before `| tee/tail/grep` must fail the step
+          if [ "${{ steps.toolcache.outputs.cache-hit }}" = "true" ] && [ -x "$HOME/aeneas/bin/aeneas" ]; then
+            echo "reusing the cached build of aeneas $AENEAS_REV (cache key pins the revision)"; exit 0; fi
+          eval "$(opam env --switch="$GITHUB_WORKSPACE" --set-switch)"
+          rm -rf "$HOME/aeneas"
+          git clone https://github.com/AeneasVerif/aeneas "$HOME/aeneas"
+          cd "$HOME/aeneas"
+          git checkout "$AENEAS_REV"
+          opam install ./src --deps-only -y
+          make setup-charon
+          opam install ./charon --deps-only -y
+          make
+      - name: Record tool versions
+        if: always()
+        run: |
+          set -o pipefail   # a failing command before `| tee/tail/grep` must fail the step
+          cd "$HOME/aeneas"
+          {
+            echo "### Tools"
+            echo "- aeneas: $(git rev-parse HEAD)"
+            echo "- charon: $(git -C charon rev-parse HEAD 2>/dev/null || tail -1 charon-pin)"
+            echo "- charon toolchain: $(grep -h channel charon/rust-toolchain* 2>/dev/null)"
+            echo "- lean (aeneas lib): $(cat backends/lean/lean-toolchain)"
+            echo "- decision-os tree: $GITHUB_SHA"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Extract the shipped chain.rs and every mutant (one variant never aborts another)
+        if: always()
+        run: |
+          set -o pipefail   # a failing command before `| tee/tail/grep` must fail the step
+          set +e
+          # grep -c prints "0" and exits 1 when nothing matches; never append to its output
+          count_sorry() { if [ -f "$1" ]; then grep -c '\bsorry\b' "$1"; true; else echo missing; fi; }
+          FLAGS="--preset=aeneas --start-from dos_audit::chain::check_chain --start-from dos_audit::chain::hashed"
+          extract() {  # $1 = variant
+            local src="$HOME/src-$1" out="$HOME/out/$1"
+            mkdir -p "$out"
+            # --lib: the crate also has the dos-audit binary, which is not extracted
+            ( cd "$src/crates/dos-audit" && "$HOME/aeneas/charon/bin/charon" cargo $FLAGS \
+                --dest-file "$out/dos_audit.llbc" -- --lib ) > "$out/charon.log" 2>&1
+            local c=$?
+            "$HOME/aeneas/bin/aeneas" -backend lean -split-files "$out/dos_audit.llbc" -dest "$out/lean" \
+              > "$out/aeneas.log" 2>&1
+            local a=$?
+            local s; s=$(count_sorry "$out/lean/Funs.lean")
+            python3 "$GITHUB_WORKSPACE/verif/audit-refine/gen_externals.py" "$out/lean" > "$out/gen.log" 2>&1
+            echo "| $1 | charon $c | aeneas $a | sorry in Funs.lean: $s | $(tr '\n' ' ' < "$out/gen.log") |" \
+              | tee -a "$GITHUB_STEP_SUMMARY"
+            ls "$out/lean"
+            sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g' "$out/charon.log" | grep -E "error|warning" -A3 | head -30
+            sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g' "$out/aeneas.log" | tr '\r' '\n' | grep -E '^\[(Error|Warn)' -A3 | head -30
+          }
+          echo "### Extraction" >> "$GITHUB_STEP_SUMMARY"
+          for v in original $(python3 verif/audit-refine/mutate.py --list); do
+            rm -rf "$HOME/src-$v"; cp -r "$GITHUB_WORKSPACE" "$HOME/src-$v"
+            rm -f "$HOME/src-$v/rust-toolchain.toml"   # charon drives its own pinned nightly
+            [ "$v" = original ] || (cd "$HOME/src-$v" && python3 verif/audit-refine/mutate.py "$v") || echo "mutant $v: NOT APPLIED"
+            extract "$v"
+          done
+          # gating: the shipped code must extract with no sorry
+          s=$(count_sorry "$HOME/out/original/lean/Funs.lean"); echo "shipped extraction: sorry=$s"
+          test "$s" = 0
+      - name: Install elan
+        if: always()
+        run: |
+          set -o pipefail   # a failing command before `| tee/tail/grep` must fail the step
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Restore Aeneas Lean library build
+        if: always()
+        uses: actions/cache@v4
+        with:
+          path: ~/aeneas/backends/lean/.lake
+          key: aeneas-lean-${{ env.AENEAS_REV }}-v1
+      - name: Build the Aeneas Lean library (Mathlib cache)
+        if: always()
+        run: |
+          set -o pipefail   # a failing command before `| tee/tail/grep` must fail the step
+          cd "$HOME/aeneas/backends/lean"
+          lake exe cache get || true
+          lake build
+      - name: Wire extraction + model into lake libs
+        if: always()
+        run: |
+          set -o pipefail   # a failing command before `| tee/tail/grep` must fail the step
+          cd "$HOME/aeneas/backends/lean"
+          mkdir -p auditmodel
+          # the SAME model files the model job checks, copied verbatim
+          cp "$GITHUB_WORKSPACE/formal/audit/Audit.lean" "$GITHUB_WORKSPACE/verif/audit-refine/AuditLines.lean" auditmodel/
+          grep -q "lean_lib AuditModel" lakefile.lean || \
+            printf '\nlean_lib AuditModel where\n  srcDir := "auditmodel"\n  roots := #[`Audit, `AuditLines]\n' >> lakefile.lean
+          for v in original $(python3 "$GITHUB_WORKSPACE/verif/audit-refine/mutate.py" --list); do
+            lib=DosAudit; [ "$v" = original ] || lib="Mut_$v"
+            rm -rf "$lib"; mkdir -p "$lib"
+            for f in "$HOME"/out/$v/lean/*.lean; do
+              case "$f" in *_Template.lean) ;; *) cp "$f" "$lib/" ;; esac
+            done
+            cp "$GITHUB_WORKSPACE/verif/audit-refine/Refinement.lean" "$lib/"
+            [ "$lib" = DosAudit ] || sed -i "s/DosAudit\./$lib./g" "$lib"/*.lean
+            grep -q "lean_lib $lib " lakefile.lean || \
+              printf '\nlean_lib %s where\n  globs := #[.submodules `%s]\n' "$lib" "$lib" >> lakefile.lean
+          done
+          ls DosAudit; tail -12 lakefile.lean
+      - name: Typecheck the extraction of the shipped code
+        if: always()
+        run: |
+          cd "$HOME/aeneas/backends/lean"
+          set -o pipefail
+          lake build AuditModel DosAudit.Funs 2>&1 | tail -60 | tee "$HOME/out/typecheck.log"
+      - name: Probe (NON-GATING; prints the extracted shapes for the proof)
+        if: always()
+        continue-on-error: true
+        run: |
+          set -o pipefail   # a failing command before `| tee/tail/grep` must fail the step
+          cd "$HOME/aeneas/backends/lean"
+          cp "$GITHUB_WORKSPACE/verif/audit-refine/Probe.lean" .
+          # informational: a failing #check is not a verification failure
+          prc=0; lake env lean Probe.lean > "$HOME/out/probe.log" 2>&1 || prc=$?
+          echo "probe exit (informational): $prc" | tee -a "$GITHUB_STEP_SUMMARY"
+          head -c 30000 "$HOME/out/probe.log"
+      - name: Refinement proof (gating)
+        if: always()
+        run: |
+          set -o pipefail   # a failing command before `| tee/tail/grep` must fail the step
+          cd "$HOME/aeneas/backends/lean"
+          rm -f "$HOME/out/base_proof_ok"
+          rc=0; lake build DosAudit.Refinement > "$HOME/out/refinement.log" 2>&1 || rc=$?
+          # the real error first (round 5: a huge goal pushed it out of the tail), then the tail
+          echo "=== error lines (+15 lines of context each) ==="
+          grep -n -A15 -E "^error|: error" "$HOME/out/refinement.log" | head -400 || true
+          echo "=== tail ==="
+          grep -vE "^(✔|info:)" "$HOME/out/refinement.log" | tail -200 || true
+          echo "refinement build exit: $rc" | tee -a "$GITHUB_STEP_SUMMARY"
+          hrc=0; python3 "$GITHUB_WORKSPACE/verif/audit-refine/no_holes.py" DosAudit/*.lean auditmodel/*.lean || hrc=$?
+          echo "hole check exit: $hrc" | tee -a "$GITHUB_STEP_SUMMARY"
+          # a sorry is only a warning to lake: count it as a failure too
+          if grep -q "declaration uses 'sorry'" "$HOME/out/refinement.log"; then echo "sorry in build: FAIL" | tee -a "$GITHUB_STEP_SUMMARY"; rc=1; fi
+          # the mutant step counts kills ONLY against a base proof that built cleanly in THIS run
+          if [ "$rc" = 0 ] && [ "$hrc" = 0 ]; then echo ok > "$HOME/out/base_proof_ok"; fi
+          test "$rc" = 0 && test "$hrc" = 0
+      - name: Axioms (only propext, Classical.choice, Quot.sound)
+        if: always()
+        run: |
+          set -o pipefail   # a failing command before `| tee/tail/grep` must fail the step
+          cd "$HOME/aeneas/backends/lean"
+          names=""
+          for t in $(grep -E '^theorem ' "$GITHUB_WORKSPACE/verif/audit-refine/Refinement.lean" | awk '{print $2}'); do
+            names="$names dos_audit.refine.$t"; done
+          for t in $(grep -E '^theorem ' "$GITHUB_WORKSPACE/verif/audit-refine/AuditLines.lean" | awk '{print $2}'); do
+            names="$names AuditLines.$t"; done
+          { echo 'import DosAudit.Refinement'; for n in $names; do echo "#print axioms $n"; done; } > Ax.lean
+          arc=0; lake env lean Ax.lean > "$HOME/out/axioms.log" 2>&1 || arc=$?
+          echo "axioms exit: $arc" | tee -a "$GITHUB_STEP_SUMMARY"
+          crc=0; python3 "$GITHUB_WORKSPACE/verif/audit-refine/check_axioms.py" "$HOME/out/axioms.log" $names \
+            | tee -a "$GITHUB_STEP_SUMMARY" || crc=$?
+          if [ "$arc" != 0 ] || [ "$crc" != 0 ]; then rm -f "$HOME/out/base_proof_ok"; exit 1; fi
+      - name: leanchecker re-checks the kernel terms (the checker shipped in the Lean toolchain)
+        if: always()
+        run: |
+          set -euo pipefail
+          cd "$HOME/aeneas/backends/lean"
+          # lean4checker was upstreamed: the leanprover/lean4checker repo has no tag past v4.29,
+          # and the 4.36 toolchain ships bin/leanchecker. It replays every constant of the module
+          # through the kernel; exit 1 on a missing module or a rejected declaration.
+          chk="$(lake env lean --print-prefix)/bin/leanchecker"
+          test -x "$chk"
+          lake env lean --version | tee -a "$GITHUB_STEP_SUMMARY"
+          for m in DosAudit.Refinement AuditLines DosAudit.Funs; do
+            rc=0; lake env "$chk" "$m" > "$HOME/out/leanchecker_$m.log" 2>&1 || rc=$?
+            tail -20 "$HOME/out/leanchecker_$m.log"
+            echo "leanchecker $m: exit $rc" | tee -a "$GITHUB_STEP_SUMMARY"
+            test "$rc" = 0
+          done
+          # the checker must be able to fail: a module that does not exist is an error
+          if lake env "$chk" No.Such.Module > /dev/null 2>&1; then echo "leanchecker accepts anything" >&2; exit 1; fi
+      - name: Every mutant must break the refinement proof
+        if: always()
+        run: |
+          set -o pipefail   # a failing command before `| tee/tail/grep` must fail the step
+          set +e   # a failing lake build is the expected outcome for a mutant; never abort the loop
+          cd "$HOME/aeneas/backends/lean"
+          # a mutant's failing build proves nothing unless the SAME proof built cleanly on the shipped
+          # code in this run (round 2 counted kills while the base proof itself failed)
+          if [ ! -f "$HOME/out/base_proof_ok" ]; then
+            echo "mutants NOT evaluated: the base proof did not build cleanly in this run, so a failing mutant build proves nothing" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          count_sorry() { if [ -f "$1" ]; then grep -c '\bsorry\b' "$1"; true; else echo missing; fi; }
+          killed=0; n=0
+          for v in $(python3 "$GITHUB_WORKSPACE/verif/audit-refine/mutate.py" --list); do
+            n=$((n+1))
+            # the mutant's Refinement.lean must be the base proof, only renamed (DosAudit. -> Mut_v.)
+            if ! diff <(sed "s/Mut_$v\./DosAudit./g" "Mut_$v/Refinement.lean") DosAudit/Refinement.lean > /dev/null; then
+              echo "mutant $v: INVALID (its Refinement.lean is not the base proof)" | tee -a "$GITHUB_STEP_SUMMARY"; continue; fi
+            # a kill counts only if the mutant extracted cleanly and its translation typechecks
+            s=$(count_sorry "Mut_$v/Funs.lean")
+            lake build "Mut_$v.Funs" > "$HOME/out/mut_${v}_funs.log" 2>&1; frc=$?
+            lake build "Mut_$v.Refinement" > "$HOME/out/mut_$v.log" 2>&1; rc=$?
+            # where the proof breaks: the first error inside the mutant's own Refinement.lean (the base
+            # proof, the same file, has no error anywhere, so any such location is one the base passes)
+            loc=$(grep -m1 -oE "error: Mut_$v/Refinement\.lean:[0-9]+:[0-9]+" "$HOME/out/mut_$v.log" | sed 's/^error: //')
+            if [ "$s" != 0 ] || [ "$frc" != 0 ]; then echo "mutant $v: INVALID (sorry=$s, Funs typecheck exit $frc)" | tee -a "$GITHUB_STEP_SUMMARY"
+            elif [ "$rc" != 0 ] && [ -n "$loc" ]; then
+              line=${loc#*:}; line=${line%%:*}
+              thm=$(head -n "$line" "Mut_$v/Refinement.lean" | grep -E '^(theorem|lemma) ' | tail -1 | awk '{print $2}')
+              killed=$((killed+1)); echo "mutant $v: KILLED at $loc (in \`$thm\`): $(grep -m1 -A1 "error: Mut_$v/Refinement" "$HOME/out/mut_$v.log" | tail -1 | cut -c1-120)" | tee -a "$GITHUB_STEP_SUMMARY"
+            elif [ "$rc" != 0 ]; then echo "mutant $v: build failed OUTSIDE its Refinement.lean: INVALID, not a kill" | tee -a "$GITHUB_STEP_SUMMARY"
+            else echo "mutant $v: proof still builds (SURVIVED)" | tee -a "$GITHUB_STEP_SUMMARY"; fi
+          done
+          echo "lean mutants killed $killed/$n" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$n" -gt 0 && test "$killed" = "$n"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: refine-audit-aeneas
+          path: ~/out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: refine-audit-refinement-log
+          path: ~/out/refinement.log
+          if-no-files-found: warn
+
+  verus:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install the official Verus release and its pinned Rust toolchain
+        if: always()
+        run: |
+          set -o pipefail   # a failing command before `| tee/tail/grep` must fail the step
+          curl -sSfL -o "$RUNNER_TEMP/verus.zip" \
+            "https://github.com/verus-lang/verus/releases/download/release/${VERUS_VERSION}/verus-${VERUS_VERSION}-x86-linux.zip"
+          unzip -q "$RUNNER_TEMP/verus.zip" -d "$HOME/verus"
+          echo "$HOME/verus/verus-x86-linux" >> "$GITHUB_PATH"
+          rustup toolchain install "$VERUS_TOOLCHAIN" --profile minimal
+          cat "$HOME/verus/verus-x86-linux/version.json" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Verus on the real dos-audit crate (must report "N verified, 0 errors")
+        if: always()
+        run: |
+          set -o pipefail
+          bash verif/audit-refine/verus/verus_real.sh 2>&1 | tee "$RUNNER_TEMP/verus.log"
+          grep -E "verification results:: [0-9]+ verified, 0 errors" "$RUNNER_TEMP/verus.log" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Trusted-base audit (no external_body, assume_specification, admit or assume in chain.rs)
+        if: always()
+        run: |
+          set -o pipefail   # a failing command before `| tee/tail/grep` must fail the step
+          if grep -nE "external_body|assume_specification|admit\(|assume\(|verifier::external\b|uninterp" crates/dos-audit/src/chain.rs; then exit 1; fi
+          echo "trusted: the Digest contract (same == equality); the String impl is ==" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Every mutant must make Verus report a verification error (a compile error is not a kill)
+        if: always()
+        run: |
+          set -o pipefail   # a failing command before `| tee/tail/grep` must fail the step
+          set +e   # a mutant makes verus exit 1 (that is the kill); never abort the loop on it
+          killed=0; n=0
+          for m in $(python3 verif/audit-refine/mutate.py --list); do
+            n=$((n+1))
+            cp crates/dos-audit/src/chain.rs "$RUNNER_TEMP/chain.rs.orig"
+            python3 verif/audit-refine/mutate.py "$m" > /dev/null || { echo "mutant $m: NOT APPLIED" | tee -a "$GITHUB_STEP_SUMMARY"; continue; }
+            bash verif/audit-refine/verus/verus_real.sh > "$RUNNER_TEMP/mut_$m.log" 2>&1
+            cp "$RUNNER_TEMP/chain.rs.orig" crates/dos-audit/src/chain.rs
+            res=$(grep -E "verification results:: [0-9]+ verified, [0-9]+ errors" "$RUNNER_TEMP/mut_$m.log" | tail -1)
+            if echo "$res" | grep -qE ", [1-9][0-9]* errors"; then killed=$((killed+1)); echo "mutant $m: KILLED ($res)" | tee -a "$GITHUB_STEP_SUMMARY"
+            elif [ -n "$res" ]; then echo "mutant $m: SURVIVED ($res)" | tee -a "$GITHUB_STEP_SUMMARY"
+            else echo "mutant $m: INVALID (no verdict): $(grep -m1 '^error' "$RUNNER_TEMP/mut_$m.log")" | tee -a "$GITHUB_STEP_SUMMARY"; fi
+          done
+          git diff --exit-code crates/dos-audit/src/chain.rs || exit 1
+          echo "verus mutants killed $killed/$n" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$n" -gt 0 && test "$killed" = "$n"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: refine-audit-verus
+          path: ${{ runner.temp }}/*.log

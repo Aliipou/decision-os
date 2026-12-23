@@ -6,7 +6,13 @@
 //! is the Python oracle's (hash of every field except `entry_hash`), so each side can
 //! verify the other's log (see `VerifyOptions::python_compat`).
 
+// Verus only (`cfg(verus_keep_ghost)` is set by the Verus driver, never by cargo): the chain specs.
+#![cfg_attr(verus_keep_ghost, feature(proc_macro_hygiene))]
+
 mod anchor;
+mod chain;
+#[cfg(test)]
+mod chain_equiv;
 pub mod cli;
 mod entry;
 mod sink;

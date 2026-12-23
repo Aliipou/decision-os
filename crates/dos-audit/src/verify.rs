@@ -8,6 +8,7 @@ use dos_core::sign::{Domain, Kid, Signature, VerifyingKey};
 use dos_core::store::KeyStore;
 
 use crate::anchor::{Head, parse_anchor};
+use crate::chain::{Anchor, Line, LinkError, anchor_check, finish, link};
 use crate::entry::{GENESIS, hash_of, legacy_hash_of, seq_field, signing_bytes, str_field};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -234,6 +235,7 @@ pub fn verify_bytes(bytes: &[u8], opts: &VerifyOptions<'_>) -> Result<Verified, 
     let mut prev = GENESIS.to_string();
     let mut count: usize = 0;
     let mut anchor_hit = false;
+    let anchor = anchor_view(opts.anchor.as_ref());
     let mut rest = bytes;
     let mut line_no = 0usize;
     while !rest.is_empty() {
@@ -251,21 +253,16 @@ pub fn verify_bytes(bytes: &[u8], opts: &VerifyOptions<'_>) -> Result<Verified, 
             return Err(err(this, VerifyErrorKind::PartialLine));
         }
         let hash = verify_line(line, count, &prev, opts, this)?;
-        if let Some(a) = opts.anchor.as_ref().filter(|a| a.seq == count as u64) {
-            if a.entry_hash != hash {
-                return Err(err(this, VerifyErrorKind::AnchorMismatch));
-            }
-            anchor_hit = true;
-        }
+        // `chain::anchor_check`, after the line's chain and signature checks (as `chain::step`).
+        anchor_hit = anchor_check(count, &hash, &anchor, anchor_hit)
+            .map_err(|_| err(this, VerifyErrorKind::AnchorMismatch))?;
         prev = hash;
         count += 1;
     }
-    if opts.anchor.is_some() && !anchor_hit {
-        return Err(VerifyError {
-            line: None,
-            kind: VerifyErrorKind::Truncated,
-        });
-    }
+    finish(&anchor, anchor_hit, count).map_err(|_| VerifyError {
+        line: None,
+        kind: VerifyErrorKind::Truncated,
+    })?;
     Ok(Verified {
         entries: count as u64,
         head: count.checked_sub(1).map(|s| Head {
@@ -273,6 +270,46 @@ pub fn verify_bytes(bytes: &[u8], opts: &VerifyOptions<'_>) -> Result<Verified, 
             entry_hash: prev,
         }),
     })
+}
+
+/// What `chain::link` reads from a parsed entry. `computed` is the hash of the members
+/// `chain::hashed` selects; `None` if the entry has no `entry_hash` or no canonical form.
+pub(crate) fn line_view(m: &[(String, Value)], python_compat: bool) -> Line<String> {
+    let stored = str_field(m, "entry_hash");
+    let computed = match stored {
+        Some(_) => hash_of(m).ok(),
+        None => None,
+    };
+    let legacy_ok = match (stored, &computed) {
+        (Some(s), Some(c)) => c != s && python_compat && legacy_hash_of(m).as_deref() == Some(s),
+        _ => false,
+    };
+    Line {
+        // a seq that is no usize is no line index (every index is one)
+        seq: seq_field(m).and_then(|s| usize::try_from(s).ok()),
+        prev: str_field(m, "prev_hash").map(str::to_string),
+        stored: stored.map(str::to_string),
+        computed,
+        legacy_ok,
+    }
+}
+
+/// The anchor as the chain core sees it. A seq beyond `usize` is never a line index (the log
+/// would be longer than memory), so it can only end in `Truncated`, as before.
+pub(crate) fn anchor_view(a: Option<&Head>) -> Option<Anchor<String>> {
+    a.map(|h| Anchor {
+        seq: usize::try_from(h.seq).unwrap_or(usize::MAX),
+        hash: h.entry_hash.clone(),
+    })
+}
+
+fn link_kind(e: LinkError) -> VerifyErrorKind {
+    match e {
+        LinkError::SeqMismatch => VerifyErrorKind::SeqMismatch,
+        LinkError::PrevHashMismatch => VerifyErrorKind::PrevHashMismatch,
+        LinkError::Malformed => VerifyErrorKind::Malformed,
+        LinkError::HashMismatch => VerifyErrorKind::HashMismatch,
+    }
 }
 
 fn verify_line(
@@ -288,18 +325,12 @@ fn verify_line(
     if !opts.python_compat && canon::to_jcs(&Value::Object(m.clone())).as_deref() != Ok(line) {
         return Err(err(n, VerifyErrorKind::NonCanonical));
     }
-    if seq_field(&m) != Some(index as u64) {
-        return Err(err(n, VerifyErrorKind::SeqMismatch));
-    }
-    if str_field(&m, "prev_hash") != Some(prev) {
-        return Err(err(n, VerifyErrorKind::PrevHashMismatch));
-    }
-    let stored = str_field(&m, "entry_hash").ok_or_else(|| err(n, VerifyErrorKind::Malformed))?;
-    let jcs_ok = hash_of(&m).map_err(|_| err(n, VerifyErrorKind::Malformed))? == stored;
-    let legacy_ok = opts.python_compat && legacy_hash_of(&m).as_deref() == Some(stored);
-    if !jcs_ok && !legacy_ok {
-        return Err(err(n, VerifyErrorKind::HashMismatch));
-    }
+    // The chain checks (seq, prev_hash, entry_hash) are `chain::link`, the proved core.
+    link(index, &prev.to_string(), &line_view(&m, opts.python_compat))
+        .map_err(|e| err(n, link_kind(e)))?;
+    let Some(stored) = str_field(&m, "entry_hash") else {
+        return Err(err(n, VerifyErrorKind::Malformed));
+    };
     match str_field(&m, "sig") {
         // Unsigned entries are only tolerated in compat mode, and never after the anchored head
         // (everything written after the anchor was written by a signing sink).

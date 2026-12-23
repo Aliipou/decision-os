@@ -1,5 +1,6 @@
 //! Entry hashing and signing payloads, shared by the sink and the verifier.
 
+use crate::chain::{Key, hashed};
 use dos_core::canon::{self, CanonError, Number, Value};
 use dos_core::sign::hex_encode;
 use sha2::{Digest, Sha256};
@@ -62,9 +63,30 @@ pub(crate) fn signing_bytes(members: &[(String, Value)]) -> Result<Vec<u8>, Cano
     canon::to_jcs(&Value::Object(without(members, &["entry_hash", "sig"])))
 }
 
+/// The chain core's name for a key (`chain::hashed` decides what the hash covers).
+pub(crate) fn key_of(k: &str) -> Key {
+    match k {
+        "seq" => Key::Seq,
+        "prev_hash" => Key::PrevHash,
+        "entry_hash" => Key::EntryHash,
+        "sig" => Key::Sig,
+        "kid" => Key::Kid,
+        _ => Key::Other,
+    }
+}
+
+/// The members the entry hash covers: `chain::hashed` (every field except `entry_hash`).
+pub(crate) fn hashed_members(members: &[(String, Value)]) -> Vec<(String, Value)> {
+    members
+        .iter()
+        .filter(|(k, _)| hashed(key_of(k)))
+        .cloned()
+        .collect()
+}
+
 /// `entry_hash`: SHA-256 over the JCS of every field except `entry_hash` (includes `sig`).
 pub(crate) fn hash_of(members: &[(String, Value)]) -> Result<String, CanonError> {
-    let bytes = canon::to_jcs(&Value::Object(without(members, &["entry_hash"])))?;
+    let bytes = canon::to_jcs(&Value::Object(hashed_members(members)))?;
     Ok(sha256_hex(&bytes))
 }
 
@@ -73,7 +95,7 @@ pub(crate) fn hash_of(members: &[(String, Value)]) -> Result<String, CanonError>
 /// `None` for values the oracle's entries do not contain (arrays, floats).
 pub(crate) fn legacy_hash_of(members: &[(String, Value)]) -> Option<String> {
     let mut out = String::new();
-    legacy_object(&without(members, &["entry_hash"]), &mut out)?;
+    legacy_object(&hashed_members(members), &mut out)?;
     Some(sha256_hex(out.as_bytes()))
 }
 
