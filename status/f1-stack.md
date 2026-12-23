@@ -1,4 +1,4 @@
-# Status: F1/F2 stack spec (`formal/f1-stack`), revision 4
+# Status: F1/F2 stack spec (`formal/f1-stack`), revision 5
 
 Branch `formal/f1-stack`, based on `origin/rust/integrate` @ 4b6f03a (local, unpushed).
 Design, obligation table and assumption ledger: `design/f1-stack.md`. **A proof is valid only
@@ -8,7 +8,10 @@ proof at the cited commit and file. It is never an implementation proof.
 Revision 2 answers the red-team `rt/f1-stack` b1ed8a5 (RT-1..RT-4 and eight arguments).
 Revision 3 answers red-team round 2, `rt/f1-stack` 3bf213c (RT2-1, RT2-2, A-FAIR, chain at
 grant time, Mediation, the mutation claim). Revision 4 answers round 3, `rt/f1-stack` 4dd8a69
-(RT3-1 refuted; scope, log shape, alarm durability in the ledger).
+(RT3-1 refuted; scope, log shape, alarm durability in the ledger). Revision 5 answers round 4,
+`rt/f1-stack` 5f2c913 (RT4-1 refuted by `mark_raise`; RT4-2 refuted by the failed-write clause of
+`AuditOblig`, with a Rust finding A-ROLLBACK; A-ANCHOR = `AnchorDetects`; A-TIMEOUT =
+`NoLateRemote`).
 
 ## The theorem
 
@@ -18,7 +21,7 @@ grant time, Mediation, the mutation claim). Revision 4 answers round 3, `rt/f1-s
 theorem no_unauthorized_effect (I : Impl S)
     (hFdk : FdkOblig S I.fdk) (hAuth : AuthOblig S I.authEval I.leaf) (hK : KernelOblig I)
     (hP : PepOblig I) (hPer : PersistOblig I) (hFC : FailClosed I) (hX : ExecOblig I)
-    (hM : Mediation I) (hCan : CanonOblig I) (hL : AuditOblig I) (hE : EufCma I) :
+    (hT : NoLateRemote I) (hM : Mediation I) (hCan : CanonOblig I) (hL : AuditOblig I) (hE : EufCma I) :
     ∀ c, Reach I c → FpNoCollision I c.tr → NoUnauthorizedEffect I c
 ```
 
@@ -35,7 +38,9 @@ theorem no_unauthorized_effect (I : Impl S)
 - Audited ∨ Alarm (E-F1-1 revised): exactly one matching audit entry, OR an open alarm (a
   pending record in the durable reconciliation store). No liveness is claimed.
 
-In addition, no effect carries the token of a signed decision that does not permit.
+In addition, no effect carries the token of a signed decision that does not permit, and no
+clock rollback: every grant's token is unexpired at the caller time of every earlier grant
+(RT4-1).
 
 Alarm reading (E-F1-1 revised): `Stack.audited_or_alarm`, `Stack.alarm_survives_crash`,
 `Stack.pending_until_audited`, `Stack.auditFail_needs_fault`; possibility only (not liveness):
@@ -59,7 +64,7 @@ Alarm reading (E-F1-1 revised): `Stack.audited_or_alarm`, `Stack.alarm_survives_
 | Discharge.lean trailing `#print axioms` (model_no_unauthorized_effect, fdk_core_oblig, auth_dos_oblig, auth_revoked_refuses, pep_oblig, persist_model, audit_oblig, pep_nonvacuous) | 0 | each `[propext, Classical.choice, Quot.sound]` |
 | `python formal/stack/assemble.py --sg D:/sg-wt/refine-aeneas/formal/lean4/FreedomKernel --lean14 <lean 4.14.0> --out <scratch>` (sluicegate 87b219a; revision 3: the two FreedomKernel files extracted with `git show 87b219a:…`, because the `refine-aeneas` worktree has moved to 80b28ed plus uncommitted edits, where `chainOk_sound`'s shape changed and the bridge no longer builds) | 0 | `'StackSg.sg_auth_oblig' depends on axioms: [propext, Classical.choice, Quot.sound]`, `'StackSg.sg_nonvacuous' depends on axioms: [propext, Quot.sound]`, `lean14 exit=0` |
 | `grep -rnE '\b(sorry\|admit)\b' --include='*.lean' formal` | 1 | no match |
-| mutation: each of the 11 hypotheses, and `FpNoCollision`, weakened to `True` in turn | 1 (x12) | every mutant fails to prove (below) |
+| mutation: each of the 12 hypotheses, and `FpNoCollision`, weakened to `True` in turn | 1 (x13) | every mutant fails to prove (below) |
 
 No `axiom` declaration anywhere. EUF-CMA and collision resistance are hypotheses (`EufCma`,
 `FpNoCollision`).
@@ -115,6 +120,8 @@ Round 2 (RedTeam2.lean, 3bf213c):
 | RedTeam2.lean | Now |
 |---|---|
 | `rt2_1_stale_clock_grants_expired` | REFUTED: `Stack.rt2_1_stale_clock_refuted` (no reachable grant of `dOk` to a call at caller time 10^9), `rt2_1_grant_before_expiry_at_caller_time` (general); the stale store fails `PepOblig` (`without_pep_clock`) |
+| RedTeam4 `rt4_1_clock_rollback` | REFUTED: `Stack.rt4_1_clock_rollback_refuted` (no reachable trace grants `dOk` at caller time 0 after a grant at 2000), `rt4_1_no_rollback`, `mark_bound`; necessity `without_mark_raise` |
+| RedTeam4 `rt4_2_failed_write_duplicates` | REFUTED in the model: `Stack.rt4_2_failed_write_duplicates_refuted` (`lossyI` violates `AuditOblig`). RUST FINDING A-ROLLBACK: `FileSink::append_locked` ignores a failing `set_len` rollback, so the Rust can still produce the duplicate; no test covers it |
 | RedTeam3 `rt3_1_te_below_mark` | REFUTED: `Stack.rt3_1_te_below_mark_refuted` (the call at caller time 0 on a store with mark 60 runs at clock 60; once the mark passes the chain's expiry every spend is refused), `rt3_1_clock_above_mark` |
 | `rt2_2_effect_after_expiry` | DECIDED, not refuted (A-SYNC): `Stack.rt2_2_effect_after_mark_raise_in_semantics` (the trace is reachable and satisfies the property, with Authorized at the grant instant, clock 5 < 100); the permit cannot cross a crash (`Ev.crash ∉ s`, `rt2_2_crash_kills_permit`) |
 
@@ -148,7 +155,7 @@ theorem.
 
 ```yaml
 f1_stack:
-  revision: 4
+  revision: 5
   base: decision-os rust/integrate@4b6f03a
   top_theorem: Stack.no_unauthorized_effect
   layers:
