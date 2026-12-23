@@ -37,11 +37,12 @@ pub fn kernel_dir(audit: &Path) -> PathBuf {
 
 /// The kernel signing seed in `dir/kernel.key`, created on first use (never overwritten).
 /// On Unix the directory is created 0700 and a key readable by group or others is refused.
-/// On Windows the key is created with an owner-only DACL (protected, nothing inherited or
-/// kept, one full-control entry for the current user's SID), set before the seed is
-/// written, wherever `dir` is; if it cannot be set, no key is created. At every load the
-/// DACL is read back (`icacls /save`) and a key that is not owner-only is refused, as on
-/// Unix. Custody moves to mode B later.
+/// On Windows the key is created with an owner-only security descriptor (owner = the current
+/// user; protected DACL, nothing inherited or kept, one full-control entry for that user), set
+/// before the seed is written, wherever `dir` is; if it cannot be set, no key is created. At
+/// every load the descriptor is read back as full SIDs (never SDDL aliases, no temporary
+/// file) and a key that is not owner-only, or not owned by the current user, is refused, as
+/// on Unix. Custody moves to mode B later.
 pub fn ensure_kernel_key(dir: &Path) -> Result<[u8; 32], String> {
     let mut b = std::fs::DirBuilder::new();
     b.recursive(true);
@@ -77,29 +78,55 @@ pub fn ensure_kernel_key(dir: &Path) -> Result<[u8; 32], String> {
         }
     }
     #[cfg(windows)]
-    {
-        let sddl = dacl_sddl(&path)?;
-        if !owner_only_sddl(&sddl, &current_user_sid()?) {
-            return Err(format!(
-                "{} is not owner-only (DACL {sddl}); refusing to use it",
-                path.display()
-            ));
-        }
-    }
+    check_owner_only(&path).map_err(|e| format!("{} {e}; refusing to use it", path.display()))?;
     dos_ui::home::read_key(&path)
 }
 
-/// `System32\<exe>` under `%SystemRoot%` (default `C:\Windows`), never a `PATH` lookup.
+/// `System32\<exe>` under `%SystemRoot%`, never a `PATH` lookup. Without `unsafe` (which this
+/// crate forbids) there is no `GetSystemDirectoryW`, so the directory comes from the
+/// `SystemRoot` variable the OS sets for every process; it must be an absolute path. Whoever
+/// can set the gateway's environment can also choose the program it runs, so this adds no
+/// new trust (documented in `design/trusted-path-1.md`).
 #[cfg(windows)]
-fn system32(exe: &str) -> PathBuf {
-    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
-    PathBuf::from(root).join("System32").join(exe)
+fn system32(exe: &str) -> Result<PathBuf, String> {
+    let root = std::env::var_os("SystemRoot").ok_or("SystemRoot is not set")?;
+    let root = PathBuf::from(root);
+    if !root.is_absolute() {
+        return Err(format!("SystemRoot {} is not absolute", root.display()));
+    }
+    Ok(root.join("System32").join(exe))
+}
+
+/// Runs a fixed Windows PowerShell script with `path` in `DOS_KEY_PATH` (the path is never
+/// part of the command text). Its stdout, or why it failed.
+#[cfg(windows)]
+fn powershell(script: &str, path: &Path) -> Result<String, String> {
+    let ps = system32("WindowsPowerShell\\v1.0\\powershell.exe")?;
+    let out = std::process::Command::new(ps)
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+        ])
+        .args(["-Command", script])
+        .env("DOS_KEY_PATH", path)
+        .output()
+        .map_err(|e| format!("cannot run powershell: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "powershell failed (exit {:?}): {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// The SID of the user this process runs as (`whoami /user`).
 #[cfg(windows)]
 pub fn current_user_sid() -> Result<String, String> {
-    let out = std::process::Command::new(system32("whoami.exe"))
+    let out = std::process::Command::new(system32("whoami.exe")?)
         .args(["/user", "/fo", "csv", "/nh"])
         .output()
         .map_err(|e| format!("cannot run whoami: {e}"))?;
@@ -110,106 +137,194 @@ pub fn current_user_sid() -> Result<String, String> {
         .next()
         .map(|s| s.trim_matches('"'))
         .unwrap_or("");
-    let ok = out.status.success()
-        && sid
-            .strip_prefix("S-1-")
-            .is_some_and(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_digit() || b == b'-'));
-    if ok {
+    if out.status.success() && is_sid(sid) {
         Ok(sid.to_owned())
     } else {
         Err("cannot determine the current user's SID".into())
     }
 }
 
-/// The script `restrict_to_owner` runs: a new, protected DACL (nothing inherited, nothing
-/// kept) with one full-control entry for the user the process runs as, on the file named by
-/// `DOS_KEY_PATH` (the path is never part of the command text).
+/// `S-1-<digits>(-<digits>)*`.
+fn is_sid(s: &str) -> bool {
+    s.strip_prefix("S-1-").is_some_and(|r| {
+        r.split('-')
+            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+    })
+}
+
+/// A new, protected DACL with one full-control entry for the user the process runs as
+/// (nothing inherited, nothing kept), and that user as the owner. The owner is written only
+/// when it differs: setting it needs `WRITE_OWNER`, which a user does not always hold on a
+/// file it already owns (D: roots grant Modify only). If it differs and cannot be changed,
+/// the call fails and no key is created.
 #[cfg(windows)]
 const OWNER_ONLY_PS: &str = "$ErrorActionPreference='Stop'; \
+$t=[System.Security.Principal.SecurityIdentifier]; \
 $a=New-Object System.Security.AccessControl.FileSecurity; \
-$a.SetAccessRuleProtection($true,$false); \
 $u=[System.Security.Principal.WindowsIdentity]::GetCurrent().User; \
+$o=[System.IO.File]::GetAccessControl($env:DOS_KEY_PATH).GetOwner($t); \
+if($o.Value -ne $u.Value){$a.SetOwner($u)}; \
+$a.SetAccessRuleProtection($true,$false); \
 $a.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($u,\
 [System.Security.AccessControl.FileSystemRights]::FullControl,\
 [System.Security.AccessControl.AccessControlType]::Allow))); \
 [System.IO.File]::SetAccessControl($env:DOS_KEY_PATH,$a)";
 
-/// Replaces the DACL of `path` with exactly one full-control entry for the current user,
-/// protected from inheritance, then checks the result: `icacls /save` must report the SDDL
-/// `D:P..(A;;FA;;;<SID>)` and nothing else. Removing only inherited entries is not enough:
-/// a file created where nothing is inheritable gets explicit entries from the creator's
-/// default DACL (SYSTEM, Administrators), which the CI run of 2026-12-22 showed.
+/// Prints the descriptor as full SIDs (no SDDL aliases): the user the process runs as, the
+/// owner, whether the DACL is protected, and one line per entry. Nothing is written to disk.
+#[cfg(windows)]
+const READ_SD_PS: &str = "$ErrorActionPreference='Stop'; \
+$t=[System.Security.Principal.SecurityIdentifier]; \
+$sd=[System.IO.File]::GetAccessControl($env:DOS_KEY_PATH); \
+'USER '+[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value; \
+'OWNER '+$sd.GetOwner($t).Value; \
+'PROTECTED '+$sd.AreAccessRulesProtected; \
+foreach($r in $sd.GetAccessRules($true,$true,$t)){\
+'RULE '+$r.IdentityReference.Value+' '+[int]$r.FileSystemRights+' '+$r.AccessControlType+' '+$r.IsInherited}; \
+'END'";
+
+/// `FileSystemRights.FullControl` (0x1F01FF).
+const FULL_CONTROL: u32 = 0x001F_01FF;
+
+/// Checks a descriptor printed by `READ_SD_PS`: the owner is the user, the DACL is protected
+/// and has exactly one entry, allow full control for the user, not inherited. Every SID is
+/// compared as a full SID string. `Err` names what is wrong.
+pub fn owner_only_report(report: &str) -> Result<(), String> {
+    let mut user = None;
+    let mut owner = None;
+    let mut protected = None;
+    let mut rules = Vec::new();
+    let mut ended = false;
+    for line in report.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if ended {
+            return Err("output after END".into());
+        }
+        let (k, v) = line.split_once(' ').unwrap_or((line, ""));
+        match k {
+            "USER" if user.is_none() => user = Some(v),
+            "OWNER" if owner.is_none() => owner = Some(v),
+            "PROTECTED" if protected.is_none() => protected = Some(v),
+            "RULE" => rules.push(v),
+            "END" => ended = true,
+            _ => return Err(format!("unexpected line {line:?}")),
+        }
+    }
+    let user = user.filter(|u| is_sid(u)).ok_or("no current user SID")?;
+    if !ended {
+        return Err("incomplete descriptor".into());
+    }
+    match owner {
+        Some(o) if o == user => {}
+        o => return Err(format!("is owned by {o:?}, not the current user {user}")),
+    }
+    if protected != Some("True") {
+        return Err("has a DACL that is not protected from inheritance".into());
+    }
+    let want = format!("{user} {FULL_CONTROL} Allow False");
+    match rules.as_slice() {
+        [only] if *only == want => Ok(()),
+        _ => Err(format!("is not owner-only (entries {rules:?})")),
+    }
+}
+
+/// Reads the key's descriptor and checks it with [`owner_only_report`].
+#[cfg(windows)]
+pub fn check_owner_only(path: &Path) -> Result<(), String> {
+    owner_only_report(&powershell(READ_SD_PS, path)?)
+}
+
+/// Gives `path` an owner-only descriptor and reads it back (see [`check_owner_only`]).
+/// Removing only inherited entries is not enough: a file created where nothing is
+/// inheritable gets explicit entries from the creator's default DACL (SYSTEM,
+/// Administrators), as the CI run of 2026-12-22 showed.
 #[cfg(windows)]
 pub fn restrict_to_owner(path: &Path) -> Result<(), String> {
-    let sid = current_user_sid()?;
-    let ps = system32("WindowsPowerShell\\v1.0\\powershell.exe");
-    let st = std::process::Command::new(ps)
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-        ])
-        .args(["-Command", OWNER_ONLY_PS])
-        .env("DOS_KEY_PATH", path)
-        .output()
-        .map_err(|e| format!("cannot run powershell: {e}"))?;
-    if !st.status.success() {
-        return Err(format!(
-            "cannot restrict {} to its owner (exit {:?})",
-            path.display(),
-            st.status.code()
-        ));
-    }
-    let sddl = dacl_sddl(path)?;
-    if owner_only_sddl(&sddl, &sid) {
-        Ok(())
-    } else {
-        Err(format!(
-            "{} is not owner-only after restricting it ({sddl})",
-            path.display()
-        ))
-    }
+    powershell(OWNER_ONLY_PS, path)?;
+    check_owner_only(path)
 }
 
-/// The DACL of `path` as SDDL (`icacls <path> /save <tmp>`, UTF-16LE).
+/// The DACL of `path` as SDDL, for diagnostics and tests (printed to stdout by
+/// `GetSecurityDescriptorSddlForm`; no temporary file). The key check does not use it: SDDL
+/// writes well-known SIDs as aliases.
 #[cfg(windows)]
 pub fn dacl_sddl(path: &Path) -> Result<String, String> {
-    let mut save = path.as_os_str().to_os_string();
-    save.push(".sddl");
-    let save = PathBuf::from(save);
-    let _ = std::fs::remove_file(&save);
-    let st = std::process::Command::new(system32("icacls.exe"))
-        .arg(path)
-        .arg("/save")
-        .arg(&save)
-        .output()
-        .map_err(|e| format!("cannot run icacls: {e}"))?;
-    let bytes = std::fs::read(&save);
-    let _ = std::fs::remove_file(&save);
-    let bytes = bytes.map_err(|e| format!("cannot read the saved ACL: {e}"))?;
-    if !st.status.success() {
-        return Err(format!("icacls /save failed (exit {:?})", st.status.code()));
+    let s = powershell(
+        "$ErrorActionPreference='Stop'; \
+         [System.IO.File]::GetAccessControl($env:DOS_KEY_PATH).GetSecurityDescriptorSddlForm('Access')",
+        path,
+    )?;
+    let s = s.trim();
+    if s.starts_with("D:") {
+        Ok(s.to_owned())
+    } else {
+        Err(format!("no DACL in {s:?}"))
     }
-    let units: Vec<u16> = bytes
-        .chunks_exact(2)
-        .filter_map(|c| <[u8; 2]>::try_from(c).ok())
-        .map(u16::from_le_bytes)
-        .collect();
-    let text = String::from_utf16(&units).map_err(|_| "the saved ACL is not UTF-16")?;
-    text.lines()
-        .map(str::trim)
-        .find(|l| l.starts_with("D:"))
-        .map(str::to_owned)
-        .ok_or_else(|| "no DACL in the saved ACL".into())
 }
 
-/// `D:<flags with P>(A;;FA;;;<sid>)` and nothing more: protected, one allow-full-control
-/// entry for `sid`, no other entry, no SACL or other section. SDDL writes the local built-in
-/// Administrator account (`S-1-5-21-<machine>-500`) as the alias `LA` (seen on the CI runner,
-/// whose user is that account), so `LA` is accepted for a `-500` account SID. The machine part
-/// is not compared (the alias hides it).
-pub fn owner_only_sddl(sddl: &str, sid: &str) -> bool {
+/// The SID an SDDL SID field names: a SID string as is, a fixed well-known alias as its SID,
+/// `LA`/`LG` (the built-in Administrator and Guest of the machine) as `<machine>-500`/`-501`
+/// when the machine SID is known, and `None` for anything else (a domain-relative alias or an
+/// unknown one: never treated as a match).
+pub fn sddl_sid(field: &str, machine: Option<&str>) -> Option<String> {
+    if is_sid(field) {
+        return Some(field.to_owned());
+    }
+    let fixed = match field {
+        "WD" => "S-1-1-0",
+        "CO" => "S-1-3-0",
+        "CG" => "S-1-3-1",
+        "OW" => "S-1-3-4",
+        "NU" => "S-1-5-2",
+        "IU" => "S-1-5-4",
+        "SU" => "S-1-5-6",
+        "AN" => "S-1-5-7",
+        "ED" => "S-1-5-9",
+        "PS" => "S-1-5-10",
+        "AU" => "S-1-5-11",
+        "RC" => "S-1-5-12",
+        "SY" => "S-1-5-18",
+        "LS" => "S-1-5-19",
+        "NS" => "S-1-5-20",
+        "BA" => "S-1-5-32-544",
+        "BU" => "S-1-5-32-545",
+        "BG" => "S-1-5-32-546",
+        "PU" => "S-1-5-32-547",
+        "AO" => "S-1-5-32-548",
+        "SO" => "S-1-5-32-549",
+        "PO" => "S-1-5-32-550",
+        "BO" => "S-1-5-32-551",
+        "RE" => "S-1-5-32-552",
+        "RU" => "S-1-5-32-554",
+        "RD" => "S-1-5-32-555",
+        "NO" => "S-1-5-32-556",
+        "MU" => "S-1-5-32-558",
+        "LU" => "S-1-5-32-559",
+        "IS" => "S-1-5-32-568",
+        "CY" => "S-1-5-32-569",
+        "ER" => "S-1-5-32-573",
+        "RA" => "S-1-5-32-575",
+        "HA" => "S-1-5-32-578",
+        "RM" => "S-1-5-32-580",
+        "WR" => "S-1-5-33",
+        "AC" => "S-1-15-2-1",
+        "LW" => "S-1-16-4096",
+        "ME" => "S-1-16-8192",
+        "MP" => "S-1-16-8448",
+        "HI" => "S-1-16-12288",
+        "SI" => "S-1-16-16384",
+        "AS" => "S-1-18-1",
+        "SS" => "S-1-18-2",
+        "LA" | "LG" => {
+            let m = machine.filter(|m| is_sid(m) && m.starts_with("S-1-5-21-"))?;
+            return Some(format!("{m}-{}", if field == "LA" { 500 } else { 501 }));
+        }
+        _ => return None,
+    };
+    Some(fixed.to_owned())
+}
+
+/// As [`owner_only_sddl`] with the machine SID given (`None`: `LA`/`LG` match nothing).
+pub fn owner_only_sddl_in(sddl: &str, sid: &str, machine: Option<&str>) -> bool {
     let Some(rest) = sddl.strip_prefix("D:") else {
         return false;
     };
@@ -224,38 +339,64 @@ pub fn owner_only_sddl(sddl: &str, sid: &str) -> bool {
         && aces
             .strip_prefix("(A;;FA;;;")
             .and_then(|r| r.strip_suffix(')'))
-            .is_some_and(|who| who == sid || (who == "LA" && is_builtin_admin(sid)))
+            .filter(|who| !who.contains(['(', ')']))
+            .and_then(|who| sddl_sid(who, machine))
+            .is_some_and(|who| is_sid(sid) && who == sid)
 }
 
-/// `S-1-5-21-<a>-<b>-<c>-500`: an account domain's built-in Administrator.
-fn is_builtin_admin(sid: &str) -> bool {
-    let parts: Vec<&str> = sid.split('-').collect();
-    parts.len() == 8
-        && parts.first() == Some(&"S")
-        && parts.get(1..4) == Some(&["1", "5", "21"][..])
-        && parts.last() == Some(&"500")
-        && parts
-            .iter()
-            .skip(1)
-            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+/// `D:<flags with P>(A;;FA;;;<who>)` and nothing more, where `<who>` names `sid`: protected,
+/// one allow-full-control entry, no other entry or section. SDDL writes well-known SIDs as
+/// aliases (`SY` for LocalSystem, `LS`, `NS`, `LA` for the built-in Administrator, ...), so the
+/// alias is resolved to its SID and SIDs are compared ([`sddl_sid`]); `LA`/`LG` resolve
+/// against this machine's SID (on Windows; elsewhere they match nothing). Diagnostics and
+/// tests use this; the key check itself reads full SIDs ([`owner_only_report`]).
+pub fn owner_only_sddl(sddl: &str, sid: &str) -> bool {
+    owner_only_sddl_in(sddl, sid, machine_sid().as_deref())
 }
 
-/// Creates `path` holding `hex` with an owner-only ACL: an empty temporary file is created,
-/// restricted, then written, and hard-linked into place (a link shares the file's ACL; an
-/// existing key is never overwritten). The seed is never in a file with the inherited ACL.
+/// This machine's account-domain SID (`LA` resolved by the OS, minus `-500`), once.
+#[cfg(windows)]
+pub fn machine_sid() -> Option<String> {
+    static M: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    M.get_or_init(|| {
+        let out = powershell(
+            "$ErrorActionPreference='Stop'; \
+             ([System.Security.Principal.SecurityIdentifier]'LA').Value",
+            Path::new(""),
+        )
+        .ok()?;
+        out.trim()
+            .strip_suffix("-500")
+            .filter(|m| is_sid(m))
+            .map(str::to_owned)
+    })
+    .clone()
+}
+
+/// No machine SID off Windows.
+#[cfg(not(windows))]
+pub fn machine_sid() -> Option<String> {
+    None
+}
+
+/// Creates `path` holding `hex` with an owner-only descriptor: an empty temporary file
+/// (a random name, created exclusively) is restricted and checked, then written, and
+/// hard-linked into place (a link shares the file's descriptor; an existing key is never
+/// overwritten). The seed is never in a file with the inherited ACL.
 #[cfg(windows)]
 fn create_owner_only(path: &Path, hex: &str) -> Result<(), String> {
     use std::io::Write as _;
     let fail = |e: String| format!("cannot create {}: {e}", path.display());
+    let nonce = dos_ui::home::new_secret_hex().map_err(fail)?;
     let mut tmp = path.as_os_str().to_os_string();
-    tmp.push(format!(".{}.acl.tmp", std::process::id()));
+    tmp.push(format!(".{}.acl.tmp", nonce.get(..16).unwrap_or(&nonce)));
     let tmp = PathBuf::from(tmp);
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .map_err(|e| fail(e.to_string()))?;
     let written = (|| {
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)
-            .map_err(|e| e.to_string())?;
         restrict_to_owner(&tmp)?;
         f.write_all(hex.as_bytes()).map_err(|e| e.to_string())?;
         f.write_all(b"\n").map_err(|e| e.to_string())?;

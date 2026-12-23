@@ -296,3 +296,35 @@ scripts/check-protected.sh   (protected paths: unchanged)                       
 - No Kani harness for mint (proptest only).
 - `context_digest` binds hints only; purpose and labels are bound by the fingerprint, and the
   gateway still proposes with an empty purpose and no labels.
+
+## Verifier round 2 (rt/tp17-r2, 6583ceb): CHANGES on S3 only, fixes (2026-12-23)
+
+S1-1, the context digest and the scope checks were clean. The verifier's probes were added
+unchanged (cherry-pick of 6583ceb; sha256 `C3BDA9C6E56F8D69F01B8553EE326E9AF9CC8D098FBAB11E4F1125A71FB6256A`)
+and failed first:
+```
+test rv17_r2_01_well_known_service_account_aliases_are_the_owner ... FAILED
+  D:PAI(A;;FA;;;SY) is owner-only for S-1-5-18 but was refused
+test rv17_r2_02_concurrent_loads_of_an_owner_only_key_all_succeed ... FAILED
+  concurrent loads failed: ["cannot read the saved ACL: ... (os error 2)", ... 7 of 8]
+test result: FAILED. 0 passed; 2 failed
+```
+- R2-1 (aliases): the key check no longer reads SDDL. It reads the descriptor as full SIDs
+  (owner, protected flag, every entry) and compares SIDs (`owner_only_report`). The SDDL
+  helper kept for diagnostics resolves every fixed well-known alias to its SID and `LA`/`LG`
+  to `<this machine's SID>-500/-501` (machine SID from the OS's own `LA` resolution);
+  domain-relative or unknown aliases match nothing (`sddl_sid`, `owner_only_sddl_in`).
+- R2-2 (concurrency, TOCTOU): no temporary file in the check (stdout only); the creation temp
+  file has a random name and is created exclusively.
+- Hardening: the key's owner must be the current user (set at creation when it differs);
+  `LA` compares the machine prefix; `SystemRoot` must be absolute and is documented as
+  trusted (no `GetSystemDirectoryW` without `unsafe`).
+- My own round-2 test `tp_key_acl_r3_01` was rewritten: it asserted that `LA` matches any
+  `-500` SID, the weakness the verifier named; it now checks the machine prefix. New:
+  `tp_key_acl_r4_01..03` (report check with 15 refused cases, alias table, owner of a created
+  key; a plain file fails the same check).
+After: `rv17_r2_acl` 2 passed; `tp_key_acl*` 8 passed.
+
+NOT covered: the check costs one PowerShell start (about 0.5 s) per key load; it trusts
+`SystemRoot`; owner-only does not stop an administrator or another process of the same user
+(mode A).

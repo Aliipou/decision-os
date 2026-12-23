@@ -78,16 +78,22 @@ later moves `TrustedPath` behind IPC without touching the proxies.
 `<home>/kernel/kernel.key` holds the decision signing seed (32 bytes, hex), created on first
 use with `create_new_file` (atomic, never overwritten). On Unix the directory is 0700 and the
 file 0600, and a key file readable by group or others is refused at load. On Windows the key
-is created with an owner-only DACL wherever the home is: an empty temporary file gets a new,
-protected DACL with one full-control entry for the current user (PowerShell
-`FileSecurity`/`SetAccessControl`, path passed in an environment variable), the DACL is read
-back with `icacls /save` and must be exactly `D:P..(A;;FA;;;<SID>)` (SID from
-`whoami /user`; every tool run from `%SystemRoot%\System32`, never a `PATH` lookup), then the
-seed is written and the file is hard-linked into place. If that fails, no key is created and
-no proxy starts. Removing only inherited entries is not enough: where nothing is inheritable
-a new file gets SYSTEM and Administrators from the creator's default DACL (seen on the
-windows-latest CI runner). At every load the DACL is read back and a key that is not
-owner-only is refused, as a group/other-readable key is on Unix. In mode A the
+is created with an owner-only security descriptor wherever the home is: an empty temporary
+file (random name, created exclusively) gets a new, protected DACL with one full-control
+entry for the current user, and that user as owner (PowerShell `FileSecurity` /
+`SetAccessControl`, the path passed in an environment variable, never in the command text);
+the seed is written only after the descriptor is read back and checked, then the file is
+hard-linked into place. At every load the descriptor is read again and a key is refused
+unless the owner is the current user, the DACL is protected and it holds exactly one entry:
+allow full control, not inherited, for the current user. The read prints full SIDs
+(`GetAccessRules(.., SecurityIdentifier)`), never SDDL aliases (`SY`, `LS`, `NS`, `LA` would
+otherwise refuse a gateway running as a service or as the built-in Administrator), and uses
+no temporary file (concurrent loads of one key do not interfere). Removing only inherited
+entries is not enough: where nothing is inheritable a new file gets SYSTEM and
+Administrators from the creator's default DACL (seen on the windows-latest CI runner).
+Tools run from `%SystemRoot%\System32`, never a `PATH` lookup; without `unsafe` there is no
+`GetSystemDirectoryW`, so `SystemRoot` (set by the OS for every process, required absolute)
+is trusted as the process environment is. In mode A the
 agent's OS user can read this key; mode A defends against the model, not against a hostile
 local process. Custody moves to mode B (kernel service under its own account, parent design
 2.6 and PRs 14 to 17), and the owner key of E18 is a separate key provisioned in PR 5.
