@@ -93,6 +93,10 @@ skipped. They run in Linux CI.
   budget in `RUST_REWRITE.md` is 1,500. It is **14 lines over**, and no CI job enforces the
   budget yet (KNOWN_GAPS SG-15). Moving the fingerprint into `dos-core` (commit 884fc3f)
   added 26 lines net. Open item: trim it or measure it by a script in CI.
+- **RT-4 fix (`fix/pep-durable-clock`, not merged, not in the counts above):** the spent
+  store keeps a durable high-water mark (`design/pep-durable-clock.md`). It adds about 25
+  code lines to `dos-core` (two defaulted `SpentStore` methods) and about 15 to `dos-pep`,
+  which widens the trusted-core overrun.
 - **Largest crates** are `dos-install` (2,573) and `dos-decision` (2,116). Both reproduce
   Python behaviour byte for byte, which is why they are large. They are outside the trusted
   core.

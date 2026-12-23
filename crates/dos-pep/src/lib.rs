@@ -6,7 +6,9 @@
 //! now for the first time, with an audit entry durable before anything runs.
 //! Every call writes an entry; every error is a refusal (fail closed).
 //!
-//! No I/O and no clock of its own: stores are traits, time is `Request::now_unix_ms`.
+//! No I/O and no clock of its own: stores are traits, time is `Request::now_unix_ms`,
+//! raised to the spent store's durable high-water mark (design/pep-durable-clock.md), so
+//! a restart with an earlier clock cannot undo a time already accepted (RT-4).
 //! Spec: `design/pep.md`, `spec/MODEL.md`, `spec/sign.md`, `spec/verdict.md`.
 #![forbid(unsafe_code)]
 
@@ -96,7 +98,8 @@ pub struct Pep<'a, K, R, S, A> {
     revocations: &'a R,
     spent: &'a S,
     audit: &'a A,
-    /// Highest `now` seen. Time never goes backwards for this PEP (U-EXPIRY).
+    /// Highest `now` seen by this instance. Time never goes backwards for this PEP
+    /// (U-EXPIRY); across restarts the spent store's durable mark carries it.
     high_water: AtomicI64,
 }
 
@@ -111,11 +114,24 @@ impl<'a, K: KeyStore, R: RevocationSource, S: SpentStore, A: AuditSink> Pep<'a, 
         }
     }
 
-    fn clock(&self, now: i64) -> i64 {
+    /// The time every check uses: `max(request now, this instance's mark, the store's
+    /// durable mark)`. A rolled-back `now` is clamped up, never trusted (design/
+    /// pep-durable-clock.md, choice (b)). A `now` past the store's ceiling (wall + 5
+    /// min) is refused as `bad_time` before it can raise this instance's mark (RV42-1);
+    /// an unreadable mark or ceiling refuses as `spent_store_unavailable`.
+    fn clock(&self, now: i64) -> Result<i64, Code> {
         if !check::in_range(now) {
-            return now; // refused as bad_time; must not poison the high-water mark
+            return Ok(now); // refused as bad_time; must not poison the high-water mark
         }
-        self.high_water.fetch_max(now, Ordering::SeqCst).max(now)
+        let unavailable = |_| Code::SpentStoreUnavailable;
+        if let Some(ceiling) = self.spent.time_ceiling().map_err(unavailable)?
+            && now > ceiling
+        {
+            return Err(Code::BadTime);
+        }
+        let durable = self.spent.high_water().map_err(unavailable)?;
+        let now = now.max(durable.unwrap_or(i64::MIN));
+        Ok(self.high_water.fetch_max(now, Ordering::SeqCst).max(now))
     }
 
     fn refuse(&self, code: Code, now: i64, d: &Digests) -> Refusal {
@@ -150,25 +166,55 @@ impl<'a, K: KeyStore, R: RevocationSource, S: SpentStore, A: AuditSink> Pep<'a, 
         H: AsRef<str>,
     {
         let digests = Digests::of(req.decision, req.action, req.token_id);
-        let now = self.clock(req.now_unix_ms);
-        let checked = dos_core::fingerprint::context_digest(hints)
-            .map_err(|_| Code::ContextMismatch)
-            .and_then(|ctx| check::run(self.keys, self.revocations, req, now, ctx.as_deref()))
+        let now = self
+            .clock(req.now_unix_ms)
+            .map_err(|code| self.refuse(code, req.now_unix_ms, &digests))?;
+        let ctx = dos_core::fingerprint::context_digest(hints)
+            .map_err(|_| self.refuse(Code::ContextMismatch, now, &digests))?;
+        let checked = check::run(self.keys, self.revocations, req, now, ctx.as_deref())
             .map_err(|code| self.refuse(code, now, &digests))?;
         let intent = audit::intent(self.audit, &checked, now, &digests)
             .map_err(|_| self.refuse(Code::AuditUnavailable, now, &digests))?;
-        match self.spent.try_spend(req.token_id, checked.expires_at) {
-            Ok(Spend::First) => {}
-            other => {
-                let code = match other {
-                    Ok(_) => Code::AlreadySpent,
-                    Err(StoreError::InvalidInput) => Code::BadTokenId,
-                    Err(StoreError::Unavailable) => Code::SpentStoreUnavailable,
-                };
-                let audit =
-                    audit::outcome(self.audit, &intent.entry_hash, false, "not_run", Some(code));
-                return Err(Refusal { code, audit });
+        // The spend and the durable mark move together: a purge that ran since the clock
+        // was read has raised the mark above the expiry it deleted, so this refuses.
+        let spent = self
+            .spent
+            .try_spend_at(req.token_id, checked.expires_at, now);
+        if let Ok(at) = &spent {
+            self.high_water.fetch_max(at.high_water, Ordering::SeqCst);
+        }
+        // Another process may have raised the mark since `clock`: every check is re-run
+        // at the returned mark, so a key, capability or revocation that lapsed in between
+        // refuses (the token is spent either way; refusing keeps it fail closed).
+        let recheck = match &spent {
+            Ok(at)
+                if at.spend == Spend::First
+                    && at.high_water > now
+                    && at.high_water < checked.expires_at =>
+            {
+                check::run(
+                    self.keys,
+                    self.revocations,
+                    req,
+                    at.high_water,
+                    ctx.as_deref(),
+                )
+                .err()
             }
+            _ => None,
+        };
+        let refused = match (spent, recheck) {
+            (Ok(at), _) if at.high_water >= checked.expires_at => Some(Code::Expired),
+            (Ok(_), Some(code)) => Some(code),
+            (Ok(at), None) if at.spend == Spend::First => None,
+            (Ok(_), None) => Some(Code::AlreadySpent),
+            (Err(StoreError::InvalidInput), _) => Some(Code::BadTokenId),
+            (Err(StoreError::Unavailable), _) => Some(Code::SpentStoreUnavailable),
+        };
+        if let Some(code) = refused {
+            let audit =
+                audit::outcome(self.audit, &intent.entry_hash, false, "not_run", Some(code));
+            return Err(Refusal { code, audit });
         }
         let permit = Permit {
             tool: &checked.tool,
