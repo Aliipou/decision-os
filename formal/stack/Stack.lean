@@ -38,6 +38,18 @@ Revision 3 (red-team round 2, rt/f1-stack 3bf213c):
  * Mediation remains an explicit ASSUMPTION of the top theorem, tied to PR #37's
    `confined_external_effects_via_pep` until #37 merges.
 
+Revision 8 (red-team round 7, rt/f1-stack cdbd2e4):
+ * RT7-1: `Audit.Model.inj` (total injectivity of the entry hash) had no model at a finite hash
+   size. Collision resistance is now per log (`Audit.NoCollision`) and per run: the hypothesis
+   is `TamperDetectsUpTo I.jAnchor I.jVerify I.jColl` (a different journal verifies only
+   through a collision), and the top theorem assumes `JNoCollision I c.tr` (no journal the
+   adversary presented collides), like `FpNoCollision`. Tamper steps record `Ev.tamper`.
+   `StackDischarge.model_no_unauthorized_effect_sha256` instantiates the model at `Fin (2^256)`.
+ * New adversary step `Reach.insert` (a longer journal); `without_anchor_insert`,
+   `no_tamper_event`.
+ * `demo_anchor` is a PERFECT-ORACLE anchor (the journal itself); the evidence for a real hash
+   is `StackDischarge.hash_tamper_detects`.
+
 Revision 7 (red-team round 6, rt/f1-stack 881c9ee):
  * RT6-1: a length anchor met `AnchorDetects` yet passed a same-length rewrite (an alarm turned
    into an audit entry nobody wrote). The top theorem's hypothesis is now `TamperDetects`
@@ -213,6 +225,9 @@ inductive Ev (Act Cred Sig : Type)
   /-- an audit write that the sink reported failed, under fault `f` -/
   | auditFail (tok fp : Nat) (f : Fault)
   | effect (a : Act) (tok : Option Nat)
+  /-- ADVERSARY (A-ANCHOR): the durable journal `j` was replaced by `j'` (truncate, rewrite or
+      insert step); recorded so that the per-run hypothesis `JNoCollision` can speak about it -/
+  | tamper (j j' : List (Sum (Nat × Nat) (Nat × Nat)))
 
 /-- The revocation list of a trace. -/
 def revs {A C G : Type} : List (Ev A C G) → List Nat
@@ -273,6 +288,10 @@ structure Impl (S : Spec) where
   Anc : Type
   jAnchor : List (Sum (Nat × Nat) (Nat × Nat)) → Anc
   jVerify : List (Sum (Nat × Nat) (Nat × Nat)) → Anc → Prop
+  /-- RT7-1: "the anchor's hash has a collision between the anchored journal `j` and the
+      presented journal `j'`" (for the hash chain: two entries with equal hash and different
+      inputs). Collision resistance enters only per run, through `JNoCollision`. -/
+  jColl : List (Sum (Nat × Nat) (Nat × Nat)) → List (Sum (Nat × Nat) (Nat × Nat)) → Prop
   /-- executor timeouts (A-TIMEOUT): `true` if an effect the executor started can still take
       place after its process crashed or its call returned (an effect closure timed out while
       the remote side keeps running). Then a crash keeps the staged actions. -/
@@ -391,8 +410,10 @@ inductive Reach (I : Impl S) : Cfg I → Prop
       provided the result verifies against the anchor of the current journal. -/
   | truncate (c : Cfg I) (l : I.LSt) (r : List (Nat × Nat)) :
       Reach I c → (journal I l r).length < (journal I c.log c.recon).length →
+      journal I l r ≠ journal I c.log c.recon →
       I.jVerify (journal I l r) (I.jAnchor (journal I c.log c.recon)) →
-      Reach I ⟨c.tr, c.pep, l, r, c.ready, c.staged⟩
+      Reach I ⟨Ev.tamper (journal I c.log c.recon) (journal I l r) :: c.tr, c.pep, l, r, c.ready,
+        c.staged⟩
   /-- ADVERSARY (RT6-1, A-ANCHOR): rewrite the durable journal at EQUAL length (e.g. turn an
       alarm into an audit entry nobody wrote), provided the result verifies against the anchor
       of the current journal. -/
@@ -400,7 +421,17 @@ inductive Reach (I : Impl S) : Cfg I → Prop
       Reach I c → (journal I l r).length = (journal I c.log c.recon).length →
       journal I l r ≠ journal I c.log c.recon →
       I.jVerify (journal I l r) (I.jAnchor (journal I c.log c.recon)) →
-      Reach I ⟨c.tr, c.pep, l, r, c.ready, c.staged⟩
+      Reach I ⟨Ev.tamper (journal I c.log c.recon) (journal I l r) :: c.tr, c.pep, l, r, c.ready,
+        c.staged⟩
+  /-- ADVERSARY (RT7 item 3, A-ANCHOR): extend the durable journal (e.g. a duplicated or forged
+      audit entry, a bogus alarm), provided the result verifies against the anchor of the
+      current journal. -/
+  | insert (c : Cfg I) (l : I.LSt) (r : List (Nat × Nat)) :
+      Reach I c → (journal I c.log c.recon).length < (journal I l r).length →
+      journal I l r ≠ journal I c.log c.recon →
+      I.jVerify (journal I l r) (I.jAnchor (journal I c.log c.recon)) →
+      Reach I ⟨Ev.tamper (journal I c.log c.recon) (journal I l r) :: c.tr, c.pep, l, r, c.ready,
+        c.staged⟩
 
 /-! ## 6. Per-layer obligations (each is a hypothesis of the top theorem) -/
 
@@ -527,6 +558,19 @@ def AnchorDetects {E A : Type} (anchorOf : List E → A) (verify : List E → A 
 def TamperDetects {E A : Type} (anchorOf : List E → A) (verify : List E → A → Prop) : Prop :=
   ∀ l l' : List E, l' ≠ l → ¬ verify l' (anchorOf l)
 
+/-- RT7-1: the hypothesis of the top theorem. Against the anchor of a journal, a different
+    journal verifies ONLY through a collision of the anchor's hash (`coll`). With `coll = False`
+    this is `TamperDetects` (a perfect oracle); for a finite hash it is what a hash chain with
+    interior verification satisfies (`StackDischarge.hash_tamper_detects`). -/
+def TamperDetectsUpTo {E A : Type} (anchorOf : List E → A) (verify : List E → A → Prop)
+    (coll : List E → List E → Prop) : Prop :=
+  ∀ l l' : List E, l' ≠ l → verify l' (anchorOf l) → coll l l'
+
+theorem tamper_upto {E A : Type} {anchorOf : List E → A} {verify : List E → A → Prop}
+    (h : TamperDetects anchorOf verify) (coll : List E → List E → Prop) :
+    TamperDetectsUpTo anchorOf verify coll :=
+  fun l l' hne hv => absurd hv (h l l' hne)
+
 theorem tamper_anchor {E A : Type} {anchorOf : List E → A} {verify : List E → A → Prop}
     (h : TamperDetects anchorOf verify) : AnchorDetects anchorOf verify :=
   fun l l' hlt hv => h l l' (fun e => by rw [e] at hlt; exact Nat.lt_irrefl _ hlt) hv
@@ -550,6 +594,15 @@ def ActsIn (I : Impl S) (tr : List I.E) (a : S.Act) : Prop :=
     bounded run, not injectivity of the hash. -/
 def FpNoCollision (I : Impl S) (tr : List I.E) : Prop :=
   ∀ a a', ActsIn I tr a → ActsIn I tr a' → S.fp a = S.fp a' → a = a'
+
+/-- Collision resistance of the journal anchor, PER RUN (RT7-1; like `FpNoCollision`): no
+    journal the adversary presented in this run collides with the anchored one. -/
+def JNoCollision (I : Impl S) (tr : List I.E) : Prop :=
+  ∀ j j', Ev.tamper j j' ∈ tr → ¬ I.jColl j j'
+
+theorem jnc_sub (I : Impl S) {tr tr' : List I.E} (h : ∀ e, e ∈ tr → e ∈ tr')
+    (hJ : JNoCollision I tr') : JNoCollision I tr :=
+  fun j j' hm => hJ j j' (h _ hm)
 
 /-! ## 7. The end-to-end property -/
 
@@ -724,6 +777,7 @@ def Local (I : Impl S) : I.E → List I.E → Prop
       ∃ a cr te q, pre = Ev.auth a cr te .none true :: q ∧ t ≤ te ∧ te < d.body.exp ∧
         I.fpExec a = d.body.fp
   | Ev.crash, _ => True
+  | Ev.tamper _ _, _ => True
   | Ev.prep tok _, pre =>
       (∀ f, Ev.prep tok f ∉ pre) ∧ ∃ d : Decision I.Sig, Granted I pre d ∧ d.body.tok = tok
   | Ev.audit tok fp, pre => Ev.prep tok fp ∈ pre ∧ ∀ f, Ev.audit tok f ∉ pre
@@ -925,13 +979,12 @@ theorem mark_bound (I : Impl S) (hP : PepOblig I) (hPer : PersistOblig I) :
   | init => intro _ _ _ _ h; cases h
   | request _ _ _ _ ih | legit _ _ _ _ _ _ ih | revoke _ _ _ ih | auth _ _ _ _ _ _ _ ih
   | sign _ _ _ _ ih | prepare _ _ _ _ _ _ ih | effect _ _ _ _ _ ih | auditOk _ _ _ _ _ _ _ ih
-  | auditFail _ _ _ _ _ _ _ ih | agent _ _ _ _ _ _ ih =>
+  | auditFail _ _ _ _ _ _ _ ih | agent _ _ _ _ _ _ ih | truncate _ _ _ _ _ _ _ ih
+  | rewrite _ _ _ _ _ _ _ ih | insert _ _ _ _ _ _ _ ih =>
     intro pid d t f h
     rcases List.mem_cons.mp h with e | e
     · cases e
     · exact ih pid d t f e
-  | truncate _ _ _ _ _ _ ih => exact ih
-  | rewrite _ _ _ _ _ _ _ ih => exact ih
   | tick c t o _ ih =>
     intro pid d t' f h
     exact Int.le_trans (ih pid d t' f h) (hP.mark_tick c.pep t o)
@@ -973,7 +1026,8 @@ theorem clock_bound (I : Impl S) (hP : PepOblig I) (hPer : PersistOblig I) :
     · have := congrArg List.length e; simp at this
   | request _ _ _ _ ih | legit _ _ _ _ _ _ ih | revoke _ _ _ ih | auth _ _ _ _ _ _ _ ih
   | sign _ _ _ _ ih | prepare _ _ _ _ _ _ ih | effect _ _ _ _ _ ih | auditOk _ _ _ _ _ _ _ ih
-  | auditFail _ _ _ _ _ _ _ ih | agent _ _ _ _ _ _ ih =>
+  | auditFail _ _ _ _ _ _ _ ih | agent _ _ _ _ _ _ ih | truncate _ _ _ _ _ _ _ ih
+  | rewrite _ _ _ _ _ _ _ ih | insert _ _ _ _ _ _ _ ih =>
     refine ⟨fun s q pid d t g a cr te av e hp => ?_, fun s q pid d t f g e hc hf => ?_⟩
     · rcases split_cons e with ⟨_, h, _⟩ | ⟨s', _, e'⟩
       · cases h
@@ -981,8 +1035,6 @@ theorem clock_bound (I : Impl S) (hP : PepOblig I) (hPer : PersistOblig I) :
     · rcases split_cons e with ⟨_, h, _⟩ | ⟨s', hs, e'⟩
       · cases h
       · exact ih.2 s' q pid d t f g e' (fun h => hc (by rw [hs]; exact List.mem_cons_of_mem _ h)) hf
-  | truncate _ _ _ _ _ _ ih => exact ih
-  | rewrite _ _ _ _ _ _ _ ih => exact ih
   | tick c t0 o _ ih =>
     exact ⟨fun s q pid d t g a cr te av e hp =>
         Int.le_trans (ih.1 s q pid d t g a cr te av e hp) (hP.mark_tick c.pep t0 o),
@@ -1049,7 +1101,8 @@ theorem clock_mono (I : Impl S) (hP : PepOblig I) (hPer : PersistOblig I) :
     · have := congrArg List.length e; simp at this
   | request _ _ _ _ ih | legit _ _ _ _ _ _ ih | revoke _ _ _ ih | auth _ _ _ _ _ _ _ ih
   | sign _ _ _ _ ih | prepare _ _ _ _ _ _ ih | effect _ _ _ _ _ ih | auditOk _ _ _ _ _ _ _ ih
-  | auditFail _ _ _ _ _ _ _ ih | agent _ _ _ _ _ _ ih | crash _ _ ih =>
+  | auditFail _ _ _ _ _ _ _ ih | agent _ _ _ _ _ _ ih | crash _ _ ih | truncate _ _ _ _ _ _ _ ih
+  | rewrite _ _ _ _ _ _ _ ih | insert _ _ _ _ _ _ _ ih =>
     refine ⟨fun post s q pid d t f g a cr te av pid' d' t' g' a' cr' te' av' e hp => ?_,
       fun post s q pid d t f g a cr te av pid' d' t' f' g' e hc hf => ?_⟩
     · rcases split_cons e with ⟨_, h, _⟩ | ⟨p', _, e'⟩
@@ -1058,8 +1111,6 @@ theorem clock_mono (I : Impl S) (hP : PepOblig I) (hPer : PersistOblig I) :
     · rcases split_cons e with ⟨_, h, _⟩ | ⟨p', _, e'⟩
       · cases h
       · exact ih.2 p' s q pid d t f g a cr te av pid' d' t' f' g' e' hc hf
-  | truncate _ _ _ _ _ _ ih => exact ih
-  | rewrite _ _ _ _ _ _ _ ih => exact ih
   | tick _ _ _ _ ih => exact ih
   | spend c pid0 d0 a0 cr0 t0 f0 te0 av0 g0 st hr0 _ hte _ _ ih =>
     have hcb := clock_bound I hP hPer c hr0
@@ -1086,34 +1137,41 @@ theorem clock_mono (I : Impl S) (hP : PepOblig I) (hPer : PersistOblig I) :
 /-- The invariant holds in every reachable configuration. -/
 theorem inv_reach (I : Impl S) (hK : KernelOblig I) (hP : PepOblig I) (hPer : PersistOblig I)
     (hFC : FailClosed I) (hX : ExecOblig I) (hT : NoLateRemote I)
-    (hD : TamperDetects I.jAnchor I.jVerify) (hL : AuditOblig I)
-    (hE : EufCma I) : ∀ c, Reach I c → Inv I c := by
+    (hD : TamperDetectsUpTo I.jAnchor I.jVerify I.jColl) (hL : AuditOblig I)
+    (hE : EufCma I) : ∀ c, Reach I c → JNoCollision I c.tr → Inv I c := by
   intro c hr
   induction hr with
-  | init => exact inv_init I hL
-  | truncate c l r _ hlt hv _ => exact absurd hv (tamper_anchor hD _ _ hlt)
-  | rewrite c l r _ _ hne hv _ => exact absurd hv (hD _ _ hne)
-  | request c a cr _ ih =>
+  | init => intro _; exact inv_init I hL
+  | truncate c l r _ _ hne hv _ | rewrite c l r _ _ hne hv _ | insert c l r _ _ hne hv _ =>
+    intro hJ
+    exact absurd (hD _ _ hne hv) (hJ _ _ (List.mem_cons_self ..))
+  | request c a cr _ ih0 =>
+    intro hJ; have ih := ih0 (jnc_sub I (fun _ h => List.mem_cons_of_mem _ h) hJ)
     exact inv_plain I ih _ _ _ _ trivial (fun e => by cases e) (fun _ _ _ _ e => by cases e) (fun _ _ e => by cases e)
       (fun _ _ e => by cases e) (fun _ _ e => by cases e) rfl (fun _ _ h => h) (fun _ h => h)
       (fun _ h => h)
-  | legit c a cr f _ _ ih =>
+  | legit c a cr f _ _ ih0 =>
+    intro hJ; have ih := ih0 (jnc_sub I (fun _ h => List.mem_cons_of_mem _ h) hJ)
     exact inv_plain I ih _ _ _ _ rfl (fun e => by cases e) (fun _ _ _ _ e => by cases e) (fun _ _ e => by cases e)
       (fun _ _ e => by cases e) (fun _ _ e => by cases e) rfl (fun _ _ h => h) (fun _ h => h)
       (fun _ h => h)
-  | revoke c i _ ih =>
+  | revoke c i _ ih0 =>
+    intro hJ; have ih := ih0 (jnc_sub I (fun _ h => List.mem_cons_of_mem _ h) hJ)
     exact inv_plain I ih _ _ _ _ trivial (fun e => by cases e) (fun _ _ _ _ e => by cases e) (fun _ _ e => by cases e)
       (fun _ _ e => by cases e) (fun _ _ e => by cases e) rfl (fun _ _ h => h) (fun _ h => h)
       (fun _ h => h)
-  | auth c a cr t f _ _ ih =>
+  | auth c a cr t f _ _ ih0 =>
+    intro hJ; have ih := ih0 (jnc_sub I (fun _ h => List.mem_cons_of_mem _ h) hJ)
     exact inv_plain I ih _ _ _ _ rfl (fun e => by cases e) (fun _ _ _ _ e => by cases e) (fun _ _ e => by cases e)
       (fun _ _ e => by cases e) (fun _ _ e => by cases e) rfl (fun _ _ h => h) (fun _ h => h)
       (fun _ h => h)
-  | sign c b _ hk ih =>
+  | sign c b _ hk ih0 =>
+    intro hJ; have ih := ih0 (jnc_sub I (fun _ h => List.mem_cons_of_mem _ h) hJ)
     exact inv_plain I ih _ _ _ _ ⟨rfl, hk⟩ (fun e => by cases e) (fun _ _ _ _ e => by cases e)
       (fun _ _ e => by cases e) (fun _ _ e => by cases e) (fun _ _ e => by cases e) rfl
       (fun _ _ h => h) (fun _ h => h) (fun _ h => h)
-  | crash c _ ih =>
+  | crash c _ ih0 =>
+    intro hJ; have ih := ih0 (jnc_sub I (fun _ h => List.mem_cons_of_mem _ h) hJ)
     refine ⟨loc_cons I ih.loc trivial, ?_, ih.log, fun _ h => (by cases h),
       fun _ _ h => (by rw [show I.lateRemote = false from hT] at h; simp at h), ?_, ?_⟩
     · intro pid d t f h
@@ -1132,10 +1190,12 @@ theorem inv_reach (I : Impl S) (hK : KernelOblig I) (hP : PepOblig I) (hPer : Pe
       · rcases ih.prep tok fp e with h | h
         · exact Or.inl h
         · exact Or.inr (List.mem_cons_of_mem _ h)
-  | tick c t o _ ih =>
+  | tick c t o _ ih0 =>
+    intro hJ; have ih := ih0 hJ
     exact ⟨ih.loc, fun pid d t' f h => hP.keep_tick _ t o _ _ (ih.held pid d t' f h), ih.log,
       ih.ready, ih.staged, ih.pend, ih.prep⟩
-  | auditFail c x f l _ _ hw ih =>
+  | auditFail c x f l _ _ hw ih0 =>
+    intro hJ; have ih := ih0 (jnc_sub I (fun _ h => List.mem_cons_of_mem _ h) hJ)
     have hx : f ≠ .none := by
       intro hf
       subst hf
@@ -1150,11 +1210,13 @@ theorem inv_reach (I : Impl S) (hK : KernelOblig I) (hP : PepOblig I) (hPer : Pe
       have h2 := hL.2.2.2 c.log x f (by rw [hw])
       rw [hw] at h2; exact h2
     exact ⟨h0.loc, h0.held, by rw [hle]; exact h0.log, h0.ready, h0.staged, h0.pend, h0.prep⟩
-  | agent c op a _ hp hw ih =>
+  | agent c op a _ hp hw ih0 =>
+    intro hJ; have ih := ih0 (jnc_sub I (fun _ h => List.mem_cons_of_mem _ h) hJ)
     exact inv_plain I ih _ _ _ _ ⟨op, hp, hw⟩ (fun e => by cases e) (fun _ _ _ _ e => by cases e)
       (fun _ _ e => by cases e) (fun _ _ e => by cases e) (fun _ _ e => by cases e) rfl
       (fun _ _ h => h) (fun _ h => h) (fun _ h => h)
-  | spend c pid d a cr t f te av g st hr0 hkn hte hav hsp ih =>
+  | spend c pid d a cr t f te av g st hr0 hkn hte hav hsp ih0 =>
+    intro hJ; have ih := ih0 (jnc_sub I (fun _ h => List.mem_cons_of_mem _ (List.mem_cons_of_mem _ h)) hJ)
     have hte' : t ≤ te := by rw [hte]; exact (hP.clock c.pep t).1
     -- the authority check event of the call
     have ih1 : Inv I ⟨Ev.auth a cr te f av :: c.tr, c.pep, c.log, c.recon, c.ready, c.staged⟩ :=
@@ -1250,7 +1312,8 @@ theorem inv_reach (I : Impl S) (hK : KernelOblig I) (hP : PepOblig I) (hPer : Pe
           · obtain ⟨hg, hn⟩ := ih1.ready d0 e
             exact ⟨live_cons I _ (fun e => by cases e) hg, hn⟩)
         (fun _ h => h)
-  | prepare c d a _ hd hx ih =>
+  | prepare c d a _ hd hx ih0 =>
+    intro hJ; have ih := ih0 (jnc_sub I (fun _ h => List.mem_cons_of_mem _ h) hJ)
     obtain ⟨hg, hnp⟩ := ih.ready d hd
     have hfp : I.fpExec a = d.body.fp := hX d a hx
     have hne : ∀ a', Ev.effect a' (some d.body.tok) ∉ c.tr := by
@@ -1307,7 +1370,8 @@ theorem inv_reach (I : Impl S) (hK : KernelOblig I) (hP : PepOblig I) (hPer : Pe
       · rcases ih.prep tok fp e with h | h
         · exact Or.inl (List.mem_cons_of_mem _ h)
         · exact Or.inr (List.mem_cons_of_mem _ h)
-  | effect c d a _ hs ih =>
+  | effect c d a _ hs ih0 =>
+    intro hJ; have ih := ih0 (jnc_sub I (fun _ h => List.mem_cons_of_mem _ h) hJ)
     obtain ⟨hg, hfp, hpp, hne⟩ := ih.staged d a hs
     refine ⟨loc_cons I ih.loc ⟨d, hg, rfl, hfp, hpp, hne⟩, ?_, ih.log, ?_, ?_, ?_, ?_⟩
     · intro pid d0 t f h
@@ -1342,7 +1406,8 @@ theorem inv_reach (I : Impl S) (hK : KernelOblig I) (hP : PepOblig I) (hPer : Pe
       · rcases ih.prep tok fp e with h | h
         · exact Or.inl h
         · exact Or.inr (List.mem_cons_of_mem _ h)
-  | auditOk c x f l _ hx hw ih =>
+  | auditOk c x f l _ hx hw ih0 =>
+    intro hJ; have ih := ih0 (jnc_sub I (fun _ h => List.mem_cons_of_mem _ h) hJ)
     obtain ⟨hpx, hnx⟩ := ih.pend x hx
     refine ⟨loc_cons I ih.loc ⟨hpx, hnx⟩, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · intro pid d0 t f0 h
@@ -1414,10 +1479,10 @@ theorem granted_auth_at (I : Impl S) {c : Cfg I} (hi : Inv I c) {pid : Nat}
 theorem no_unauthorized_effect (I : Impl S)
     (hFdk : FdkOblig S I.fdk) (hAuth : AuthOblig S I.authEval I.leaf) (hK : KernelOblig I)
     (hP : PepOblig I) (hPer : PersistOblig I) (hFC : FailClosed I) (hX : ExecOblig I)
-    (hT : NoLateRemote I) (hD : TamperDetects I.jAnchor I.jVerify) (hM : Mediation I) (hCan : CanonOblig I) (hL : AuditOblig I) (hE : EufCma I) :
-    ∀ c, Reach I c → FpNoCollision I c.tr → NoUnauthorizedEffect I c := by
-  intro c hr hNC
-  have hi := inv_reach I hK hP hPer hFC hX hT hD hL hE c hr
+    (hT : NoLateRemote I) (hD : TamperDetectsUpTo I.jAnchor I.jVerify I.jColl) (hM : Mediation I) (hCan : CanonOblig I) (hL : AuditOblig I) (hE : EufCma I) :
+    ∀ c, Reach I c → FpNoCollision I c.tr → JNoCollision I c.tr → NoUnauthorizedEffect I c := by
+  intro c hr hNC hJ
+  have hi := inv_reach I hK hP hPer hFC hX hT hD hL hE c hr hJ
   refine ⟨?_, ?_, ?_, ?_, ?_⟩
   · intro post pre a o e
     have hl := hi.loc post _ pre e
@@ -1520,11 +1585,11 @@ def Alarm (I : Impl S) (c : Cfg I) (tok fp : Nat) : Prop := (tok, fp) ∈ c.reco
 
 /-- Every effect is audited exactly once, or its alarm is raised (durable and listed). -/
 theorem audited_or_alarm (I : Impl S) (hK : KernelOblig I) (hP : PepOblig I)
-    (hPer : PersistOblig I) (hFC : FailClosed I) (hX : ExecOblig I) (hT : NoLateRemote I) (hD : TamperDetects I.jAnchor I.jVerify) (hL : AuditOblig I)
-    (hE : EufCma I) (hCan : CanonOblig I) (c : Cfg I) (hr : Reach I c) (a : S.Act) (tok : Nat)
+    (hPer : PersistOblig I) (hFC : FailClosed I) (hX : ExecOblig I) (hT : NoLateRemote I) (hD : TamperDetectsUpTo I.jAnchor I.jVerify I.jColl) (hL : AuditOblig I)
+    (hE : EufCma I) (hCan : CanonOblig I) (c : Cfg I) (hr : Reach I c) (hJ : JNoCollision I c.tr) (a : S.Act) (tok : Nat)
     (hm : Ev.effect a (some tok) ∈ c.tr) :
     cnt (I.lEntries c.log) (tok, S.fp a) = 1 ∨ Alarm I c tok (S.fp a) := by
-  have hi := inv_reach I hK hP hPer hFC hX hT hD hL hE c hr
+  have hi := inv_reach I hK hP hPer hFC hX hT hD hL hE c hr hJ
   obtain ⟨pre, ⟨d, _, htok, _, hpp, _⟩, hs⟩ := loc_mem I hi.loc hm
   subst htok
   rw [← hCan a]
@@ -1540,16 +1605,16 @@ theorem alarm_survives_crash (I : Impl S) (c : Cfg I) (tok fp : Nat) (h : Alarm 
     Alarm I ⟨Ev.crash :: c.tr, I.pRecover c.pep, c.log, c.recon, [], []⟩ tok fp := h
 
 theorem pending_until_audited (I : Impl S) (hK : KernelOblig I) (hP : PepOblig I)
-    (hPer : PersistOblig I) (hFC : FailClosed I) (hX : ExecOblig I) (hT : NoLateRemote I) (hD : TamperDetects I.jAnchor I.jVerify) (hL : AuditOblig I)
-    (hE : EufCma I) (c : Cfg I) (hr : Reach I c) (tok fp : Nat) (h : Ev.prep tok fp ∈ c.tr) :
+    (hPer : PersistOblig I) (hFC : FailClosed I) (hX : ExecOblig I) (hT : NoLateRemote I) (hD : TamperDetectsUpTo I.jAnchor I.jVerify I.jColl) (hL : AuditOblig I)
+    (hE : EufCma I) (c : Cfg I) (hr : Reach I c) (hJ : JNoCollision I c.tr) (tok fp : Nat) (h : Ev.prep tok fp ∈ c.tr) :
     (tok, fp) ∈ c.recon ∨ Ev.audit tok fp ∈ c.tr :=
-  (inv_reach I hK hP hPer hFC hX hT hD hL hE c hr).prep tok fp h
+  (inv_reach I hK hP hPer hFC hX hT hD hL hE c hr hJ).prep tok fp h
 
 theorem auditFail_needs_fault (I : Impl S) (hK : KernelOblig I) (hP : PepOblig I)
-    (hPer : PersistOblig I) (hFC : FailClosed I) (hX : ExecOblig I) (hT : NoLateRemote I) (hD : TamperDetects I.jAnchor I.jVerify) (hL : AuditOblig I)
-    (hE : EufCma I) (c : Cfg I) (hr : Reach I c) (tok fp : Nat) (f : Fault)
+    (hPer : PersistOblig I) (hFC : FailClosed I) (hX : ExecOblig I) (hT : NoLateRemote I) (hD : TamperDetectsUpTo I.jAnchor I.jVerify I.jColl) (hL : AuditOblig I)
+    (hE : EufCma I) (c : Cfg I) (hr : Reach I c) (hJ : JNoCollision I c.tr) (tok fp : Nat) (f : Fault)
     (h : Ev.auditFail tok fp f ∈ c.tr) : f ≠ .none := by
-  obtain ⟨_, hl, _⟩ := loc_mem I (inv_reach I hK hP hPer hFC hX hT hD hL hE c hr).loc h
+  obtain ⟨_, hl, _⟩ := loc_mem I (inv_reach I hK hP hPer hFC hX hT hD hL hE c hr hJ).loc h
   exact hl
 
 /-- From any reachable configuration, fault-free reconcile steps alone reach a configuration
@@ -1557,17 +1622,18 @@ theorem auditFail_needs_fault (I : Impl S) (hK : KernelOblig I) (hP : PepOblig I
     before has its audit entry. -/
 theorem recon_resolves (I : Impl S) (hL : AuditOblig I) :
     ∀ n (c : Cfg I), c.recon.length ≤ n → Reach I c → ∃ c' : Cfg I, Reach I c' ∧ c'.recon = [] ∧
-      (∀ e, e ∈ c.tr → e ∈ c'.tr) ∧ ∀ x, x ∈ c.recon → Ev.audit x.1 x.2 ∈ c'.tr := by
+      (∀ e, e ∈ c.tr → e ∈ c'.tr) ∧ (∀ x, x ∈ c.recon → Ev.audit x.1 x.2 ∈ c'.tr) ∧
+      ∀ e, e ∈ c'.tr → e ∈ c.tr ∨ ∃ x y, e = Ev.audit x y := by
   intro n
   induction n with
   | zero =>
     intro c hn hr
     have h0 : c.recon = [] := List.eq_nil_of_length_eq_zero (Nat.le_zero.mp hn)
-    exact ⟨c, hr, h0, fun _ h => h, fun x hx => by rw [h0] at hx; cases hx⟩
+    exact ⟨c, hr, h0, fun _ h => h, fun x hx => (by rw [h0] at hx; cases hx), fun _ h => Or.inl h⟩
   | succ n ih =>
     intro c hn hr
     cases hrec : c.recon with
-    | nil => exact ⟨c, hr, hrec, fun _ h => h, fun x hx => by simp at hx⟩
+    | nil => exact ⟨c, hr, hrec, fun _ h => h, fun x hx => (by simp at hx), fun _ h => Or.inl h⟩
     | cons x rest =>
       have hx : x ∈ c.recon := by rw [hrec]; exact List.mem_cons_self ..
       have hw : I.lWrite c.log x .none = ((I.lWrite c.log x .none).1, true) :=
@@ -1576,8 +1642,15 @@ theorem recon_resolves (I : Impl S) (hL : AuditOblig I) :
       have hlen : (c.recon.filter (fun y => decide (y ≠ x))).length ≤ n := by
         have := filter_ne_lt x c.recon hx
         omega
-      obtain ⟨c', r', hrec', hsub, haud⟩ := ih _ hlen r1
-      refine ⟨c', r', hrec', fun e he => hsub e (List.mem_cons_of_mem _ he), fun y hy => ?_⟩
+      obtain ⟨c', r', hrec', hsub, haud, hback⟩ := ih _ hlen r1
+      refine ⟨c', r', hrec', fun e he => hsub e (List.mem_cons_of_mem _ he), fun y hy => ?_,
+        fun e he => ?_⟩
+      rotate_left
+      · rcases hback e he with h | h
+        · rcases List.mem_cons.mp h with h | h
+          · exact Or.inr ⟨_, _, h⟩
+          · exact Or.inl h
+        · exact Or.inr h
       by_cases hyx : y = x
       · subst hyx; exact hsub _ (List.mem_cons_self ..)
       · exact haud y (List.mem_filter.mpr ⟨by rw [hrec]; exact hy, decide_eq_true hyx⟩)
@@ -1586,13 +1659,18 @@ theorem recon_resolves (I : Impl S) (hL : AuditOblig I) :
     reachable configuration, fault-free reconcile steps alone reach a configuration with no open
     alarm, where every effect so far has exactly one matching audit entry. -/
 theorem resolution_possible (I : Impl S) (hK : KernelOblig I) (hP : PepOblig I)
-    (hPer : PersistOblig I) (hFC : FailClosed I) (hX : ExecOblig I) (hT : NoLateRemote I) (hD : TamperDetects I.jAnchor I.jVerify) (hL : AuditOblig I)
-    (hE : EufCma I) (hCan : CanonOblig I) (c : Cfg I) (hr : Reach I c) :
+    (hPer : PersistOblig I) (hFC : FailClosed I) (hX : ExecOblig I) (hT : NoLateRemote I) (hD : TamperDetectsUpTo I.jAnchor I.jVerify I.jColl) (hL : AuditOblig I)
+    (hE : EufCma I) (hCan : CanonOblig I) (c : Cfg I) (hr : Reach I c) (hJ : JNoCollision I c.tr) :
     ∃ c' : Cfg I, Reach I c' ∧ c'.recon = [] ∧ (∀ e, e ∈ c.tr → e ∈ c'.tr) ∧
       ∀ a tok, Ev.effect a (some tok) ∈ c.tr → cnt (I.lEntries c'.log) (tok, S.fp a) = 1 := by
-  obtain ⟨c', r', hrec', hsub, haud⟩ := recon_resolves I hL c.recon.length c (Nat.le_refl _) hr
-  have hi := inv_reach I hK hP hPer hFC hX hT hD hL hE c hr
-  have hi' := inv_reach I hK hP hPer hFC hX hT hD hL hE c' r'
+  obtain ⟨c', r', hrec', hsub, haud, hback⟩ :=
+    recon_resolves I hL c.recon.length c (Nat.le_refl _) hr
+  have hJ' : JNoCollision I c'.tr := fun j j' hm => by
+    rcases hback _ hm with h | ⟨_, _, h⟩
+    · exact hJ j j' h
+    · cases h
+  have hi := inv_reach I hK hP hPer hFC hX hT hD hL hE c hr hJ
+  have hi' := inv_reach I hK hP hPer hFC hX hT hD hL hE c' r' hJ'
   refine ⟨c', r', hrec', hsub, fun a tok hm => ?_⟩
   obtain ⟨pre, ⟨d, _, htok, _, hpp, _⟩, hs⟩ := loc_mem I hi.loc hm
   subst htok
@@ -1657,6 +1735,7 @@ abbrev demoI : Impl demoS where
   Anc := List (Sum (Nat × Nat) (Nat × Nat))
   jAnchor := id
   jVerify := fun l a => l = a
+  jColl := fun _ _ => False
   lWrite := fun l e f => if f = .none then (l ++ [e], true) else (l, false)
   lEntries := fun l => l
   AOp := Unit
@@ -1755,8 +1834,13 @@ theorem demo_audit : AuditOblig demoI := by
 theorem demo_euf : EufCma demoI :=
   ⟨fun _ _ h => Sum.inl.inj h, fun _ _ h => by cases h⟩
 
-/-- The demo journal anchor is the journal itself (an ideal hash): every tampering is detected. -/
-theorem demo_anchor : TamperDetects demoI.jAnchor demoI.jVerify := fun _ _ hne hv => hne hv
+/-- A PERFECT-ORACLE anchor (the anchor is the journal itself): no hash, no collision. It only
+    shows the hypothesis is satisfiable together with the others; the evidence for a real hash is
+    `StackDischarge.hash_tamper_detects`. -/
+theorem demo_anchor_exact : TamperDetects demoI.jAnchor demoI.jVerify := fun _ _ hne hv => hne hv
+
+theorem demo_anchor : TamperDetectsUpTo demoI.jAnchor demoI.jVerify demoI.jColl :=
+  tamper_upto demo_anchor_exact _
 
 /-- With the identity fingerprint no collision can occur, in any trace. -/
 theorem fp_id_nocoll (I : Impl demoS) (tr : List I.E) : FpNoCollision I tr :=
@@ -1766,7 +1850,7 @@ theorem fp_id_nocoll (I : Impl demoS) (tr : List I.E) : FpNoCollision I tr :=
 theorem demo_safe : ∀ c, Reach demoI c → NoUnauthorizedEffect demoI c := fun c hr =>
   no_unauthorized_effect demoI demo_fdk demo_auth demo_kernel demo_pep demo_persist
     demo_failclosed demo_exec rfl demo_anchor demo_mediation demo_canon demo_audit demo_euf c hr
-    (fp_id_nocoll demoI c.tr)
+    (fp_id_nocoll demoI c.tr) (fun _ _ _ h => h)
 
 def bOk : Body := ⟨7, .allow, .allow, .allow, 1, 100⟩
 def dOk : Decision (Sum Body Body) := ⟨bOk, Sum.inl bOk⟩
@@ -2142,7 +2226,7 @@ theorem rt1_expired_token_effect_refuted :
       Ev.spend 0 dOk 1000 .none true ∈ c.tr ∧ dOk.body.exp < 1000 := by
   rintro ⟨c, hr, _, _, hs, hexp⟩
   have hi := inv_reach demoI demo_kernel demo_pep demo_persist demo_failclosed demo_exec rfl demo_anchor
-    demo_audit demo_euf c hr
+    demo_audit demo_euf c hr (fun _ _ _ h => h)
   have h1 := (granted_facts demoI hi hs).2.2.2.2.2
   exact absurd (Int.lt_trans h1 hexp) (Int.lt_irrefl _)
 
@@ -2175,7 +2259,7 @@ theorem exp_pep : PepOblig expI :=
 
 theorem exp_safe : ∀ c, Reach expI c → NoUnauthorizedEffect expI c := fun c hr =>
   no_unauthorized_effect expI demo_fdk exp_auth demo_kernel exp_pep demo_persist exp_failclosed
-    demo_exec rfl demo_anchor demo_mediation demo_canon demo_audit demo_euf c hr (fp_id_nocoll expI c.tr)
+    demo_exec rfl demo_anchor demo_mediation demo_canon demo_audit demo_euf c hr (fp_id_nocoll expI c.tr) (fun _ _ _ h => h)
 
 /-- RT-2 refuted: the stale-authority effect of `RedTeam.rt2_stale_authority_effect` is
     impossible: a grant to a call at caller time 1000 needs the chain check to accept at a PEP
@@ -2186,7 +2270,7 @@ theorem rt2_stale_authority_effect_refuted :
       (∀ R cr, expI.authEval R cr 1000 7 .none = false) := by
   rintro ⟨c, hr, _, _, hs, _⟩
   have hi := inv_reach expI demo_kernel exp_pep demo_persist exp_failclosed demo_exec rfl demo_anchor
-    demo_audit demo_euf c hr
+    demo_audit demo_euf c hr (fun _ _ _ h => h)
   obtain ⟨a, cr, te, q, hle, _, hok⟩ := granted_auth_at expI hi hs
   have h' : a = 7 ∧ te < 10 := by simpa [expI] using hok
   omega
@@ -2197,7 +2281,7 @@ theorem rt2_every_grant_within_chain_validity :
     ∀ c, Reach expI c → ∀ pid d t f, Ev.spend pid d t f true ∈ c.tr → t < 10 := by
   intro c hr pid d t f hs
   have hi := inv_reach expI demo_kernel exp_pep demo_persist exp_failclosed demo_exec rfl demo_anchor
-    demo_audit demo_euf c hr
+    demo_audit demo_euf c hr (fun _ _ _ h => h)
   obtain ⟨a, cr, te, q, hle, _, hok⟩ := granted_auth_at expI hi hs
   have h' : a = 7 ∧ te < 10 := by simpa [expI] using hok
   omega
@@ -2212,7 +2296,7 @@ theorem rt3_recon_only_refuted :
     ∃ c, Reach demoI c ∧ Ev.effect (7 : Nat) (some 1) ∈ c.tr ∧ demoI.lEntries c.log = [] ∧
       (1, 7) ∈ c.recon ∧ ∃ c', Reach demoI c' ∧ demoI.lEntries c'.log = [(1, 7)] ∧ c'.recon = [] := by
   refine ⟨fun c hr tok fp h => auditFail_needs_fault demoI demo_kernel demo_pep demo_persist
-    demo_failclosed demo_exec rfl demo_anchor demo_audit demo_euf c hr tok fp .none h rfl, ?_⟩
+    demo_failclosed demo_exec rfl demo_anchor demo_audit demo_euf c hr (fun _ _ _ h => h) tok fp .none h rfl, ?_⟩
   have r1 := Reach.request _ (7 : Nat) () (Reach.init (I := demoI))
   have r2 := Reach.legit _ (7 : Nat) () .none r1 (by simp)
   have r3 := Reach.auth _ (7 : Nat) () 0 .none r2 (by simp)
@@ -2239,7 +2323,7 @@ theorem rt2_1_stale_clock_refuted :
     ¬ ∃ c, Reach demoI c ∧ Ev.spend 0 dOk 1000000000 .none true ∈ c.tr := by
   rintro ⟨c, hr, hs⟩
   have hi := inv_reach demoI demo_kernel demo_pep demo_persist demo_failclosed demo_exec rfl demo_anchor
-    demo_audit demo_euf c hr
+    demo_audit demo_euf c hr (fun _ _ _ h => h)
   have h1 := (granted_facts demoI hi hs).2.2.2.2.2
   exact absurd h1 (by decide)
 
@@ -2247,10 +2331,10 @@ theorem rt2_1_stale_clock_refuted :
     below the token's expiry. -/
 theorem rt2_1_grant_before_expiry_at_caller_time (I : Impl S) (hK : KernelOblig I)
     (hP : PepOblig I) (hPer : PersistOblig I) (hFC : FailClosed I) (hX : ExecOblig I)
-    (hT : NoLateRemote I) (hD : TamperDetects I.jAnchor I.jVerify) (hL : AuditOblig I) (hE : EufCma I) (c : Cfg I) (hr : Reach I c) (pid : Nat)
+    (hT : NoLateRemote I) (hD : TamperDetectsUpTo I.jAnchor I.jVerify I.jColl) (hL : AuditOblig I) (hE : EufCma I) (c : Cfg I) (hr : Reach I c) (hJ : JNoCollision I c.tr) (pid : Nat)
     (d : Decision I.Sig) (t : Int) (f : Fault) (hs : Ev.spend pid d t f true ∈ c.tr) :
     t < d.body.exp :=
-  (granted_facts I (inv_reach I hK hP hPer hFC hX hT hD hL hE c hr) hs).2.2.2.2.2
+  (granted_facts I (inv_reach I hK hP hPer hFC hX hT hD hL hE c hr hJ) hs).2.2.2.2.2
 
 /-- RT2-2, decided (ledger A-SYNC): the effect is synchronous with the grant, as in Rust, where
     the effect closure runs inside the `execute` call that spent the token. The red-team's
@@ -2572,8 +2656,8 @@ theorem without_anchor_detects :
     Mediation forgeI ∧ CanonOblig forgeI ∧ AuditOblig forgeI ∧ EufCma forgeI ∧
     (∀ tr, FpNoCollision forgeI tr) ∧ PepOblig forgeI ∧ PersistOblig forgeI ∧
     AuthOblig demoS forgeI.authEval forgeI.leaf ∧ NoLateRemote forgeI ∧
-    ¬ TamperDetects forgeI.jAnchor forgeI.jVerify ∧
-    ∃ c, Reach forgeI c ∧ ¬ NoUnauthorizedEffect forgeI c := by
+    ¬ TamperDetectsUpTo forgeI.jAnchor forgeI.jVerify forgeI.jColl ∧
+    ∃ c, Reach forgeI c ∧ JNoCollision forgeI c.tr ∧ ¬ NoUnauthorizedEffect forgeI c := by
   refine ⟨demo_fdk, demo_kernel, demo_failclosed, demo_exec, demo_mediation, demo_canon,
     demo_audit, demo_euf, fp_id_nocoll forgeI,
     ⟨demo_pep.grant, demo_pep.clock, demo_pep.held_new, demo_pep.keep_spend, demo_pep.keep_tick,
@@ -2592,26 +2676,29 @@ theorem without_anchor_detects :
     (Or.inl ⟨dOk, by simp [dOk], rfl⟩) (by decide) (by decide) (by decide)
   have r6 := Reach.prepare _ dOk (7 : Nat) r5 (by simp) rfl
   have r7 := Reach.effect _ dOk (7 : Nat) r6 (by simp [dOk, bOk])
-  have r8 := Reach.truncate _ ([] : List (Nat × Nat)) [] r7 (by decide) trivial
-  refine ⟨_, r8, fun h => ?_⟩
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, hc⟩ := h.1 [] _ 7 (some 1) rfl
+  have r8 := Reach.truncate _ ([] : List (Nat × Nat)) [] r7 (by decide)
+    (by simp [journal, dOk, bOk]) trivial
+  refine ⟨_, r8, fun _ _ _ h => h, fun h => ?_⟩
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, hc⟩ := h.1 [_] _ 7 (some 1) rfl
   rcases hc with hc | hc
   · simp [cnt] at hc
   · simp at hc
 
-/-- Truncation is ruled out by `AnchorDetects` alone: in any stack whose verifier detects
-    truncation, the truncation step never fires. -/
-theorem truncate_blocked (I : Impl S) (hD : TamperDetects I.jAnchor I.jVerify) (c : Cfg I)
-    (l : I.LSt) (r : List (Nat × Nat))
-    (hlt : (journal I l r).length < (journal I c.log c.recon).length) :
+/-- Every tamper step (truncate, rewrite, insert: any different journal) is ruled out by the
+    hypothesis unless the presented journal collides with the anchored one. -/
+theorem rewrite_blocked (I : Impl S) (hD : TamperDetectsUpTo I.jAnchor I.jVerify I.jColl)
+    (c : Cfg I) (l : I.LSt) (r : List (Nat × Nat)) (hne : journal I l r ≠ journal I c.log c.recon)
+    (hnc : ¬ I.jColl (journal I c.log c.recon) (journal I l r)) :
     ¬ I.jVerify (journal I l r) (I.jAnchor (journal I c.log c.recon)) :=
-  tamper_anchor hD _ _ hlt
+  fun hv => hnc (hD _ _ hne hv)
 
-/-- The same-length rewrite is ruled out by `TamperDetects`. -/
-theorem rewrite_blocked (I : Impl S) (hD : TamperDetects I.jAnchor I.jVerify) (c : Cfg I)
-    (l : I.LSt) (r : List (Nat × Nat)) (hne : journal I l r ≠ journal I c.log c.recon) :
+/-- Truncation, the special case of a strictly shorter journal. -/
+theorem truncate_blocked (I : Impl S) (hD : TamperDetectsUpTo I.jAnchor I.jVerify I.jColl)
+    (c : Cfg I) (l : I.LSt) (r : List (Nat × Nat))
+    (hlt : (journal I l r).length < (journal I c.log c.recon).length)
+    (hnc : ¬ I.jColl (journal I c.log c.recon) (journal I l r)) :
     ¬ I.jVerify (journal I l r) (I.jAnchor (journal I c.log c.recon)) :=
-  hD _ _ hne
+  rewrite_blocked I hD c l r (fun e => by rw [e] at hlt; exact Nat.lt_irrefl _ hlt) hnc
 
 /-! ## 18. Revision 7 (red-team round 6)
 
@@ -2628,9 +2715,9 @@ abbrev lenI : Impl demoS :=
     reachable configuration of a stack meeting the obligations. -/
 theorem log_written (I : Impl S) (hK : KernelOblig I) (hP : PepOblig I) (hPer : PersistOblig I)
     (hFC : FailClosed I) (hX : ExecOblig I) (hT : NoLateRemote I)
-    (hD : TamperDetects I.jAnchor I.jVerify) (hL : AuditOblig I) (hE : EufCma I)
-    (c : Cfg I) (hr : Reach I c) : I.lEntries c.log = audits c.tr :=
-  (inv_reach I hK hP hPer hFC hX hT hD hL hE c hr).log
+    (hD : TamperDetectsUpTo I.jAnchor I.jVerify I.jColl) (hL : AuditOblig I) (hE : EufCma I)
+    (c : Cfg I) (hr : Reach I c) (hJ : JNoCollision I c.tr) : I.lEntries c.log = audits c.tr :=
+  (inv_reach I hK hP hPer hFC hX hT hD hL hE c hr hJ).log
 
 /-- RT6-1 refuted: the length anchor meets `AnchorDetects` but NOT the hypothesis
     `TamperDetects`; against the demo anchor the red-team's rewritten journal (no alarm, audit
@@ -2642,7 +2729,7 @@ theorem rt6_1_length_anchor_misses_rewrite_refuted :
     (∀ c, Reach demoI c → demoI.lEntries c.log = audits c.tr) := by
   refine ⟨length_anchor_detects, fun h => h [Sum.inl (1, 7)] [Sum.inr (1, 7)] (by decide) rfl,
     by decide, fun c hr => log_written demoI demo_kernel demo_pep demo_persist demo_failclosed
-      demo_exec rfl demo_anchor demo_audit demo_euf c hr⟩
+      demo_exec rfl demo_anchor demo_audit demo_euf c hr (fun _ _ _ h => h)⟩
 
 /-- NECESSITY of `TamperDetects` (beyond `AnchorDetects`): `lenI` meets every other obligation
     AND `AnchorDetects`, fails `TamperDetects`, and the `rewrite` step reaches (1) a
@@ -2653,7 +2740,8 @@ theorem without_tamper_detects :
     Mediation lenI ∧ CanonOblig lenI ∧ AuditOblig lenI ∧ EufCma lenI ∧
     (∀ tr, FpNoCollision lenI tr) ∧ PepOblig lenI ∧ PersistOblig lenI ∧
     AuthOblig demoS lenI.authEval lenI.leaf ∧ NoLateRemote lenI ∧
-    AnchorDetects lenI.jAnchor lenI.jVerify ∧ ¬ TamperDetects lenI.jAnchor lenI.jVerify ∧
+    AnchorDetects lenI.jAnchor lenI.jVerify ∧
+    ¬ TamperDetectsUpTo lenI.jAnchor lenI.jVerify lenI.jColl ∧
     (∃ c, Reach lenI c ∧ ¬ NoUnauthorizedEffect lenI c) ∧
     (∃ c, Reach lenI c ∧ lenI.lEntries c.log = [(1, 7)] ∧ audits c.tr = []) := by
   have r1 := Reach.request _ (7 : Nat) () (Reach.init (I := lenI))
@@ -2679,9 +2767,77 @@ theorem without_tamper_detects :
     demo_persist, demo_auth, rfl, length_anchor_detects,
     fun h => h [Sum.inl (1, 7)] [Sum.inr (1, 7)] (by decide) rfl, ⟨_, r8, fun h => ?_⟩,
     ⟨_, r9, rfl, by simp [audits]⟩⟩
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, hc⟩ := h.1 [] _ 7 (some 1) rfl
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, hc⟩ := h.1 [_] _ 7 (some 1) rfl
   rcases hc with hc | hc
   · simp [cnt] at hc
   · simp at hc
+
+/-! ## 19. Revision 8 (red-team round 7)
+
+RT7-1 (S2): `Audit.Model.inj` was total injectivity of the entry hash, which has no model at a
+finite hash size. Collision resistance is now per run: the hypothesis `TamperDetectsUpTo`
+(a different journal verifies only through a collision `jColl`) and the per-run trace assumption
+`JNoCollision` (no presented journal collides), like `FpNoCollision`. The model discharge is in
+`StackDischarge.hash_tamper_detects`; `Audit.model_exists_sha256` instantiates the model at
+`Fin (2^256)`. The adversary also has an `insert` step (a longer journal). -/
+
+/-- The insert step, refuted per run: in every reachable configuration of a stack meeting the
+    obligations and the per-run assumption, no tamper step was taken. -/
+theorem no_tamper_event (I : Impl S) (hD : TamperDetectsUpTo I.jAnchor I.jVerify I.jColl) :
+    ∀ c, Reach I c → JNoCollision I c.tr → ∀ j j', Ev.tamper j j' ∉ c.tr := by
+  intro c hr
+  induction hr with
+  | init => intro _ _ _ h; cases h
+  | truncate c l r _ _ hne hv _ | rewrite c l r _ _ hne hv _ | insert c l r _ _ hne hv _ =>
+    intro hJ
+    exact absurd (hD _ _ hne hv) (hJ _ _ (List.mem_cons_self ..))
+  | request _ _ _ _ ih | legit _ _ _ _ _ _ ih | revoke _ _ _ ih | auth _ _ _ _ _ _ _ ih
+  | sign _ _ _ _ ih | prepare _ _ _ _ _ _ ih | effect _ _ _ _ _ ih | auditOk _ _ _ _ _ _ _ ih
+  | auditFail _ _ _ _ _ _ _ ih | agent _ _ _ _ _ _ ih | crash _ _ ih =>
+    intro hJ j j' hm
+    rcases List.mem_cons.mp hm with e | e
+    · cases e
+    · exact ih (jnc_sub I (fun _ h => List.mem_cons_of_mem _ h) hJ) j j' e
+  | tick _ _ _ _ ih => exact ih
+  | spend _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ ih =>
+    intro hJ j j' hm
+    rcases List.mem_cons.mp hm with e | e
+    · cases e
+    · rcases List.mem_cons.mp e with e | e
+      · cases e
+      · exact ih (jnc_sub I (fun _ h => List.mem_cons_of_mem _ (List.mem_cons_of_mem _ h)) hJ)
+          j j' e
+
+/-- NECESSITY with the insert step: with `forgeI`'s verifier, the adversary DUPLICATES an audit
+    entry; the effect then has two matching entries and no alarm (the property fails), while
+    `JNoCollision` holds (`forgeI` has no hash to collide). -/
+theorem without_anchor_insert :
+    ¬ TamperDetectsUpTo forgeI.jAnchor forgeI.jVerify forgeI.jColl ∧
+    ∃ c, Reach forgeI c ∧ JNoCollision forgeI c.tr ∧ ¬ NoUnauthorizedEffect forgeI c := by
+  refine ⟨fun h => h [Sum.inl (0, 0)] [] (by decide) trivial, ?_⟩
+  have r1 := Reach.request _ (7 : Nat) () (Reach.init (I := forgeI))
+  have r2 := Reach.legit _ (7 : Nat) () .none r1 (by simp)
+  have r3 := Reach.auth _ (7 : Nat) () 0 .none r2 (by simp)
+  have r4 := Reach.sign _ bOk r3 (by
+    refine ⟨⟨7, .none, rfl, by simp [demoI, bOk], fun _ => ⟨(), 0, .none, ?_⟩⟩, ?_⟩
+    · simp [demoI]
+    · intro d h; simp at h)
+  have r5 := Reach.spend _ 0 dOk (7 : Nat) () 5 .none 5 true true ([1], 5) r4
+    (Or.inl ⟨dOk, by simp [dOk], rfl⟩) (by decide) (by decide) (by decide)
+  have r6 := Reach.prepare _ dOk (7 : Nat) r5 (by simp) rfl
+  have r7 := Reach.auditOk _ (1, 7) .none [(1, 7)] r6 (by simp [dOk, bOk]) (by decide)
+  have r8 := Reach.effect _ dOk (7 : Nat) r7 (by simp [dOk, bOk])
+  have r9 := Reach.insert _ ([(1, 7), (1, 7)] : List (Nat × Nat)) [] r8
+    (by simp [journal, dOk, bOk]) (by simp [journal, dOk, bOk]) trivial
+  refine ⟨_, r9, fun _ _ _ h => h, fun h => ?_⟩
+  obtain ⟨d, ho, _, _, _, _, _, _, _, _, hc⟩ :=
+    h.1 [Ev.tamper (journal forgeI [(1, 7)] []) (journal forgeI [(1, 7), (1, 7)] [])] _ 7 (some 1) rfl
+  have ht : d.body.tok = 1 := (Option.some.inj ho).symm
+  rcases hc with hc | hc
+  · have h2 : cnt [(1, 7), (1, 7)] (d.body.tok, 7) = 1 := hc
+    rw [ht] at h2
+    simp [cnt] at h2
+  · have h2 : (d.body.tok, 7) ∈ ([] : List (Nat × Nat)) := hc
+    simp at h2
 
 end Stack

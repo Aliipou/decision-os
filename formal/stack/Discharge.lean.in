@@ -243,12 +243,11 @@ theorem jEnc_inj : ∀ x y, jEnc x = jEnc y → x = y := by
   · have : a = c := by omega
     subst this; rfl
 
-/-- The journal's hash model: the audit entry hash over the encoded record. -/
+/-- The journal's hash model: the audit entry hash over the encoded record (`jEnc` is injective,
+    so a collision of the journal hash on different records is a collision of `M.h`). -/
 def journalModel {Hash : Type} (M : Audit.Model (Nat × Nat) Hash) :
     Audit.Model (Sum (Nat × Nat) (Nat × Nat)) Hash :=
-  ⟨M.genesis, fun s p b => M.h s p (jEnc b), fun s p b s' p' b' h =>
-    let r := M.inj _ _ _ _ _ _ h
-    ⟨r.1, r.2.1, jEnc_inj _ _ r.2.2⟩⟩
+  ⟨M.genesis, fun s p b => M.h s p (jEnc b)⟩
 
 /-- The chain built from a list of records by the sink's append. -/
 def chainOf {B Hash : Type} (M' : Audit.Model B Hash) (js : List B) : List (Audit.Entry B Hash) :=
@@ -285,18 +284,26 @@ def jVerifyH {Hash : Type} (M : Audit.Model (Nat × Nat) Hash)
     (chainOf (journalModel M) j).length = a.1 ∧
     Audit.head (journalModel M) (chainOf (journalModel M) j) = a.2
 
-/-- A-ANCHOR DISCHARGED (RT6-1): against the hash-chain anchor, every journal different from the
-    anchored one fails interior verification (`Audit.fork_free`, i.e. collision resistance of
-    the entry hash). -/
+/-- RT7-1: a collision between the anchored journal `l` and the presented journal `l'`: some
+    entry of the presented chain has the hash of an entry of the anchored chain with different
+    inputs. -/
+def jCollH {Hash : Type} (M : Audit.Model (Nat × Nat) Hash)
+    (l l' : List (Sum (Nat × Nat) (Nat × Nat))) : Prop :=
+  ¬ Audit.NoCollision (chainOf (journalModel M) l') (chainOf (journalModel M) l)
+
+/-- A-ANCHOR DISCHARGED (RT6-1, RT7-1): against the hash-chain anchor, a journal different from
+    the anchored one passes interior verification ONLY through a hash collision between the two
+    chains (`Audit.fork_free` with the per-log hypothesis `NoCollision`). No total injectivity
+    is assumed, so this holds for every hash model, including `Fin (2^256)`. -/
 theorem hash_tamper_detects {Hash : Type} (M : Audit.Model (Nat × Nat) Hash) :
-    TamperDetects (jAnchorH M) (jVerifyH M) := by
-  intro l l' hne hv
+    TamperDetectsUpTo (jAnchorH M) (jVerifyH M) (jCollH M) := by
+  intro l l' hne hv hnc
   obtain ⟨hv', hlen, hhead⟩ := hv
   have s := chainOf_spec (journalModel M) l
   have s' := chainOf_spec (journalModel M) l'
   have hl : (chainOf (journalModel M) l).length = l.length := by
     have := congrArg List.length s.2; simpa using this
-  have hc := Audit.fork_free (journalModel M) hv' s.1 (hlen.trans hl.symm) hhead
+  have hc := Audit.fork_free (journalModel M) hv' s.1 hnc (hlen.trans hl.symm) hhead
   apply hne
   rw [← s'.2, ← s.2, hc]
 
@@ -335,6 +342,7 @@ def modelImpl (db : CoreV2.DB) (env : Authority.Env) (rightOf : Nat → Authorit
   Anc := Nat × Hash
   jAnchor := jAnchorH M
   jVerify := jVerifyH M
+  jColl := jCollH M
   AOp := AOp
   permits := permits
   world := world
@@ -569,17 +577,26 @@ theorem anchor_detects_model {Hash : Type} (M : Audit.Model (Nat × Nat) Hash) :
       (fun l' a => Audit.Matches M a.1 a.2 l') :=
   fun _ _ h => Audit.truncation_visible M h
 
-/-- A-ANCHOR DISCHARGED for the model journal (the `TamperDetects` hypothesis of the top
-    theorem): hash chain with interior verification, anchor (length, head hash). -/
+/-- A-ANCHOR DISCHARGED for the model journal (the `TamperDetectsUpTo` hypothesis of the top
+    theorem): hash chain with interior verification, anchor (length, head hash), up to a
+    collision `jCollH`, which the per-run assumption `JNoCollision` excludes. -/
 theorem journal_tamper_detects :
-    TamperDetects (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote).jAnchor
-      (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote).jVerify :=
+    TamperDetectsUpTo (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote).jAnchor
+      (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote).jVerify
+      (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote).jColl :=
   hash_tamper_detects M
 
 /-- Every reachable audit log of the model stack is a valid hash chain. -/
 theorem audit_log_valid
     (l : (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote).LSt) :
     Audit.Valid M l.1 := l.2
+
+/-- A SHA-256-sized hash model (`Fin (2^256)`); RT7-1 showed none existed while `Model` had a
+    total-injectivity field. -/
+abbrev shaM : Audit.Model (Nat × Nat) (Fin (2 ^ 256)) :=
+  Audit.constModel (2 ^ 256) (Nat.two_pow_pos 256)
+
+theorem rt7_1_refuted : Nonempty (Audit.Model (Nat × Nat) (Fin (2 ^ 256))) := ⟨shaM⟩
 
 /-- END-TO-END COMPOSITION over the model stack: with the FDK, authority (time + revocation),
     PEP (durable clock), persistence, fail-closed and audit obligations discharged by the models
@@ -595,6 +612,7 @@ theorem model_no_unauthorized_effect
     (hE : EufCma (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote)) :
     ∀ c, Reach (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote) c →
       FpNoCollision (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote) c.tr →
+      JNoCollision (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote) c.tr →
       NoUnauthorizedEffect (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote) c :=
   no_unauthorized_effect _ (fdk_core_oblig db) (auth_dos_oblig (coreSpec db) env rightOf) hK
     (pep_oblig db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote)
@@ -603,6 +621,24 @@ theorem model_no_unauthorized_effect
     (journal_tamper_detects db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote) hM hCan
     (audit_oblig db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote) hE
 
+
+/-- RT7-1 refuted for the composed theorem: the model stack instantiated with a SHA-256-sized hash
+    type `Fin (2^256)` (here the constant model; any `Audit.Model` works, since collision
+    resistance is the per-run `JNoCollision`, not a field). The theorem is not vacuous at that
+    size: the model exists (`Audit.model_exists_sha256`). -/
+theorem model_no_unauthorized_effect_sha256
+    (hK : KernelOblig (modelImpl db env rightOf shaM Sig kSign aSign kernel exec fpExec AOp permits world lateRemote))
+    (hX : ExecOblig (modelImpl db env rightOf shaM Sig kSign aSign kernel exec fpExec AOp permits world lateRemote))
+    (hT : NoLateRemote (modelImpl db env rightOf shaM Sig kSign aSign kernel exec fpExec AOp permits world lateRemote))
+    (hM : Mediation (modelImpl db env rightOf shaM Sig kSign aSign kernel exec fpExec AOp permits world lateRemote))
+    (hCan : CanonOblig (modelImpl db env rightOf shaM Sig kSign aSign kernel exec fpExec AOp permits world lateRemote))
+    (hE : EufCma (modelImpl db env rightOf shaM Sig kSign aSign kernel exec fpExec AOp permits world lateRemote)) :
+    ∀ c, Reach (modelImpl db env rightOf shaM Sig kSign aSign kernel exec fpExec AOp permits world lateRemote) c →
+      FpNoCollision (modelImpl db env rightOf shaM Sig kSign aSign kernel exec fpExec AOp permits world lateRemote) c.tr →
+      JNoCollision (modelImpl db env rightOf shaM Sig kSign aSign kernel exec fpExec AOp permits world lateRemote) c.tr →
+      NoUnauthorizedEffect (modelImpl db env rightOf shaM Sig kSign aSign kernel exec fpExec AOp permits world lateRemote) c :=
+  model_no_unauthorized_effect db env rightOf shaM Sig kSign aSign kernel exec fpExec AOp permits world lateRemote
+    hK hX hT hM hCan hE
 end
 
 /-! ## Non-vacuity of the discharged layers: each accepts something and refuses something -/
@@ -632,6 +668,8 @@ theorem pep_nonvacuous :
 end StackDischarge
 
 #print axioms StackDischarge.model_no_unauthorized_effect
+#print axioms StackDischarge.model_no_unauthorized_effect_sha256
+#print axioms StackDischarge.rt7_1_refuted
 #print axioms StackDischarge.fdk_core_oblig
 #print axioms StackDischarge.auth_dos_oblig
 #print axioms StackDischarge.auth_revoked_refuses
