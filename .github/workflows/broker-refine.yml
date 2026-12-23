@@ -61,10 +61,21 @@ jobs:
           grep -E "verification results:: [1-9][0-9]* verified, 0 errors" verus.log | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Trusted-base audit (nothing assumed in the core)
         run: |
-          if grep -nE "external_body|uninterp|assume_specification|admit\(|assume\(" crates/dos-broker/src/pure.rs; then
-            echo "trusted escape hatch in pure.rs" >&2; exit 1
+          f=crates/dos-broker/src/pure.rs
+          # The Kani harnesses are one #[cfg(kani)] module, the last item of the file, so
+          # everything above its line is the Verus-checked core (exec code, specs, ghost).
+          [ "$(grep -c '^#\[cfg(kani)\]$' "$f")" = 1 ] || { echo "need exactly one top-level #[cfg(kani)] module" >&2; exit 1; }
+          k=$(grep -n '^#\[cfg(kani)\]$' "$f" | cut -d: -f1)
+          grep -qE '^mod kani_harnesses \{$' <(sed -n "$((k + 1))p" "$f") || { echo "#[cfg(kani)] must gate mod kani_harnesses" >&2; exit 1; }
+          [ "$(tail -n 1 "$f")" = "}" ] && ! sed -n "$((k + 2)),\$p" "$f" | head -n -1 | grep -qE '^[^ ]' \
+            || { echo "the kani module must be the last item of $f" >&2; exit 1; }
+          if head -n "$((k - 1))" "$f" | grep -nE "external_body|uninterp|assume_specification|admit\(|assume\(|kani::"; then
+            echo "trusted escape hatch in the Verus-checked part of $f" >&2; exit 1
           fi
-          echo "no external_body / uninterp / assume / admit in pure.rs" | tee -a "$GITHUB_STEP_SUMMARY"
+          # Inside the harnesses, the only assumptions allowed are length bounds (`x <= 3`).
+          bad=$(tail -n "+$k" "$f" | grep -E 'assume' | grep -vE '^ *kani::assume\([a-z]+ <= 3( && [a-z]+ <= 3)*\);$' || true)
+          [ -z "$bad" ] || { echo "kani::assume other than a length bound:"; echo "$bad"; exit 1; } >&2
+          echo "core (lines 1-$((k - 1))): no external_body / uninterp / assume / admit; harness assumes are length bounds only" | tee -a "$GITHUB_STEP_SUMMARY"
 
   kani:
     name: Kani (clean base)
