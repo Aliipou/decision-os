@@ -1,0 +1,13 @@
+# Standalone crate for Verus and Kani on the broker's pure decision core. NOT a workspace
+# member: it compiles crates/dos-broker/src/pure.rs itself (the same file the broker
+# builds), with no dependency. See README.md.
+[package]
+name = "broker-core"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[workspace]
