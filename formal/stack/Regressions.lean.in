@@ -1,8 +1,8 @@
 /-! # Regressions: every earlier red-team attack, ported to the current model and refuted
 
 GENERATED into `Regressions.lean` by `formal/stack/assemble.py` (Stack.lean + pep/PepDurable.lean
-+ this file), so that CI checks it standalone like every formal file. The red-team files
-(`rt/f1-stack`: RedTeam.lean .. RedTeam6.lean) import an older `Stack` and no longer build; each of
++ audit/Audit.lean + this file), so that CI checks it standalone like every formal file. The red-team files
+(`rt/f1-stack`: RedTeam.lean .. RedTeam7.lean) import an older `Stack` and no longer build; each of
 their attacks is restated here against the current definitions (only constructor arity adapted)
 and proved refuted, so an old attack cannot silently come back. RT2-2 was DECIDED (ledger
 A-SYNC), not refuted: the in-semantics trace and the refuted crash-crossing variant are both here.
@@ -20,6 +20,7 @@ A-SYNC), not refuted: the in-semantics trace and the refuted crash-crossing vari
 | RedTeam4 RT4-2 | failed audit write still appends: duplicate entry | `reg_rt4_2_*` |
 | RedTeam5 RT5-1 | mark raised on grants only: refused call ignored | `reg_rt5_1_*` (exact trace) |
 | RedTeam6 RT6-1 | length anchor passes a same-length rewrite | `reg_rt6_1_*` |
+| RedTeam7 RT7-1 | no audit hash model at a finite hash size | `reg_rt7_1_*` |
 -/
 
 namespace Regressions
@@ -87,7 +88,8 @@ theorem reg_rt2_1_stale_clock :
     (∀ c, Reach demoI c → ∀ pid d t f, Ev.spend pid d t f true ∈ c.tr → t < d.body.exp) :=
   ⟨without_pep_clock.2.2.2.1, rt2_1_stale_clock_refuted,
     fun c hr pid d t f hs => rt2_1_grant_before_expiry_at_caller_time demoI demo_kernel demo_pep
-      demo_persist demo_failclosed demo_exec rfl demo_anchor demo_audit demo_euf c hr pid d t f hs⟩
+      demo_persist demo_failclosed demo_exec rfl demo_anchor demo_audit demo_euf c hr (fun _ _ _ h => h)
+      pid d t f hs⟩
 
 /-- RT2-2 (DECIDED, ledger A-SYNC): an effect after a later call raised the mark above the
     token's expiry stays in the semantics (the grant was valid at its clock); the bearer-permit
@@ -207,6 +209,18 @@ theorem reg_rt6_1_length_anchor_misses_rewrite :
     rt6_1_length_anchor_misses_rewrite_refuted.2.2.2,
     without_tamper_detects.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2⟩
 
+/-! ### RedTeam7.lean -/
+
+/-- RT7-1: an audit hash model exists at SHA-256 size (`Fin (2^256)`), i.e. the negation of
+    `RedTeam7.rt7_1_sha256_sized`; collision resistance is the per-log `Audit.NoCollision` and
+    the per-run `JNoCollision`. Every tamper step (truncate, rewrite, insert) is then ruled out
+    in every run meeting the hypotheses. -/
+theorem reg_rt7_1_no_audit_model_over_finite_hash :
+    Nonempty (Audit.Model (Nat × Nat) (Fin (2 ^ 256))) ∧
+    (∀ (I : Impl demoS), TamperDetectsUpTo I.jAnchor I.jVerify I.jColl →
+      ∀ c, Reach I c → JNoCollision I c.tr → ∀ j j', Ev.tamper j j' ∉ c.tr) :=
+  ⟨Audit.model_exists_sha256, fun I hD => no_tamper_event I hD⟩
+
 end Regressions
 
 #print axioms Regressions.reg_rt1_expired_token
@@ -222,3 +236,4 @@ end Regressions
 #print axioms Regressions.reg_rt4_2_failed_write_duplicates
 #print axioms Regressions.reg_rt5_1_refused_call_ignored
 #print axioms Regressions.reg_rt6_1_length_anchor_misses_rewrite
+#print axioms Regressions.reg_rt7_1_no_audit_model_over_finite_hash

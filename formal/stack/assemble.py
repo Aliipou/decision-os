@@ -11,7 +11,7 @@ existing models by hand, this script concatenates them byte for byte:
         + audit/Audit.lean + Discharge.lean.in
 
   formal/stack/Regressions.lean  (Lean 4.36, committed, checked by CI like every formal file)
-      = Stack.lean + pep/PepDurable.lean + Regressions.lean.in
+      = Stack.lean + pep/PepDurable.lean + audit/Audit.lean + Regressions.lean.in
       (every earlier red-team attack, ported to the current model and refuted)
 
   SgBridge.lean (Lean 4.14, NOT committed: the Sluicegate FreedomKernel models are Lean 4.14
@@ -71,6 +71,7 @@ def build_discharge() -> str:
 REG_SOURCES = [
     "stack/Stack.lean",
     "pep/PepDurable.lean",
+    "audit/Audit.lean",
 ]
 
 

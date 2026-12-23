@@ -1,4 +1,4 @@
-# Status: F1/F2 stack spec (`formal/f1-stack`), revision 7
+# Status: F1/F2 stack spec (`formal/f1-stack`), revision 8
 
 Branch `formal/f1-stack`, based on `origin/rust/integrate` @ 4b6f03a (local, unpushed).
 Design, obligation table and assumption ledger: `design/f1-stack.md`. **A proof is valid only
@@ -17,7 +17,10 @@ with `AnchorDetects` as hypothesis `hD`; `NoLateRemote` described as a declared 
 red-team attacks refuted in `Regressions.lean`). Revision 7 answers round 6, `rt/f1-stack`
 881c9ee (RT6-1 refuted: hypothesis `TamperDetects`, adversary `Reach.rewrite`, hash-chain
 discharge with interior verification; `reg_rt5_1` on the exact RedTeam5 trace; A-VOLATILE code
-fix pending on fix/pep-clock-floor).
+fix pending on fix/pep-clock-floor). Revision 8 answers round 7, `rt/f1-stack` cdbd2e4
+(RT7-1 refuted: `Audit.Model.inj` removed, per-log `Audit.NoCollision`, hypothesis
+`TamperDetectsUpTo`, per-run `JNoCollision`, model instantiated at `Fin (2^256)`; `Reach.insert`;
+`demo_anchor` labelled a perfect-oracle anchor).
 
 ## The theorem
 
@@ -27,8 +30,8 @@ fix pending on fix/pep-clock-floor).
 theorem no_unauthorized_effect (I : Impl S)
     (hFdk : FdkOblig S I.fdk) (hAuth : AuthOblig S I.authEval I.leaf) (hK : KernelOblig I)
     (hP : PepOblig I) (hPer : PersistOblig I) (hFC : FailClosed I) (hX : ExecOblig I)
-    (hT : NoLateRemote I) (hD : TamperDetects I.jAnchor I.jVerify) (hM : Mediation I) (hCan : CanonOblig I) (hL : AuditOblig I) (hE : EufCma I) :
-    ∀ c, Reach I c → FpNoCollision I c.tr → NoUnauthorizedEffect I c
+    (hT : NoLateRemote I) (hD : TamperDetectsUpTo I.jAnchor I.jVerify I.jColl) (hM : Mediation I) (hCan : CanonOblig I) (hL : AuditOblig I) (hE : EufCma I) :
+    ∀ c, Reach I c → FpNoCollision I c.tr → JNoCollision I c.tr → NoUnauthorizedEffect I c
 ```
 
 `NoUnauthorizedEffect`: for every effect `a` at any position of the trace there is a decision
@@ -60,10 +63,10 @@ Alarm reading (E-F1-1 revised): `Stack.audited_or_alarm`, `Stack.alarm_survives_
 | `lean formal/stack/Stack.lean` (4.37.0 / 4.36.0) | 0 / 0 | 0 errors (warnings: deprecations, unused simp args) |
 | `lean formal/pep/PepDurable.lean` (4.37.0 / 4.36.0) | 0 / 0 | 0 errors |
 | `python formal/stack/assemble.py` then `lean formal/stack/Discharge.lean` (4.37.0 / 4.36.0) | 0 / 0 | 0 errors |
-| `lean formal/stack/Regressions.lean` (4.37.0 / 4.36.0) | 0 / 0 | 0 errors; 13 trailing `#print axioms`, all standard, 0 `sorryAx` (`reg_rt4_restart_double_grant`: no axioms) |
+| `lean formal/stack/Regressions.lean` (4.37.0 / 4.36.0) | 0 / 0 | 0 errors; 14 trailing `#print axioms`, all standard, 0 `sorryAx` (`reg_rt4_restart_double_grant`: no axioms) |
 | `python formal/stack/assemble.py --check` | 0 | `Discharge.lean is up to date`, `Regressions.lean is up to date` |
-| CI-equivalent axiom loop, Stack.lean (4.37.0 / 4.36.0) | 0 / 0 | 95 theorems, 95 printed, no non-standard axiom, 0 `sorryAx` |
-| Discharge.lean trailing `#print axioms` (4.37.0 / 4.36.0) | 0 / 0 | 12 printed, all standard (incl. `journal_tamper_detects`, `hash_tamper_detects`), 0 `sorryAx` |
+| CI-equivalent axiom loop, Stack.lean (4.37.0 / 4.36.0) | 0 / 0 | 100 theorems, 100 printed, no non-standard axiom, 0 `sorryAx` |
+| Discharge.lean trailing `#print axioms` (4.37.0 / 4.36.0) | 0 / 0 | 14 printed, all standard (incl. `journal_tamper_detects`, `hash_tamper_detects`, `model_no_unauthorized_effect_sha256`, `rt7_1_refuted`), 0 `sorryAx` |
 | `#print axioms` of `clock_bound`, `clock_mono`, `rt5_1_no_refused_rollback` / `rt5_1_*_refuted`, `without_refused_mark_raise`, `without_anchor_detects` / `truncate_blocked` | 0 | `[propext, Classical.choice]` / `[propext, Classical.choice, Quot.sound]` / no axioms |
 | CI-equivalent axiom loop, PepDurable.lean (4.37.0) | 0 | 20 theorems, 20 printed, no non-standard axiom, 0 `sorryAx` |
 | `#print axioms Stack.no_unauthorized_effect` | 0 | 4.37.0: `[propext, Classical.choice]`; 4.36.0: `[propext]` |
@@ -74,7 +77,7 @@ Alarm reading (E-F1-1 revised): `Stack.audited_or_alarm`, `Stack.alarm_survives_
 | Discharge.lean trailing `#print axioms` (model_no_unauthorized_effect, fdk_core_oblig, auth_dos_oblig, auth_revoked_refuses, pep_oblig, persist_model, audit_oblig, pep_nonvacuous) | 0 | each `[propext, Classical.choice, Quot.sound]` |
 | `python formal/stack/assemble.py --sg D:/sg-wt/refine-aeneas/formal/lean4/FreedomKernel --lean14 <lean 4.14.0> --out <scratch>` (sluicegate 87b219a; revision 3: the two FreedomKernel files extracted with `git show 87b219a:…`, because the `refine-aeneas` worktree has moved to 80b28ed plus uncommitted edits, where `chainOk_sound`'s shape changed and the bridge no longer builds) | 0 | `'StackSg.sg_auth_oblig' depends on axioms: [propext, Classical.choice, Quot.sound]`, `'StackSg.sg_nonvacuous' depends on axioms: [propext, Quot.sound]`, `lean14 exit=0` |
 | `grep -rnE '\b(sorry\|admit)\b' --include='*.lean' formal` | 1 | no match |
-| mutation: each of the 13 hypotheses, and `FpNoCollision`, weakened to `True` in turn | 1 (x14) | every mutant fails to prove (below) |
+| mutation: each of the 13 hypotheses, `FpNoCollision` and `JNoCollision`, weakened to `True` in turn | 1 (x15) | every mutant fails to prove (below) |
 
 No `axiom` declaration anywhere. EUF-CMA and collision resistance are hypotheses (`EufCma`,
 `FpNoCollision`).
@@ -91,7 +94,7 @@ weaken-to-True (hPer : PersistOblig I)                    exit=1 first_error=: A
 weaken-to-True (hFC : FailClosed I)                       exit=1 first_error=: Application type mismatch: The argument
 weaken-to-True (hX : ExecOblig I)                         exit=1 first_error=: Application type mismatch: The argument
 weaken-to-True (hT : NoLateRemote I)                      exit=1 first_error=: Application type mismatch: The argument
-weaken-to-True (hD : TamperDetects I.jAnchor I.jVerify)   exit=1 first_error=: Application type mismatch: The argument
+weaken-to-True (hD : TamperDetectsUpTo I.jAnchor I.jVerify I.jColl)   exit=1 first_error=: Application type mismatch: The argument
 weaken-to-True (hM : Mediation I)                         exit=1 first_error=: Function expected at
 weaken-to-True (hCan : CanonOblig I)                      exit=1 first_error=: Function expected at
 weaken-to-True (hL : AuditOblig I)                        exit=1 first_error=: Application type mismatch: The argument
@@ -137,7 +140,8 @@ Round 2 (RedTeam2.lean, 3bf213c):
 | RedTeam3 `rt3_1_te_below_mark` | REFUTED: `Stack.rt3_1_te_below_mark_refuted` (the call at caller time 0 on a store with mark 60 runs at clock 60; once the mark passes the chain's expiry every spend is refused), `rt3_1_clock_above_mark` |
 | RedTeam5 `rt5_1_refused_call_ignored` | REFUTED: `refMarkI` fails `PepOblig.vol_raise`; `Stack.rt5_1_refused_call_ignored_refuted`, `rt5_1_store_refusal_refuted`, `clock_bound`, `clock_mono`; necessity `without_refused_mark_raise`. Across a crash a call refused before the store leaves no mark (A-VOLATILE, assumed as Rust behaves) |
 | RedTeam6 `rt6_1_length_anchor_misses_rewrite` | REFUTED: `Stack.rt6_1_length_anchor_misses_rewrite_refuted` (length anchor fails `TamperDetects`; the rewritten journal fails the demo anchor; `log_written`), `rewrite_blocked`; necessity `without_tamper_detects`; discharge `StackDischarge.hash_tamper_detects` |
-| all rounds 1-6 | restated against the current model and REFUTED in `formal/stack/Regressions.lean` (`Regressions.reg_*`, CI-checked, `assemble.py --check`) |
+| RedTeam7 `rt7_1_no_audit_model_over_finite_hash` | REFUTED: `Audit.model_exists_sha256`, `StackDischarge.rt7_1_refuted`, `model_no_unauthorized_effect_sha256` (the composed theorem at `Fin (2^256)`); `hash_tamper_detects` under the per-log `NoCollision`; per-run `JNoCollision`; `no_tamper_event`; `Reach.insert`, necessity `without_anchor_insert` |
+| all rounds 1-7 | restated against the current model and REFUTED in `formal/stack/Regressions.lean` (`Regressions.reg_*`, CI-checked, `assemble.py --check`) |
 | `rt2_2_effect_after_expiry` | DECIDED, not refuted (A-SYNC): `Stack.rt2_2_effect_after_mark_raise_in_semantics` (the trace is reachable and satisfies the property, with Authorized at the grant instant, clock 5 < 100); the permit cannot cross a crash (`Ev.crash ∉ s`, `rt2_2_crash_kills_permit`) |
 
 ## Per-obligation status
@@ -170,7 +174,7 @@ theorem.
 
 ```yaml
 f1_stack:
-  revision: 7
+  revision: 8
   base: decision-os rust/integrate@4b6f03a
   top_theorem: Stack.no_unauthorized_effect
   layers:
