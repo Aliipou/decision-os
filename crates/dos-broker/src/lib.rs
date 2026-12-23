@@ -9,10 +9,12 @@
 //!
 //! Every path or URL that cannot be proven inside the grant refuses.
 
+mod control;
 mod fs;
 mod http;
 mod manifest;
 mod path;
+mod route;
 
 use std::fmt;
 use std::path::PathBuf;
@@ -22,15 +24,17 @@ use dos_core::canon::Value;
 use dos_core::store::{AuditSink, KeyStore, RevocationSource, SpentStore};
 use dos_pep::{Executed, Pep, Permit, Refusal, Request};
 
+pub use control::ControlPlane;
 pub use http::{Resolver, SystemResolver};
 pub use manifest::{
     EffectKind, FsGrant, Grant, HostGrant, HttpGrant, Manifest, ResourceType, Tool, seal_manifest,
     verify_manifest,
 };
+pub use route::{Connectors, Route, UNKNOWN_EFFECT};
 
 /// Why the broker refused. `code` is stable: `manifest`, `grant`, `unknown_tool`,
 /// `bad_argument`, `bad_path`, `bad_url`, `outside_grant`, `hard_link`, `too_large`, `io`,
-/// `http`.
+/// `http`, `unknown_effect` ([`Connectors`]), `control_plane` ([`ControlPlane`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BrokerError {
     pub code: &'static str,
@@ -102,6 +106,8 @@ enum Connector {
 pub struct Broker {
     manifest: Manifest,
     connector: Connector,
+    /// Set by [`Broker::open_guarded`]: the control-plane check at every effect.
+    guard: Option<control::Guard>,
 }
 
 fn arg<'v>(args: &'v Value, name: &str) -> Result<&'v str, BrokerError> {
@@ -131,7 +137,20 @@ impl Broker {
         Ok(Broker {
             manifest,
             connector,
+            guard: None,
         })
+    }
+
+    /// [`Broker::open`] for a gateway: a filesystem grant whose root equals, contains or lies
+    /// inside the control plane (`cp`, resolved now) is refused (`control_plane`), and every
+    /// effect re-checks freshly resolved paths (CEE N2). An HTTP grant touches no files.
+    pub fn open_guarded(manifest: Manifest, cp: &ControlPlane) -> Result<Broker, BrokerError> {
+        let mut b = Broker::open(manifest)?;
+        if let (Grant::Fs(g), Connector::Fs(c)) = (&b.manifest.grant, &b.connector) {
+            // Checked against the identity of the handle just opened, not a path.
+            b.guard = Some(control::Guard::new(cp, &g.root, c.root_id()?)?);
+        }
+        Ok(b)
     }
 
     /// Replaces the name resolver of an HTTP connector (no effect on a filesystem one).
@@ -140,6 +159,11 @@ impl Broker {
             *res = r;
         }
         self
+    }
+
+    /// An fs broker opened with [`Broker::open_guarded`], or an HTTP broker (touches no files).
+    pub(crate) fn is_guarded(&self) -> bool {
+        self.guard.is_some() || matches!(self.connector, Connector::Http(..))
     }
 
     pub fn manifest(&self) -> &Manifest {
@@ -203,6 +227,10 @@ impl Broker {
     /// Runs the effect the PEP permitted: the signed tool with the bound payload.
     pub fn perform(&self, permit: Permit<'_>) -> Result<Output, BrokerError> {
         let (_, op) = self.prepare(permit.tool(), permit.payload())?;
+        if let (Some(g), Connector::Fs(c)) = (&self.guard, &self.connector) {
+            // The identity of the Dir handle this effect runs through.
+            g.check(c.root_id()?)?;
+        }
         match (op, &self.connector) {
             (Op::Read(p), Connector::Fs(c)) => c.read(&p),
             (Op::List(p), Connector::Fs(c)) => c.list(&p),

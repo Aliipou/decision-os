@@ -66,6 +66,11 @@ impl FsConnector {
         })
     }
 
+    /// File identity of the root handle every operation runs through.
+    pub(crate) fn root_id(&self) -> Result<crate::control::Id, BrokerError> {
+        crate::control::id_of_dir(&self.root)
+    }
+
     pub(crate) fn read(&self, rel: &Path) -> Result<Output, BrokerError> {
         let mut f = self.root.open(rel).map_err(|e| io("open", &e))?;
         let meta = f.metadata().map_err(|e| io("metadata", &e))?;
