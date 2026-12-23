@@ -98,6 +98,15 @@ Green in CI: tests, model, Verus (real crate), Verus mutants 15/15. The loop pro
   contract (Verus `spend_answer`, Lean `ports.try_spend`) must follow it, and the gate's spend
   row needs re-proving against the new call.
 
+## Round 5 (2026-12-23): CI run 51165549171 on 662a15c
+
+One error left in Refinement.lean: `witness_closed_deny`'s slice bound. `first | simp | scalar_tac`
+took the `simp` branch, which made progress but left `1 ≤ Usize.max` (an irreducible_def), so
+the goal stayed open. Every alternative is now a closing one: `scalar_tac`, which knows the
+Usize bounds (as in the chain layer), and a numBits case split as fallback. Everything else
+(admit_eq, the fold loop, all corollaries, the other closed witness) built. Axioms, leanchecker
+and the Lean mutants failed only because the module did not build.
+
 ## Evidence (local)
 
 Tests (`cargo +1.96.0-x86_64-pc-windows-gnu test -p dos-pep -- --nocapture`, target dir on C:

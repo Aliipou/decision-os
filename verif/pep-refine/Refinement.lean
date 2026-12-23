@@ -460,7 +460,14 @@ theorem witness_closed_permit_then_replay :
 /-- Fully closed: the slice `[Deny]` refuses the same facts on the same world. -/
 theorem witness_closed_deny :
     ∃ w', gate.admit ports w0 f0 .Allow
-      (Slice.from [dos_core.verdict.Verdict.Deny] (by first | simp | scalar_tac)) 50#i64 =
+      (Slice.from [dos_core.verdict.Verdict.Deny] (by
+        -- every alternative must CLOSE the goal: round 4 stopped at a `simp` that left
+        -- `1 ≤ Usize.max` (Usize.max is an irreducible_def; scalar_tac knows its bounds)
+        first
+          | (simp only [List.length_singleton]; scalar_tac)
+          | scalar_tac
+          | (simp; scalar_tac)
+          | (simp [Usize.max_def, Usize.numBits_def]; cases System.Platform.numBits_eq <;> simp [*]))) 50#i64 =
         ok (.Err .VerdictDeny, w') :=
   witness_deny w0 f0 50#i64 rfl _ (Slice.from_val _ _)
 
