@@ -1818,3 +1818,727 @@ example : Ask.consent 2 (reqFp oA.request) ∈ asksFor db1 (evs1 oA.request) {} 
       (evC2 ⟨2, fp0, .agentRelayed, 1, false⟩) {} a0.request := by decide
 
 end CoreV2
+
+/-! ## Extension: consent v2 (workstream B)
+
+Spec: `spec/consent-v2.md`. Rust: `crates/dos-consent` (`gate::decide`, `check_record`).
+This block only adds definitions and theorems.
+
+A consent v2 record is valid for person `p`, request `req`, decision time `t` (`ValidV2`) iff:
+it is `p`'s record, signed with the consent key of a registered human (never a machine, a
+model or an agent), `p` is not the acting agent, it is bound to the request (per-act: the
+kernel fingerprint; standing: the scope) and per-act when per-act is required, it does not
+touch an inalienable right, its term is well formed and contains `t`, its disclosure manifest
+is the one it names, for the same subject, signed by a human requester, attested complete and
+disclosing everything required, the kernel's rendering of (request, terms, manifest) is legible
+and equals the signed digest (WYSIWYS), capacity holds at issue and at `t`, no k-of-n fraud
+finding exists, no revocation is effective at `t` (effective = max(stated, received):
+future-only), a use is left, and no duress disavowal covers it.
+
+The rendering function `rd` is a parameter: every theorem holds for every rendering function.
+It takes the canonical request (`CReq`, which has no prose field), the terms and the manifest,
+and returns `none` when the result would exceed the legibility bound. That the rendering reads
+no model or requester prose holds by its type, as `td3_claims_irrelevant` does: the type
+enforces it and no theorem adds evidence. Signatures are modelled by the signing key's id
+(`signer`); an unverifiable revocation or disavowal is a corrupt source in Rust (DEFER) and is
+not modelled. The semantic part (real free will, no real coercion, real understanding) is an
+assumption (deviation D3), not a theorem.
+
+Proved: `decideC_allow_iff`, `cv2_needs_unknown_defers`, `cv2_stale_defers`,
+`cv2_inalienable_action_denied`, `cv2_inalienable_record_denied`, `cv2_silence_not_consent`,
+`cv2_model_never_principal`, `cv2_allow_human_principals`, `cv2_wysiwys`, `cv2_illegible_never_allows`,
+`cv2_bound_to_request`, `cv2_not_transferable`, `cv2_omission_voids`, `cv2_incomplete_voids`,
+`cv2_fraud_voids`, `cv2_fraud_never_grants`, `cv2_revocation_future_only`,
+`cv2_revocation_effective_voids`, `cv2_revocation_never_grants`, `cv2_disavowal_defers`,
+`cv2_disavowal_never_grants`, `cv2_capacity_required`, `cv2_standing_bounded`,
+`cv2_irreversible_needs_principal_act`, `cv2_consistent` and vectors `v_cv2_*`.
+-/
+
+namespace CoreV2
+
+-- The validity rule is a conjunction of fifteen checks; instance search for its `Decidable`
+-- instance needs more room than the default.
+set_option synthInstance.maxSize 8192
+set_option synthInstance.maxHeartbeats 1000000
+
+inductive PKind
+  | human | machine | model | agent
+  deriving DecidableEq, Repr
+
+inductive RClass
+  | waivable | inalienable
+  deriving DecidableEq, Repr
+
+inductive Mode
+  | act | standing
+  deriving DecidableEq, Repr
+
+structure PrincipalV2 where
+  id : Nat
+  kind : PKind
+  key : Nat
+  duress : Nat
+  deriving DecidableEq, Repr
+
+structure CapacityV2 where
+  person : Nat
+  issuer : Nat
+  human : Bool
+  adult : Bool
+  guardianship : Bool
+  nb : Int
+  exp : Int
+  deriving DecidableEq, Repr
+
+/-- A disclosure manifest; `id` is its digest. `disclosed` lists the disclosure kinds it
+    carries; `waives` marks an obligation that gives up an inalienable right. -/
+structure Manifest where
+  id : Nat
+  requester : Nat
+  subject : Nat
+  disclosed : List Nat
+  waives : Bool
+  complete : Bool
+  signer : Nat
+  deriving DecidableEq, Repr
+
+structure ConsentV2 where
+  id : Nat
+  person : Nat
+  signer : Nat
+  mode : Mode
+  subject : Nat
+  rendering : Nat
+  manifest : Nat
+  rclass : RClass
+  since : Int
+  upto : Int
+  maxUses : Nat
+  atWill : Bool
+  issued : Int
+  deriving DecidableEq, Repr
+
+/-- What the person is shown besides the request and the manifest. -/
+structure Terms where
+  person : Nat
+  mode : Mode
+  rclass : RClass
+  since : Int
+  upto : Int
+  maxUses : Nat
+  atWill : Bool
+  manifest : Nat
+  deriving DecidableEq, Repr
+
+def ConsentV2.terms (c : ConsentV2) : Terms :=
+  ⟨c.person, c.mode, c.rclass, c.since, c.upto, c.maxUses, c.atWill, c.manifest⟩
+
+structure Revoc where
+  consent : Nat
+  stated : Int
+  received : Int
+  deriving DecidableEq, Repr
+
+structure Disav where
+  person : Nat
+  all : Bool
+  consent : Nat
+  received : Int
+  deriving DecidableEq, Repr
+
+structure Fraud where
+  consent : Nat
+  attestors : List Nat
+  deriving DecidableEq, Repr
+
+/-- The canonical request: who acts, the kernel fingerprint, the standing scope. No prose. -/
+structure CReq where
+  actor : Nat
+  fp : Nat
+  scope : Nat
+  deriving DecidableEq, Repr
+
+structure NeedsV2 where
+  principal : Nat
+  affected : List Nat
+  irreversible : Bool
+  rclass : RClass
+  required : List Nat
+  deriving DecidableEq, Repr
+
+structure CWorld where
+  principals : List PrincipalV2 := []
+  idps : List Nat := []
+  attestors : List Nat := []
+  k : Nat := 1
+  manifests : List Manifest := []
+  consents : List ConsentV2 := []
+  capacities : List CapacityV2 := []
+  revocs : List Revoc := []
+  disavs : List Disav := []
+  frauds : List Fraud := []
+  uses : List (Nat × Nat) := []
+  current : Bool := false
+
+def maxActTerm : Int := 86400000
+def maxStandingTerm : Int := 7776000000
+def maxStandingUses : Nat := 1000
+/-- The disclosure kind "irreversible risk", required for every irreversible action. -/
+def irrevRisk : Nat := 0
+
+abbrev HumanKey (W : CWorld) (p key : Nat) : Prop :=
+  ∃ e, e ∈ W.principals ∧ e.id = p ∧ e.kind = .human ∧ e.key = key
+
+abbrev Signed (W : CWorld) (p : Nat) (c : ConsentV2) : Prop :=
+  c.person = p ∧ HumanKey W p c.signer
+
+abbrev BoundTo (c : ConsentV2) (req : CReq) : Prop :=
+  (c.mode = .act ∧ c.subject = req.fp) ∨ (c.mode = .standing ∧ c.subject = req.scope)
+
+abbrev Touches (W : CWorld) (c : ConsentV2) : Prop :=
+  c.rclass = .inalienable ∨ c.atWill = false ∨ ∃ m, m ∈ W.manifests ∧ m.id = c.manifest ∧ m.subject = c.subject ∧ m.waives = true
+
+abbrev TermOK (c : ConsentV2) : Prop :=
+  c.since < c.upto ∧ c.issued ≤ c.since ∧
+    (c.mode = .act → c.upto - c.since ≤ maxActTerm ∧ c.maxUses = 1) ∧
+    (c.mode = .standing → c.upto - c.since ≤ maxStandingTerm ∧ 1 ≤ c.maxUses ∧
+      c.maxUses ≤ maxStandingUses)
+
+abbrev CapAt (W : CWorld) (p : Nat) (t : Int) : Prop :=
+  ∃ x, x ∈ W.capacities ∧ x.issuer ∈ W.idps ∧ x.person = p ∧ x.human = true ∧
+    x.adult = true ∧ x.guardianship = false ∧ x.nb ≤ t ∧ t < x.exp
+
+abbrev FraudEst (W : CWorld) (id : Nat) : Prop :=
+  ∃ f, f ∈ W.frauds ∧ f.consent = id ∧
+    max W.k 1 ≤ ((f.attestors.eraseDups).filter (fun a => decide (a ∈ W.attestors))).length
+
+def effective (r : Revoc) : Int := max r.stated r.received
+
+abbrev RevokedAt (W : CWorld) (id : Nat) (t : Int) : Prop :=
+  ∃ r, r ∈ W.revocs ∧ r.consent = id ∧ effective r ≤ t
+
+def usesOf (W : CWorld) (id : Nat) : Nat :=
+  ((W.uses.find? (fun u => u.1 == id)).map Prod.snd).getD 0
+
+abbrev Disavowed (W : CWorld) (p : Nat) (c : ConsentV2) (t : Int) : Prop :=
+  ∃ d, d ∈ W.disavs ∧ d.person = p ∧ d.received ≤ t ∧
+    ((d.all = true ∧ c.issued ≤ d.received) ∨ (d.all = false ∧ d.consent = c.id))
+
+/-- Every check but the disavowal (the Rust order checks the disavowal last). -/
+abbrev CoreValid (W : CWorld) (rd : CReq → Terms → Manifest → Option Nat) (req : CReq)
+    (n : NeedsV2) (p : Nat) (perAct : Bool) (c : ConsentV2) (t : Int) : Prop :=
+  Signed W p c ∧ p ≠ req.actor ∧ BoundTo c req ∧ ¬ Touches W c ∧
+    (perAct = true → c.mode = .act) ∧ TermOK c ∧ c.issued ≤ t ∧ c.since ≤ t ∧ t < c.upto ∧
+    (∃ m, m ∈ W.manifests ∧ m.id = c.manifest ∧ m.subject = c.subject ∧
+      HumanKey W m.requester m.signer ∧ m.complete = true ∧
+      (∀ x, x ∈ n.required → x ∈ m.disclosed) ∧
+      (n.irreversible = true → irrevRisk ∈ m.disclosed) ∧
+      rd req c.terms m = some c.rendering) ∧
+    CapAt W p c.issued ∧ CapAt W p t ∧ ¬ FraudEst W c.id ∧ ¬ RevokedAt W c.id t ∧
+    usesOf W c.id < c.maxUses
+
+abbrev ValidV2 (W : CWorld) (rd : CReq → Terms → Manifest → Option Nat) (req : CReq)
+    (n : NeedsV2) (p : Nat) (perAct : Bool) (c : ConsentV2) (t : Int) : Prop :=
+  CoreValid W rd req n p perAct c t ∧ ¬ Disavowed W p c t
+
+/-- The persons whose consent is needed: affected owners other than the principal, and the
+    principal for an irreversible action; `true` = per-act only. -/
+def needed (n : NeedsV2) : List (Nat × Bool) :=
+  (n.affected.filter (fun p => p != n.principal)).map (fun p => (p, n.irreversible)) ++
+    (if n.irreversible then [(n.principal, true)] else [])
+
+abbrev PersonOK (W : CWorld) (rd : CReq → Terms → Manifest → Option Nat) (req : CReq)
+    (n : NeedsV2) (q : Nat × Bool) (t : Int) : Prop :=
+  ∃ c, c ∈ W.consents ∧ ValidV2 W rd req n q.1 q.2 c t
+
+/-- A record of `p`, signed by `p` as a human, bound to this request, touching an inalienable
+    right. Its existence is DENY even when the person signed it. -/
+abbrev InalSigned (W : CWorld) (req : CReq) (p : Nat) : Prop :=
+  ∃ c, c ∈ W.consents ∧ Signed W p c ∧ BoundTo c req ∧ Touches W c
+
+abbrev DisavowedReached (W : CWorld) (rd : CReq → Terms → Manifest → Option Nat) (req : CReq)
+    (n : NeedsV2) (q : Nat × Bool) (t : Int) : Prop :=
+  ∃ c, c ∈ W.consents ∧ CoreValid W rd req n q.1 q.2 c t ∧ Disavowed W q.1 c t
+
+inductive CReason
+  | needsUnknown | inalienable | stale | missing | disavowed
+  deriving DecidableEq, Repr
+
+inductive COut
+  | allow
+  | deny (r : CReason)
+  | defer (r : CReason)
+  deriving DecidableEq, Repr
+
+/-- The gate once the requirements are known. -/
+def decideN (W : CWorld) (rd : CReq → Terms → Manifest → Option Nat) (req : CReq)
+    (n : NeedsV2) (t : Int) : COut :=
+    if n.rclass = .inalienable then .deny .inalienable
+    else if ∃ q, q ∈ needed n ∧ InalSigned W req q.1 then .deny .inalienable
+    else if W.current = false then .defer .stale
+    else if ∀ q, q ∈ needed n → PersonOK W rd req n q t then .allow
+    else if ∃ q, q ∈ needed n ∧ ¬ PersonOK W rd req n q t ∧ DisavowedReached W rd req n q t
+      then .defer .disavowed
+    else .defer .missing
+
+/-- The consent gate (Rust `dos_consent::decide`): unknown requirements are DEFER. -/
+def decideC (W : CWorld) (rd : CReq → Terms → Manifest → Option Nat) (req : CReq)
+    (n : Option NeedsV2) (t : Int) : COut :=
+  match n with
+  | none => .defer .needsUnknown
+  | some n => decideN W rd req n t
+
+theorem decideC_some (W : CWorld) (rd : CReq → Terms → Manifest → Option Nat) (req : CReq)
+    (n : NeedsV2) (t : Int) : decideC W rd req (some n) t = decideN W rd req n t := rfl
+
+theorem decideC_allow_iff (W : CWorld) (rd : CReq → Terms → Manifest → Option Nat)
+    (req : CReq) (n : NeedsV2) (t : Int) :
+    decideC W rd req (some n) t = .allow ↔
+      n.rclass = .waivable ∧ W.current = true ∧
+        (∀ q, q ∈ needed n → ¬ InalSigned W req q.1) ∧
+        ∀ q, q ∈ needed n → PersonOK W rd req n q t := by
+  rw [decideC_some]
+  unfold decideN
+  constructor
+  · intro h
+    by_cases h1 : n.rclass = .inalienable
+    · rw [ite_eq_left h1] at h; cases h
+    rw [ite_eq_right h1] at h
+    by_cases h3 : ∃ q, q ∈ needed n ∧ InalSigned W req q.1
+    · rw [ite_eq_left h3] at h; cases h
+    rw [ite_eq_right h3] at h
+    by_cases h2 : W.current = false
+    · rw [ite_eq_left h2] at h; cases h
+    rw [ite_eq_right h2] at h
+    by_cases h4 : ∀ q, q ∈ needed n → PersonOK W rd req n q t
+    · refine ⟨?_, ?_, fun q hq hi => h3 ⟨q, hq, hi⟩, h4⟩
+      · cases hr : n.rclass
+        · rfl
+        · exact absurd hr h1
+      · cases hc : W.current
+        · exact absurd hc h2
+        · rfl
+    · rw [ite_eq_right h4] at h
+      split at h <;> cases h
+  · intro ⟨h1, h2, h3, h4⟩
+    have e1 : ¬ n.rclass = .inalienable := by rw [h1]; decide
+    have e2 : ¬ W.current = false := by rw [h2]; decide
+    have e3 : ¬ ∃ q, q ∈ needed n ∧ InalSigned W req q.1 := fun ⟨q, hq, hi⟩ => h3 q hq hi
+    rw [ite_eq_right e1, ite_eq_right e3, ite_eq_right e2, ite_eq_left h4]
+
+theorem cv2_needs_unknown_defers (W : CWorld) (rd : CReq → Terms → Manifest → Option Nat)
+    (req : CReq) (t : Int) : decideC W rd req none t = .defer .needsUnknown := rfl
+
+theorem cv2_stale_defers (W : CWorld) (rd : CReq → Terms → Manifest → Option Nat)
+    (req : CReq) (n : NeedsV2) (t : Int) (h1 : n.rclass = .waivable)
+    (hi : ∀ q, q ∈ needed n → ¬ InalSigned W req q.1) (h : W.current = false) :
+    decideC W rd req (some n) t = .defer .stale := by
+  have e1 : ¬ n.rclass = .inalienable := by rw [h1]; decide
+  have e3 : ¬ ∃ q, q ∈ needed n ∧ InalSigned W req q.1 := fun ⟨q, hq, h'⟩ => hi q hq h'
+  rw [decideC_some]
+  unfold decideN
+  rw [ite_eq_right e1, ite_eq_right e3, ite_eq_left h]
+
+/-- An action touching an inalienable right is DENY, whatever consents exist. -/
+theorem cv2_inalienable_action_denied (W : CWorld) (rd : CReq → Terms → Manifest → Option Nat)
+    (req : CReq) (n : NeedsV2) (t : Int) (h : n.rclass = .inalienable) :
+    decideC W rd req (some n) t = .deny .inalienable := by
+  rw [decideC_some]
+  unfold decideN
+  rw [ite_eq_left h]
+
+/-- A consent that touches an inalienable right (tagged so, not terminable at will, or whose
+    manifest waives such a right), signed by a needed person, makes the action DENY, even when
+    every needed person also holds a valid consent, and even when a source is stale (a
+    corrupt record elsewhere cannot hide a verified waiver behind a DEFER). -/
+theorem cv2_inalienable_record_denied (W : CWorld) (rd : CReq → Terms → Manifest → Option Nat)
+    (req : CReq) (n : NeedsV2) (t : Int) (h1 : n.rclass = .waivable)
+    (q : Nat × Bool) (hq : q ∈ needed n) (hi : InalSigned W req q.1) :
+    decideC W rd req (some n) t = .deny .inalienable := by
+  have e1 : ¬ n.rclass = .inalienable := by rw [h1]; decide
+  rw [decideC_some]
+  unfold decideN
+  rw [ite_eq_right e1, ite_eq_left ⟨q, hq, hi⟩]
+
+theorem cv2_allow_person (W : CWorld) (rd : CReq → Terms → Manifest → Option Nat) (req : CReq)
+    (n : NeedsV2) (t : Int) (h : decideC W rd req (some n) t = .allow) (q : Nat × Bool)
+    (hq : q ∈ needed n) : ∃ c, c ∈ W.consents ∧ ValidV2 W rd req n q.1 q.2 c t :=
+  ((decideC_allow_iff W rd req n t).1 h).2.2.2 q hq
+
+/-- Silence is not consent: a needed person with no record blocks ALLOW. -/
+theorem cv2_silence_not_consent (W : CWorld) (rd : CReq → Terms → Manifest → Option Nat)
+    (req : CReq) (n : NeedsV2) (t : Int) (q : Nat × Bool) (hq : q ∈ needed n)
+    (hnone : ∀ c, c ∈ W.consents → c.person ≠ q.1) :
+    decideC W rd req (some n) t ≠ .allow := by
+  intro h
+  obtain ⟨c, hc, ⟨⟨⟨hp, -⟩, -⟩, -⟩⟩ := cv2_allow_person W rd req n t h q hq
+  exact hnone c hc hp
+
+/-- A model, machine or agent is never a consenting principal: if the registry does not list a
+    needed person as a human, nothing is allowed. -/
+theorem cv2_model_never_principal (W : CWorld) (rd : CReq → Terms → Manifest → Option Nat)
+    (req : CReq) (n : NeedsV2) (t : Int) (q : Nat × Bool) (hq : q ∈ needed n)
+    (hk : ∀ e, e ∈ W.principals → e.id = q.1 → e.kind ≠ .human) :
+    decideC W rd req (some n) t ≠ .allow := by
+  intro h
+  obtain ⟨-, -, ⟨⟨⟨-, e, he, hid, hkind, -⟩, -⟩, -⟩⟩ := cv2_allow_person W rd req n t h q hq
+  exact hk e he hid hkind
+
+/-- Every needed person is a registered human, never the acting agent. -/
+theorem cv2_allow_human_principals (W : CWorld) (rd : CReq → Terms → Manifest → Option Nat)
+    (req : CReq) (n : NeedsV2) (t : Int) (h : decideC W rd req (some n) t = .allow) :
+    ∀ q, q ∈ needed n → q.1 ≠ req.actor ∧ ∃ e, e ∈ W.principals ∧ e.id = q.1 ∧ e.kind = .human :=
+  by
+  intro q hq
+  obtain ⟨-, -, ⟨⟨⟨-, e, he, hid, hkind, -⟩, hact, -⟩, -⟩⟩ := cv2_allow_person W rd req n t h q hq
+  exact ⟨hact, e, he, hid, hkind⟩
+
+/-- WYSIWYS: every consent relied on carries the digest of the kernel's own rendering of this
+    request, its terms and the manifest it names. -/
+theorem cv2_wysiwys (W : CWorld) (rd : CReq → Terms → Manifest → Option Nat) (req : CReq)
+    (n : NeedsV2) (t : Int) (h : decideC W rd req (some n) t = .allow) :
+    ∀ q, q ∈ needed n → ∃ c m, c ∈ W.consents ∧ c.person = q.1 ∧ m ∈ W.manifests ∧
+      m.id = c.manifest ∧ rd req c.terms m = some c.rendering := by
+  intro q hq
+  obtain ⟨c, hc, ⟨⟨hsig, hact, hbd, htouch, hper, hterm, hi, hs, hu, ⟨m, hm, hmid, hms, hreqk, hcomp, hreq, hirr, hrd⟩, hcap1, hcap2, hfr, hrev, huse⟩, hdis⟩⟩ := cv2_allow_person W rd req n t h q hq
+  exact ⟨c, m, hc, hsig.1, hm, hmid, hrd⟩
+
+/-- Nothing illegible is consented to: if the rendering is refused (over the bound), no action
+    that needs anyone's consent is allowed. -/
+theorem cv2_illegible_never_allows (W : CWorld) (rd : CReq → Terms → Manifest → Option Nat)
+    (req : CReq) (n : NeedsV2) (t : Int) (hill : ∀ x m, rd req x m = none)
+    (hne : needed n ≠ []) : decideC W rd req (some n) t ≠ .allow := by
+  intro h
+  cases hn : needed n with
+  | nil => exact hne hn
+  | cons q _ =>
+    have hq : q ∈ needed n := by simp [hn]
+    obtain ⟨c, m, -, -, -, -, hr⟩ := cv2_wysiwys W rd req n t h q hq
+    rw [hill] at hr
+    cases hr
+
+/-- TD8.3: a consent relied on is bound to this request's fingerprint (per-act) or scope. -/
+theorem cv2_bound_to_request (W : CWorld) (rd : CReq → Terms → Manifest → Option Nat)
+    (req : CReq) (n : NeedsV2) (p : Nat) (b : Bool) (c : ConsentV2) (t : Int)
+    (h : ValidV2 W rd req n p b c t) :
+    (c.mode = .act ∧ c.subject = req.fp) ∨ (c.mode = .standing ∧ c.subject = req.scope) := by
+  obtain ⟨⟨hsig, hact, hbd, htouch, hper, hterm, hi, hs, hu, ⟨m, hm, hmid, hms, hreqk, hcomp, hreq, hirr, hrd⟩, hcap1, hcap2, hfr, hrev, huse⟩, hdis⟩ := h
+  exact hbd
+
+/-- A consent valid for one request is not valid for a request with another fingerprint and
+    another scope (with `reqFp_inj`, for another call). -/
+theorem cv2_not_transferable (W : CWorld) (rd : CReq → Terms → Manifest → Option Nat)
+    (req req' : CReq) (n : NeedsV2) (p : Nat) (b : Bool) (c : ConsentV2) (t t' : Int)
+    (hfp : req.fp ≠ req'.fp) (hsc : req.scope ≠ req'.scope)
+    (h : ValidV2 W rd req n p b c t) : ¬ ValidV2 W rd req' n p b c t' := by
+  intro h'
+  rcases cv2_bound_to_request W rd req n p b c t h with ⟨hm, hs⟩ | ⟨hm, hs⟩ <;>
+    rcases cv2_bound_to_request W rd req' n p b c t' h' with ⟨hm', hs'⟩ | ⟨hm', hs'⟩
+  · exact hfp (hs.symm.trans hs')
+  · rw [hm] at hm'; cases hm'
+  · rw [hm] at hm'; cases hm'
+  · exact hsc (hs.symm.trans hs')
+
+/-- Omission voids: a consent whose manifest lacks a required disclosure is not valid. -/
+theorem cv2_omission_voids (W : CWorld) (rd : CReq → Terms → Manifest → Option Nat)
+    (req : CReq) (n : NeedsV2) (p : Nat) (b : Bool) (c : ConsentV2) (t : Int) (x : Nat)
+    (hx : x ∈ n.required)
+    (hom : ∀ m, m ∈ W.manifests → m.id = c.manifest → x ∉ m.disclosed) :
+    ¬ ValidV2 W rd req n p b c t := by
+  intro h
+  obtain ⟨⟨hsig, hact, hbd, htouch, hper, hterm, hi, hs, hu, ⟨m, hm, hmid, hms, hreqk, hcomp, hreq, hirr, hrd⟩, hcap1, hcap2, hfr, hrev, huse⟩, hdis⟩ := h
+  exact hom m hm hmid (hreq x hx)
+
+/-- A manifest the requester did not attest complete voids the consent. -/
+theorem cv2_incomplete_voids (W : CWorld) (rd : CReq → Terms → Manifest → Option Nat)
+    (req : CReq) (n : NeedsV2) (p : Nat) (b : Bool) (c : ConsentV2) (t : Int)
+    (hinc : ∀ m, m ∈ W.manifests → m.id = c.manifest → m.complete = false) :
+    ¬ ValidV2 W rd req n p b c t := by
+  intro h
+  obtain ⟨⟨hsig, hact, hbd, htouch, hper, hterm, hi, hs, hu, ⟨m, hm, hmid, hms, hreqk, hcomp, hreq, hirr, hrd⟩, hcap1, hcap2, hfr, hrev, huse⟩, hdis⟩ := h
+  rw [hinc m hm hmid] at hcomp
+  cases hcomp
+
+/-- Fraud voids: an established k-of-n finding makes the consent invalid at every time. -/
+theorem cv2_fraud_voids (W : CWorld) (rd : CReq → Terms → Manifest → Option Nat) (req : CReq)
+    (n : NeedsV2) (p : Nat) (b : Bool) (c : ConsentV2) (t : Int) (hf : FraudEst W c.id) :
+    ¬ ValidV2 W rd req n p b c t := by
+  intro h
+  obtain ⟨⟨hsig, hact, hbd, htouch, hper, hterm, hi, hs, hu, ⟨m, hm, hmid, hms, hreqk, hcomp, hreq, hirr, hrd⟩, hcap1, hcap2, hfr, hrev, huse⟩, hdis⟩ := h
+  exact hfr hf
+
+/-- Revocation is future-only: one effective after `t` does not change validity at `t`. -/
+theorem cv2_revocation_future_only (W : CWorld) (rd : CReq → Terms → Manifest → Option Nat)
+    (req : CReq) (n : NeedsV2) (p : Nat) (b : Bool) (c : ConsentV2) (t : Int) (r : Revoc)
+    (hlate : t < effective r) :
+    ValidV2 { W with revocs := r :: W.revocs } rd req n p b c t ↔ ValidV2 W rd req n p b c t := by
+  have hR : RevokedAt { W with revocs := r :: W.revocs } c.id t ↔ RevokedAt W c.id t := by
+    constructor
+    · rintro ⟨x, hx, hxc, hxt⟩
+      rcases List.mem_cons.1 hx with rfl | hx
+      · exact absurd hxt (Int.not_le.2 hlate)
+      · exact ⟨x, hx, hxc, hxt⟩
+    · rintro ⟨x, hx, hxc, hxt⟩
+      exact ⟨x, List.mem_cons_of_mem _ hx, hxc, hxt⟩
+  constructor
+  · rintro ⟨⟨a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15⟩, a16⟩
+    exact ⟨⟨a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, fun hr => a14 (hR.2 hr),
+      a15⟩, a16⟩
+  · rintro ⟨⟨a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15⟩, a16⟩
+    exact ⟨⟨a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, fun hr => a14 (hR.1 hr),
+      a15⟩, a16⟩
+
+/-- A revocation of this consent effective at or before `t` voids it at `t`; a backdated
+    revocation is effective only from its receipt. -/
+theorem cv2_revocation_effective_voids (W : CWorld) (rd : CReq → Terms → Manifest → Option Nat)
+    (req : CReq) (n : NeedsV2) (p : Nat) (b : Bool) (c : ConsentV2) (t : Int) (r : Revoc)
+    (hr : r ∈ W.revocs) (hc : r.consent = c.id) (ht : effective r ≤ t) :
+    ¬ ValidV2 W rd req n p b c t ∧ r.received ≤ effective r ∧ r.stated ≤ effective r :=
+  ⟨fun h => by
+    obtain ⟨⟨hsig, hact, hbd, htouch, hper, hterm, hi, hs, hu, ⟨m, hm, hmid, hms, hreqk, hcomp, hreq, hirr, hrd⟩, hcap1, hcap2, hfr, hrev, huse⟩, hdis⟩ := h
+    exact hrev ⟨r, hr, hc, ht⟩, Int.le_max_right _ _, Int.le_max_left _ _⟩
+
+/-- A world that only adds blocking facts (revocations, disavowals, fraud findings, uses) and
+    keeps everything else. -/
+structure Blocks (W W' : CWorld) : Prop where
+  principals : W'.principals = W.principals
+  idps : W'.idps = W.idps
+  attestors : W'.attestors = W.attestors
+  k : W'.k = W.k
+  manifests : W'.manifests = W.manifests
+  consents : W'.consents = W.consents
+  capacities : W'.capacities = W.capacities
+  current : W'.current = W.current
+  revocs : ∀ r, r ∈ W.revocs → r ∈ W'.revocs
+  disavs : ∀ d, d ∈ W.disavs → d ∈ W'.disavs
+  frauds : ∀ f, f ∈ W.frauds → f ∈ W'.frauds
+  uses : ∀ id, usesOf W id ≤ usesOf W' id
+
+theorem validV2_antitone {W W' : CWorld} (hb : Blocks W W')
+    (rd : CReq → Terms → Manifest → Option Nat) (req : CReq) (n : NeedsV2) (p : Nat) (b : Bool)
+    (c : ConsentV2) (t : Int) (h : ValidV2 W' rd req n p b c t) : ValidV2 W rd req n p b c t := by
+  obtain ⟨⟨⟨hp, e, he, hrest⟩, hact, hbd, htouch, hper, hterm, hi, hs, hu, ⟨m, hm, hmid, hms,
+    ⟨e2, he2, hrest2⟩, hcomp, hreq, hirr, hrd⟩, hcap1, hcap2, hfr, hrev, huse⟩, hdis⟩ := h
+  have caps : ∀ x, CapAt W' p x → CapAt W p x := by
+    intro x ⟨y, hy, hiss, hr⟩
+    exact ⟨y, hb.capacities ▸ hy, hb.idps ▸ hiss, hr⟩
+  refine ⟨⟨⟨hp, e, hb.principals ▸ he, hrest⟩, hact, hbd, ?_, hper, hterm, hi, hs, hu,
+    ⟨m, hb.manifests ▸ hm, hmid, hms, ⟨e2, hb.principals ▸ he2, hrest2⟩, hcomp, hreq, hirr, hrd⟩,
+    caps _ hcap1, caps _ hcap2, ?_, ?_, ?_⟩, ?_⟩
+  · rintro (h1 | h1 | ⟨m', hm', h2, h2', h3⟩)
+    · exact htouch (Or.inl h1)
+    · exact htouch (Or.inr (Or.inl h1))
+    · exact htouch (Or.inr (Or.inr ⟨m', hb.manifests ▸ hm', h2, h2', h3⟩))
+  · rintro ⟨f, hf, hfc, hk⟩
+    exact hfr ⟨f, hb.frauds f hf, hfc, by rw [hb.k, hb.attestors]; exact hk⟩
+  · rintro ⟨r, hr, hrc, hrt⟩
+    exact hrev ⟨r, hb.revocs r hr, hrc, hrt⟩
+  · exact Nat.lt_of_le_of_lt (hb.uses c.id) huse
+  · rintro ⟨d, hd, hdr⟩
+    exact hdis ⟨d, hb.disavs d hd, hdr⟩
+
+/-- Adding revocations, disavowals, fraud findings or uses never turns a refusal into ALLOW. -/
+theorem cv2_blocks_never_grant {W W' : CWorld} (hb : Blocks W W')
+    (rd : CReq → Terms → Manifest → Option Nat) (req : CReq) (n : NeedsV2) (t : Int)
+    (h : decideC W' rd req (some n) t = .allow) : decideC W rd req (some n) t = .allow := by
+  obtain ⟨h1, h2, h3, h4⟩ := (decideC_allow_iff W' rd req n t).1 h
+  refine (decideC_allow_iff W rd req n t).2 ⟨h1, hb.current ▸ h2, ?_, ?_⟩
+  · intro q hq ⟨c, hc, hs, hbd, ht⟩
+    refine h3 q hq ⟨c, hb.consents ▸ hc, ?_, hbd, ?_⟩
+    · obtain ⟨hp, e, he, hr⟩ := hs
+      exact ⟨hp, e, hb.principals ▸ he, hr⟩
+    · rcases ht with h | h | ⟨m, hm, h2, h2', h3⟩
+      · exact Or.inl h
+      · exact Or.inr (Or.inl h)
+      · exact Or.inr (Or.inr ⟨m, hb.manifests ▸ hm, h2, h2', h3⟩)
+  · intro q hq
+    obtain ⟨c, hc, hv⟩ := h4 q hq
+    exact ⟨c, hb.consents ▸ hc, validV2_antitone hb rd req n q.1 q.2 c t hv⟩
+
+theorem cv2_fraud_never_grants (W : CWorld) (rd : CReq → Terms → Manifest → Option Nat)
+    (req : CReq) (n : NeedsV2) (t : Int) (f : Fraud)
+    (h : decideC { W with frauds := f :: W.frauds } rd req (some n) t = .allow) :
+    decideC W rd req (some n) t = .allow :=
+  cv2_blocks_never_grant (W := W) (W' := { W with frauds := f :: W.frauds }) ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun _ h => h, fun _ h => h,
+    fun _ h => List.mem_cons_of_mem _ h, fun _ => Nat.le_refl _⟩ rd req n t h
+
+theorem cv2_revocation_never_grants (W : CWorld) (rd : CReq → Terms → Manifest → Option Nat)
+    (req : CReq) (n : NeedsV2) (t : Int) (r : Revoc)
+    (h : decideC { W with revocs := r :: W.revocs } rd req (some n) t = .allow) :
+    decideC W rd req (some n) t = .allow :=
+  cv2_blocks_never_grant (W := W) (W' := { W with revocs := r :: W.revocs }) ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+    fun _ h => List.mem_cons_of_mem _ h, fun _ h => h, fun _ h => h, fun _ => Nat.le_refl _⟩
+    rd req n t h
+
+theorem cv2_disavowal_never_grants (W : CWorld) (rd : CReq → Terms → Manifest → Option Nat)
+    (req : CReq) (n : NeedsV2) (t : Int) (d : Disav)
+    (h : decideC { W with disavs := d :: W.disavs } rd req (some n) t = .allow) :
+    decideC W rd req (some n) t = .allow :=
+  cv2_blocks_never_grant (W := W) (W' := { W with disavs := d :: W.disavs }) ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun _ h => h,
+    fun _ h => List.mem_cons_of_mem _ h, fun _ h => h, fun _ => Nat.le_refl _⟩ rd req n t h
+
+/-- The duress channel: once a disavowal of every consent of a needed person is received (at
+    or before `t`), and every consent of theirs was issued before it, nothing is allowed. -/
+theorem cv2_disavowal_defers (W : CWorld) (rd : CReq → Terms → Manifest → Option Nat)
+    (req : CReq) (n : NeedsV2) (t : Int) (q : Nat × Bool) (hq : q ∈ needed n) (d : Disav)
+    (hd : d ∈ W.disavs) (hp : d.person = q.1) (hall : d.all = true) (ht : d.received ≤ t)
+    (hiss : ∀ c, c ∈ W.consents → c.person = q.1 → c.issued ≤ d.received) :
+    decideC W rd req (some n) t ≠ .allow := by
+  intro h
+  obtain ⟨c, hc, ⟨⟨⟨hcp, -⟩, -⟩, hnd⟩⟩ := cv2_allow_person W rd req n t h q hq
+  exact hnd ⟨d, hd, hp, ht, Or.inl ⟨hall, hiss c hc hcp⟩⟩
+
+/-- Capacity at consent time and at decision time. -/
+theorem cv2_capacity_required (W : CWorld) (rd : CReq → Terms → Manifest → Option Nat)
+    (req : CReq) (n : NeedsV2) (p : Nat) (b : Bool) (c : ConsentV2) (t : Int)
+    (h : ValidV2 W rd req n p b c t) : CapAt W p c.issued ∧ CapAt W p t := by
+  obtain ⟨⟨hsig, hact, hbd, htouch, hper, hterm, hi, hs, hu, ⟨m, hm, hmid, hms, hreqk, hcomp, hreq, hirr, hrd⟩, hcap1, hcap2, hfr, hrev, huse⟩, hdis⟩ := h
+  exact ⟨hcap1, hcap2⟩
+
+/-- A standing consent is term-bound: finite, at most 90 days, at most 1000 uses, a use left,
+    terminable at will, never relied on where per-act consent is required. -/
+theorem cv2_standing_bounded (W : CWorld) (rd : CReq → Terms → Manifest → Option Nat)
+    (req : CReq) (n : NeedsV2) (p : Nat) (b : Bool) (c : ConsentV2) (t : Int)
+    (h : ValidV2 W rd req n p b c t) (hs : c.mode = .standing) :
+    t < c.upto ∧ c.upto - c.since ≤ maxStandingTerm ∧ c.maxUses ≤ maxStandingUses ∧
+      usesOf W c.id < c.maxUses ∧ c.atWill = true ∧ b = false := by
+  obtain ⟨⟨_, _, _, htouch, hper, ⟨_, _, _, hst⟩, _, _, hu, _, _, _, _, _, huse⟩, _⟩ := h
+  refine ⟨hu, (hst hs).1, (hst hs).2.2, huse, ?_, ?_⟩
+  · cases h : c.atWill
+    · exact absurd (Or.inr (Or.inl h)) htouch
+    · rfl
+  · cases b
+    · rfl
+    · rw [hper rfl] at hs; cases hs
+
+/-- An irreversible action needs the principal's own per-act consent. -/
+theorem cv2_irreversible_needs_principal_act (W : CWorld)
+    (rd : CReq → Terms → Manifest → Option Nat) (req : CReq) (n : NeedsV2) (t : Int)
+    (hi : n.irreversible = true) (h : decideC W rd req (some n) t = .allow) :
+    ∃ c, c ∈ W.consents ∧ c.person = n.principal ∧ c.mode = .act ∧ c.subject = req.fp := by
+  have hq : (n.principal, true) ∈ needed n := by
+    simp [needed, hi]
+  obtain ⟨c, hc, ⟨⟨hsig, hact, hbd, htouch, hper, hterm, hi, hs, hu, ⟨m, hm, hmid, hms, hreqk, hcomp, hreq, hirr, hrd⟩, hcap1, hcap2, hfr, hrev, huse⟩, hdis⟩⟩ := cv2_allow_person W rd req n t h _ hq
+  have hmode : c.mode = .act := hper rfl
+  refine ⟨c, hc, hsig.1, hmode, ?_⟩
+  rcases hbd with ⟨_, hs⟩ | ⟨hm', _⟩
+  · exact hs
+  · rw [hmode] at hm'; cases hm'
+
+/-! ### Witnesses and vectors -/
+
+/-- A rendering function for the vectors: legible unless the manifest discloses kind 99. -/
+def rdW (req : CReq) (x : Terms) (m : Manifest) : Option Nat :=
+  if 99 ∈ m.disclosed then none else some (req.fp + 7 * x.manifest + m.id)
+
+def reqW : CReq := ⟨9, 500, 600⟩
+def needsW : NeedsV2 := ⟨1, [2], false, .waivable, [3]⟩
+def manW : Manifest := ⟨40, 1, 500, [3], false, true, 11⟩
+def conW : ConsentV2 :=
+  ⟨70, 2, 12, .act, 500, 820, 40, .waivable, 0, 100, 1, true, 0⟩
+def worldW : CWorld :=
+  { principals := [⟨1, .human, 11, 111⟩, ⟨2, .human, 12, 112⟩, ⟨9, .agent, 19, 0⟩],
+    idps := [5], attestors := [61, 62, 63], k := 2, manifests := [manW], consents := [conW],
+    capacities := [⟨2, 5, true, true, false, -10, 1000⟩], current := true }
+
+/-- Consistency by model existence: a world in which an action needing a consent is allowed. -/
+theorem cv2_consistent : decideC worldW rdW reqW (some needsW) 50 = .allow := by decide
+
+theorem v_cv2_control_fraud_below_k :
+    decideC { worldW with frauds := [⟨70, [61, 61, 99]⟩] } rdW reqW (some needsW) 50 = .allow ∧
+      decideC { worldW with frauds := [⟨70, [61, 62]⟩] } rdW reqW (some needsW) 50 =
+        .defer .missing := by decide
+
+theorem v_cv2_revocation_future_only :
+    decideC { worldW with revocs := [⟨70, 10, 60⟩] } rdW reqW (some needsW) 50 = .allow ∧
+      decideC { worldW with revocs := [⟨70, 10, 60⟩] } rdW reqW (some needsW) 60 =
+        .defer .missing := by decide
+
+/-- A consent issued after a disavowal-of-all was received. -/
+def conLate : ConsentV2 := { conW with issued := 45, since := 45 }
+
+theorem v_cv2_disavowal :
+    decideC { worldW with disavs := [⟨2, true, 0, 40⟩] } rdW reqW (some needsW) 50 =
+        .defer .disavowed ∧
+      decideC { worldW with disavs := [⟨2, true, 0, 60⟩] } rdW reqW (some needsW) 50 = .allow ∧
+      -- a disavowal of all covers only consents issued before it was received
+      decideC { worldW with consents := [conLate], disavs := [⟨2, true, 0, 40⟩] } rdW reqW
+        (some needsW) 50 = .allow ∧
+      decideC { worldW with disavs := [⟨2, false, 70, 50⟩] } rdW reqW (some needsW) 50 =
+        .defer .disavowed := by decide
+
+theorem v_cv2_inalienable :
+    decideC worldW rdW reqW (some { needsW with rclass := .inalienable }) 50 =
+        .deny .inalienable ∧
+      decideC { worldW with consents := [{ conW with atWill := false }, conW] } rdW reqW
+        (some needsW) 50 = .deny .inalienable ∧
+      decideC { worldW with consents := [conW, { conW with rclass := .inalienable }] } rdW reqW
+        (some needsW) 50 = .deny .inalienable ∧
+      -- a stale source does not hide a verified waiver
+      decideC { worldW with current := false, consents := [{ conW with atWill := false }] }
+        rdW reqW (some needsW) 50 = .deny .inalienable ∧
+      -- an unsigned waiver does not deny (no DoS by injecting records)
+      decideC { worldW with consents := [{ conW with signer := 13, rclass := .inalienable }, conW] }
+        rdW reqW (some needsW) 50 = .allow := by decide
+
+/-- Design order after E-B7 (owner decision 2026-12-17): a verified waiver is DENY even when a
+    source is stale (rows 4 and 5 of `design/consent.md`); the Rust gate reads every record
+    first, so this holds whichever person or record it reads first. Was
+    `v_cv2_stale_before_waiver` (both cases DEFER stale before E-B7). -/
+theorem v_cv2_waiver_before_stale :
+    decideC { worldW with current := false, consents := [{ conW with atWill := false }] }
+        rdW reqW (some needsW) 50 = .deny .inalienable ∧
+      decideC { worldW with current := false, consents := [conW, { conW with rclass := .inalienable }] }
+        rdW reqW (some needsW) 50 = .deny .inalienable := by decide
+
+theorem v_cv2_principal :
+    decideC { worldW with principals := [⟨1, .human, 11, 111⟩, ⟨2, .model, 12, 112⟩] } rdW reqW
+        (some needsW) 50 = .defer .missing ∧
+      decideC worldW rdW { reqW with actor := 2 } (some needsW) 50 = .defer .missing ∧
+      decideC { worldW with consents := [{ conW with signer := 112 }] } rdW reqW (some needsW) 50 =
+        .defer .missing := by decide
+
+theorem v_cv2_wysiwys :
+    decideC { worldW with consents := [{ conW with rendering := 1 }] } rdW reqW (some needsW) 50 =
+        .defer .missing ∧
+      decideC worldW rdW { reqW with fp := 501 } (some needsW) 50 = .defer .missing := by decide
+
+theorem v_cv2_disclosure :
+    decideC worldW rdW reqW (some { needsW with required := [3, 4] }) 50 = .defer .missing ∧
+      decideC { worldW with manifests := [{ manW with complete := false }] } rdW reqW
+        (some needsW) 50 = .defer .missing ∧
+      decideC { worldW with manifests := [{ manW with signer := 12 }] } rdW reqW
+        (some needsW) 50 = .defer .missing := by decide
+
+theorem v_cv2_capacity_term_uses :
+    decideC { worldW with capacities := [⟨2, 5, true, true, false, 1, 1000⟩] } rdW reqW
+        (some needsW) 50 = .defer .missing ∧
+      decideC { worldW with capacities := [⟨2, 6, true, true, false, -10, 1000⟩] } rdW reqW
+        (some needsW) 50 = .defer .missing ∧
+      decideC worldW rdW reqW (some needsW) 100 = .defer .missing ∧
+      decideC { worldW with uses := [(70, 1)] } rdW reqW (some needsW) 50 = .defer .missing := by
+  decide
+
+theorem v_cv2_stale_unknown_irreversible :
+    decideC { worldW with current := false } rdW reqW (some needsW) 50 = .defer .stale ∧
+      decideC worldW rdW reqW none 50 = .defer .needsUnknown ∧
+      decideC worldW rdW reqW (some { needsW with irreversible := true }) 50 = .defer .missing := by
+  decide
+
+/-! Hypotheses of the main theorems are satisfiable. -/
+
+-- `cv2_revocation_future_only`, `cv2_revocation_effective_voids`
+example : (50 : Int) < effective ⟨70, 10, 60⟩ ∧ effective ⟨70, 10, 60⟩ ≤ (60 : Int) := by decide
+
+-- `cv2_disavowal_defers`
+example : (⟨2, true, 0, 40⟩ : Disav).received ≤ (50 : Int) ∧ conW.issued ≤ (40 : Int) := by decide
+
+-- `cv2_illegible_never_allows`, `cv2_omission_voids`
+example : rdW reqW conW.terms { manW with disclosed := [3, 99] } = none ∧ needed needsW ≠ [] ∧
+    (4 : Nat) ∉ manW.disclosed := by decide
+
+-- `cv2_not_transferable`
+example : reqW.fp ≠ (⟨9, 501, 601⟩ : CReq).fp ∧ reqW.scope ≠ (⟨9, 501, 601⟩ : CReq).scope := by
+  decide
+
+end CoreV2

@@ -380,6 +380,127 @@ Grant problems that need evidence to see (expired at the kernel clock, op class 
 covered, amount over the limit) still come after the evidence checks, because they cannot be
 decided without it.
 
+## Consent v2 (workstream B, `ws/consent`, 2026-12-15): decisions relied on and owner items
+
+Numbered E-B1 to E-B6 so they cannot collide with the E numbers other open branches use.
+Design `design/consent.md`, spec `spec/consent-v2.md`, evidence `status/consent.md`.
+
+Provisional decisions of the lead (2026-12-15) this work relies on. Status: PROVISIONAL, lead
+decision 2026-12-15, the owner may override.
+
+- **E37** (no punitive action; forfeiture only outside the kernel, k-of-n): a fraud finding is
+  made outside the kernel by k distinct registered attestors; it voids the consent for every
+  later decision; past uses are not undone (incidents for the remedy ledger).
+- **E38** (DEFER never times out into ALLOW; routes to affected owners): every consent refusal
+  is DEFER or DENY, never ALLOW on expiry; its asks name only the needed persons.
+- **E40** (default-deny over agent-delegated effects only): `Requirement::NotNeeded` is for a
+  human acting on their own domain; the gate is not a permission layer over humans.
+- **E41** (no irrevocable delegation; no mode relaxes enforcement): termination at will is
+  mandatory (a consent that waives revocation is an inalienable waiver, DENY); observe mode of
+  the policy does not relax the consent gate.
+
+Owner items:
+
+- **E-B1. The executor lattice has no DEFER.** `dos_exec::Verdict` is Allow/Ask/Deny. A gate
+  DEFER is returned as `Deny` with a reason starting `DEFER(<code>)` and naming who must
+  consent; it is never `Ask`, because a `dos-ui` approval is not a consent record. Options:
+  (1) keep, (2) add a `Defer` verdict to `dos-exec` that routes asks per E38. Recommended: 2,
+  as its own task (it changes the executor's seam).
+- **E-B2. Capacity is enforced now (owner decision O2 in `spec/core-v2-decisive.md` said
+  "authenticated human now, a capacity claim later").** This work requires an identity
+  provider's capacity attestation (human, adult, no guardianship) at consent time and at
+  decision time. Recommended: accept; it only refuses more.
+- **E-B3. Inalienable class at mint time.** The gate refuses every use of an action in the
+  inalienable class and every consent touching it, even signed. `dos-authority` still mints a
+  capability over such a resource (it is just never usable through the gate). Recommended: a
+  mint-time refusal in workstream A or D, using `dos_consent::RightClass` from the attested
+  effect typing.
+- **E-B4. Enabling the gate in the shipped gateway.** `build_proxy_with_consent` and
+  `MemoryConsent` exist; the CLI does not call them, because there is no durable consent
+  service and no attested requirement source (workstreams C and F). Recommended: enable when C
+  (effect typing) lands; until then the owner may configure a `RequirementTable`.
+- **E-B5. Conflict with `design/theory-gap.md` (line 376):** it allows the plain-language
+  rendering of what a human approves to use a model. Consent v2 forbids it: the rendering is a
+  deterministic kernel function of the canonical request, the typed manifest and the terms
+  (WYSIWYS). A model may still write an explanation shown elsewhere, never inside what is
+  signed. Recommended: amend theory-gap.
+- **E-B6. Semantic part is an assumption (D3).** Real free will, real understanding and the
+  real absence of coercion are not decided; the proxies and the duress and fraud remedies are
+  the design. Recorded for the assumptions register (workstream H).
+- **E-B7. DECIDED (owner, 2026-12-17): option 2, waiver before stale.** Applied in fb018b3
+  (gate.rs, Lean `decideN`, `cv2_stale_defers`, `cv2_inalienable_record_denied`, design
+  table) and 0429817 (vectors `stale_with_waiver`, `corrupt_revocation_and_other_waiver`,
+  `other_waiver_scanned_before_corrupt_revocation` and Lean `v_cv2_waiver_before_stale`, was
+  `v_cv2_stale_before_waiver`, now DENY). Scan-order fix kept. Original item:
+  A verified waiver before a stale source? (review round 1, 2026-12-16.) The
+  fix round found the gate (7e6501f) was scan-order dependent: with one needed person's record
+  corrupt (an unverifiable revocation, DEFER(consent_sources_stale)) and another needed
+  person's verified, bound waiver of an inalienable right (DENY), the verdict depended on
+  which person was read first. Fixed in the design order (row 4 stale before row 5 signed
+  waiver, Lean `decideN`): every record is read first, then stale wins; pinned by vectors
+  `stale_with_waiver`, `corrupt_revocation_and_other_waiver`,
+  `other_waiver_scanned_before_corrupt_revocation` and Lean `v_cv2_stale_before_waiver`.
+  An earlier fix attempt instead put the verified waiver first (DENY even when a source is
+  stale). That changes the design table, the Lean `decideN` order and two theorem statements
+  (`cv2_stale_defers` gains the hypothesis "no needed person signed a waiver";
+  `cv2_inalienable_record_denied` drops `W.current = true`), so it is not done. Options:
+  (1) keep stale first (DEFER: the waiver still denies once the source is repaired);
+  (2) waiver first (DENY at once; a corrupt record elsewhere cannot delay it). Both refuse;
+  neither can ALLOW. Recommended: 2 (a verified waiver is decisive whatever else is
+  unreadable), as a Lean and design change approved by the owner.
+- **E-B8. DECIDED (owner, 2026-12-17): option 1.** `clippy::indexing_slicing` added to the
+  allow list of `rv_render_fields.rs` (a177f30, lint only); clippy for dos-consent now runs on
+  `--all-targets`. Original item: A reviewer test fails the clippy gate. `crates/dos-consent/tests/rv_render_fields.rs`
+  is committed unchanged (rustfmt only) and passes, but `clippy --all-targets -D warnings`
+  fails on it: 11 `clippy::indexing_slicing` errors (`m.risks[0]...`), because its
+  `#![allow(...)]` omits that lint (the gateway reviewer file lists it). The rule forbids
+  editing it. Options: (1) the lead or owner approves adding `clippy::indexing_slicing` to
+  its allow list (lint only, no assertion changes); (2) the reviewer rewrites it. Until then
+  clippy for dos-consent is run on `--lib --test consent_props --test gate_vectors`.
+- **E-B9. Residuals of review round 2 (F1-F3, 2026-12-17).** Fixed in 6f14a3b: the shared
+  use log, the durable high-water mark and receipt log, the clock window. Left for the owner:
+  (1) the first clock reading after a start has no monotonic baseline (the downtime is
+  unknown), so it is only range checked; an in-range far-future first reading still raises
+  the persisted mark (the E13.3 problem, as in the revocation registry). (2) A legitimate
+  forward step of the wall clock of more than 5 minutes (plus 0.1% of uptime) is refused
+  until restart: every consent decision is DEFER until then (fail closed; audited in the
+  reason). (3) The receipt log and the mark file are trusted storage: whoever can write them
+  can pin the time floor or revive a mark; they need the same file permissions as the audit
+  log. (4) Nothing yet wires `HighWaterClock::persistent`, `with_receipt_log` and
+  `FileUseLog` into the shipped gateway (E-B4). (5) `broken`/`poisoned` are permanent per
+  handle until reopened (deliberate, fail closed). Recommended: accept 2, 3, 5; decide 1
+  together with E13.3.
+  **DECIDED (owner delegated "make the best possible decisions", 2026-12-22):**
+  (1) One rule for consent and revocation (with E13.3 and E-A6): the first reading after a
+  start may raise the persisted mark by at most 400 days; a larger step is refused (DEFER,
+  audited) until an owner-signed time resync, the same signed-reset mechanism as E-A6.
+  Every failure stays fail closed (availability only, never a stale PERMIT).
+  (2) Accepted, with an exit other than restart: the owner-signed resync from (1) clears the
+  lockout. (3) Accepted: the mark and receipt files are trusted storage with audit-log file
+  permissions; the installer sets them (tracked under E-B4). (4) Do E-B4 wiring as the next
+  consent task, after the verifier APPROVEs round 2. (5) Accepted as designed.
+
+## E33 (task/trusted-path-1): flipping the MCP default to the trusted path needs two existing tests changed
+
+The trusted path (minter asks the policy, kernel signs, PEP spends on `kernel/spent.sqlite`,
+signed log) is implemented and reachable with `mcp-proxy --path trusted` /
+`build_proxy_with(.., GatePath::Trusted)`; `model-proxy` always uses it. The MCP default stays
+`legacy`, as the parent plan says (`design/trusted-path.md` table, PR 7 "default off", flip in
+PR 13). Flipping it now fails existing tests that pin the legacy entry format
+(`verdict: ALLOW`, `executed: true` on one entry): `crates/dos-gateway/tests/wire.rs` (via
+`build_proxy`) and `crates/dos-cli/tests/e2e.rs` (`proxy` and `mcp-proxy`). Existing test files
+may not be edited, so the flip waits for you. Options:
+
+1. Approve editing `wire.rs` and `e2e.rs` to call the legacy path explicitly (`--path legacy`)
+   and flip the default in the same PR (recommended, with PR 13).
+2. Keep legacy as default until PR 13 as planned.
+
+Also found while wiring (fixed in the gateway, no decision needed unless you disagree):
+`dos-pep`'s `intent` entry has a `kid` member, which `dos_audit::FileSink` reserves and refuses,
+so every PEP intent on the real signed log was `audit_unavailable` (nothing could run). The
+gateway's `PepSink` writes it as `decision_kid`. A cleaner fix renames it in `dos-pep` (its
+audit format, design/pep.md), which is your call.
+
 ## E-F1-1 (F1 stack model, revision 2; red-team RT-3): what counts as Audited
 
 The stack theorem `Stack.no_unauthorized_effect` states Audited as: exactly one matching audit
