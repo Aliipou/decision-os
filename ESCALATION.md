@@ -490,3 +490,13 @@ Not fixed here: either fix changes an audit entry schema. Options: (a) rename th
 `decision_kid` (dos-pep audit entries, any vector or reader of them); (b) FileSink nests caller
 entries instead of merging fields. Recommended: (a), the smaller surface. Details:
 verif/methods-ef/findings.md.
+## R-L3-1 (refine/trace-spentstore, 2026-12-23): SpentStore.tla (METHODS-A) predates the durable mark
+
+`formal/persistence/SpentStore.tla` (PR #43) models the pre-#42 store: no high-water mark, and
+purge only when no request is between check and spend (`PurgeGuard`). The shipped #42 code
+purges concurrently and relies on the mark (invariant (c)), so no real trace is a behaviour of
+that spec. Trace validation therefore targets a new successor spec,
+`formal/persistence/SpentStoreDurable.tla` (#42 protocol, TLC-checked SpendOnce; the RT-4 order
+violates it). SpentStore.tla is unchanged. Owner decision needed: retire it, or keep it as the
+pre-#42 history. Recommended: mark it superseded once PR #43 and this branch are both in.
+Details: verif/refine-trace/README.md.

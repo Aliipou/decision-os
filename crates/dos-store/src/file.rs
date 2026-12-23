@@ -130,7 +130,13 @@ impl FileSpentStore {
         fail_point!("file.purge.after_mark");
         let mut removed = 0u64;
         for path in &doomed {
+            trace_ev!("B");
+            trace_ev!(
+                "D {} {cutoff}",
+                path.file_name().and_then(|n| n.to_str()).unwrap_or("?")
+            );
             remove_if_present(path)?;
+            trace_ev!("E");
             fail_point!("file.purge.after_delete");
             removed = removed.saturating_add(1);
             changed = true;
@@ -186,9 +192,13 @@ impl FileSpentStore {
             f.sync_all().map_err(|_| U)?;
             drop(f);
             fail_point!("file.clock.before_rename");
+            trace_ev!("B");
+            trace_ev!("M {mark}");
             rename_retrying(&tmp, &self.clock_path(), self.options.lock_timeout)?;
             fail_point!("file.clock.after_rename");
-            fsutil::sync_dir(&self.dir)
+            fsutil::sync_dir(&self.dir)?;
+            trace_ev!("E");
+            Ok(())
         })();
         if result.is_err() {
             let _ = fs::remove_file(&tmp);
@@ -330,6 +340,9 @@ impl SpentStore for FileSpentStore {
         }
         fail_point!("file.spend_at.after_mark");
         if high_water >= expires_at_unix_ms {
+            trace_ev!("B");
+            trace_ev!("S {token_id} {expires_at_unix_ms} {now_unix_ms} 0 {high_water}");
+            trace_ev!("E");
             return Ok(SpendAt {
                 spend: Spend::AlreadySpent,
                 high_water,
@@ -337,19 +350,48 @@ impl SpentStore for FileSpentStore {
         }
         let mut wait = Duration::from_millis(1);
         loop {
+            // Trace: the outcome is announced before the first durable change (the
+            // create), so a crash after it is a unit the checker resolves either way.
+            #[cfg(feature = "trace")]
+            let predicted_first = {
+                let first = !marker.exists();
+                trace_ev!("B");
+                trace_ev!(
+                    "S {token_id} {expires_at_unix_ms} {now_unix_ms} {} {high_water}",
+                    u8::from(first)
+                );
+                first
+            };
             match create_exclusive(&marker) {
                 Ok(f) => {
+                    #[cfg(feature = "trace")]
+                    if !predicted_first {
+                        trace_ev!("U");
+                        trace_ev!("B");
+                        trace_ev!("S {token_id} {expires_at_unix_ms} {now_unix_ms} 1 {high_water}");
+                    }
                     let spend = self.finish_first(f, expires_at_unix_ms)?;
+                    trace_ev!("E");
                     return Ok(SpendAt { spend, high_water });
                 }
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                    #[cfg(feature = "trace")]
+                    if predicted_first {
+                        trace_ev!("U");
+                        trace_ev!("B");
+                        trace_ev!("S {token_id} {expires_at_unix_ms} {now_unix_ms} 0 {high_water}");
+                    }
                     if let Some(spend) =
                         self.replay_held(&marker, &name, expires_at_unix_ms, deadline)?
                     {
+                        trace_ev!("E");
                         return Ok(SpendAt { spend, high_water });
                     }
+                    trace_ev!("U");
                 }
-                Err(e) if cfg!(windows) && e.kind() == ErrorKind::PermissionDenied => {}
+                Err(e) if cfg!(windows) && e.kind() == ErrorKind::PermissionDenied => {
+                    trace_ev!("U");
+                }
                 Err(_) => return Err(U),
             }
             let now = Instant::now();

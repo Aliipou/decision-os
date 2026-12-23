@@ -209,6 +209,7 @@ impl SqliteSpentStore {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(u)?;
+        trace_ev!("B");
         let mark = read_mark(&tx)?;
         let largest: Option<i64> = tx
             .query_row(
@@ -221,12 +222,27 @@ impl SqliteSpentStore {
             let needed = l.saturating_add(1);
             if mark.is_none_or(|m| m < needed) {
                 write_mark(&tx, needed)?;
+                trace_ev!("M {needed}");
+            }
+        }
+        #[cfg(feature = "trace")]
+        {
+            let mut st = tx
+                .prepare("SELECT token_id FROM spent WHERE expires_at < ?1")
+                .map_err(u)?;
+            let ids = st
+                .query_map(params![cutoff], |r| r.get::<_, Vec<u8>>(0))
+                .map_err(u)?;
+            for id in ids {
+                let id = id.map_err(u)?;
+                trace_ev!("D {} {cutoff}", String::from_utf8_lossy(&id));
             }
         }
         let n = tx
             .execute("DELETE FROM spent WHERE expires_at < ?1", params![cutoff])
             .map_err(u)?;
         fail_point!("sqlite.purge.before_commit");
+        trace_ev!("E");
         tx.commit().map_err(u)?;
         fail_point!("sqlite.purge.after_commit");
         Ok(u64::try_from(n).unwrap_or(u64::MAX))
@@ -259,6 +275,7 @@ impl SpentStore for SqliteSpentStore {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(u)?;
+        trace_ev!("B");
         let mark = read_mark(&tx)?;
         let high_water = raised_mark(mark, now_unix_ms)?;
         if mark != Some(high_water) {
@@ -288,7 +305,12 @@ impl SpentStore for SqliteSpentStore {
             }
         };
         self.still_present()?;
+        trace_ev!(
+            "S {token_id} {expires_at_unix_ms} {now_unix_ms} {} {high_water}",
+            u8::from(spend == Spend::First)
+        );
         fail_point!("sqlite.spend.before_commit");
+        trace_ev!("E");
         tx.commit().map_err(u)?;
         fail_point!("sqlite.spend.after_commit");
         Ok(SpendAt { spend, high_water })
