@@ -69,6 +69,28 @@ model's `judgeTail` split into `judgeSources`/`judgeUses` to mirror the Rust ste
 re-checked: 70 theorems, standard axioms). Workflow: `defaults.run.shell: bash` (pipefail on
 every step) plus explicit `set -o pipefail` where exit codes matter; the erasure step's
 `cargo build | tail -3` had masked failures.
+CI run 51165513673 (0b4570b): rust, verus (9/9), lean-model green; aeneas base refinement FAILED
+(first error `len_within_wp` 465 `split`; last `judge_record_spec`: `cases h : f.person_matches`
+-> "generalize: result is not type correct"); the log was `tail -80`, so the rest was hidden.
+GATE BUG in that run: the Aeneas mutant step reported "killed 9/9" while the base proof failed;
+those kills were vacuous. Round 5:
+- gating copied from the chain/PEP layers: the base step writes `base_proof_ok` only if
+  `lake build V_original.Refinement` exits 0, the log has no `sorry` warning and `no_holes.py`
+  is clean (generated files, Refinement, FdkSpec, FdkJudge, CoreV2); the axiom step deletes it on
+  any axiom failure; without it the mutant step prints "NOT evaluated" and FAILS. A kill counts
+  only if the mutant's `Refinement.lean` equals the base modulo `import V_<m>.`, its extraction
+  is clean and typechecks, and the FIRST error of its build is inside its own `Refinement.lean`
+  at a line where the base log has no error. Full refinement log kept in the artifact.
+- `lean4checker` (no v4.36 tag) replaced by the toolchain's `bin/leanchecker` (as PEP), with a
+  can-fail check on a missing module.
+- the judge proofs rewritten without `step`/`progress`/`split`/`cases h : term`: case lemmas
+  (`bool_cases`, `prin_cases`, `mf_cases`, ...) + `simp only [h]`, every scalar comparison split in
+  generated and `.val` form and rewritten with `eq_true`/`eq_false`; `len_within` via
+  `I64.sub_spec`/`I64.add_spec` + `eq_ok_of_spec` + `omega`. Checked locally against a MOCK of
+  the Aeneas library (`Result`, scalars, `bind_ok`, `WP.spec`, the two scalar specs; Funs/Types
+  of the round-3 artifact verbatim except `partial_fixpoint` -> structural): 0 errors; the only
+  `sorry`s are the mock's `scalar_tac` (bounds of an `I64`). The mock is not the real library
+  (simp set, `ok` as an interaction tree, literal lemmas), so this is NOT the CI result.
 
 ## Behaviour equivalence of the rewrite (owner-approved direction, E-F3-4)
 `gate::equiv` (`crates/dos-consent/src/gate_equiv.rs`) holds `decide_reference` and

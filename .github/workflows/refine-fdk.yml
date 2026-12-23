@@ -45,7 +45,6 @@ env:
   VERUS_VERSION: 0.2026.12.20.7c69201
   VERUS_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
   AENEAS_REV: 6aaefc2be07fd1dc53a4074c383c29b33ff369fb   # AeneasVerif/aeneas main 2026-12-20 (same as refine-aeneas)
-  LEAN4CHECKER_REV: v4.36.0
   CONSENT_START: >-
     --start-from dos_consent::legit::gate_core
     --start-from dos_consent::legit::class_of
@@ -264,52 +263,103 @@ jobs:
           cd "$HOME/aeneas/backends/lean"
           set -o pipefail
           lake build FdkModel V_original.DosConsent.Funs V_original.DosCore.Funs 2>&1 | tail -60 | tee "$HOME/out/typecheck.log"
-      - name: Refinement proof on the original extraction
+      - name: Refinement proof on the original extraction (writes the base_proof_ok marker)
         if: always()
         run: |
+          set -o pipefail   # a failing command before `| tee/tail/grep` must fail the step
           cd "$HOME/aeneas/backends/lean"
-          ! grep -nE "\bsorry\b|^axiom |\badmit\b|native_decide" V_original/Refinement.lean V_original/DosConsent/*.lean V_original/DosCore/*.lean
-          set -o pipefail
-          lake build V_original.Refinement 2>&1 | tail -80 | tee "$HOME/out/refinement.log"
-          echo "refinement (original): built" | tee -a "$GITHUB_STEP_SUMMARY"
+          rm -f "$HOME/out/base_proof_ok"
+          fail=0
+          # the FULL log is kept (artifact): round 4 kept only `tail -80`, which hid every error but the last
+          rc=0; lake build V_original.Refinement > "$HOME/out/refinement.log" 2>&1 || rc=$?
+          grep -nE "^error|: error" "$HOME/out/refinement.log" | head -100 || true
+          grep -vE "^(✔|info:)" "$HOME/out/refinement.log" | tail -60 || true
+          echo "refinement (original) build exit: $rc" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$rc" = 0 ] || fail=1
+          # a sorry is only a warning to lake: count it as a failure too
+          if grep -qE "declaration uses .sorry." "$HOME/out/refinement.log"; then
+            echo "sorry in the build: FAIL" | tee -a "$GITHUB_STEP_SUMMARY"; fail=1; fi
+          hrc=0; python3 "$GITHUB_WORKSPACE/verif-inputs/fdk/no_holes.py" V_original/Refinement.lean \
+            V_original/DosConsent/*.lean V_original/DosCore/*.lean \
+            "$GITHUB_WORKSPACE/formal/fdk-aeneas/FdkSpec.lean" "$GITHUB_WORKSPACE/formal/fdk-aeneas/FdkJudge.lean" \
+            "$GITHUB_WORKSPACE/formal/core-v2/CoreV2.lean" || hrc=$?
+          echo "no_holes exit: $hrc" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$hrc" = 0 ] || fail=1
+          # the mutant step counts kills ONLY against a base proof that built cleanly in THIS run;
+          # the axiom step below removes the marker again if any axiom check fails
+          if [ "$fail" = 0 ]; then echo ok > "$HOME/out/base_proof_ok"; echo "base proof: CLEAN (marker written)" | tee -a "$GITHUB_STEP_SUMMARY"; fi
+          exit $fail
       - name: "#print axioms of every Refinement theorem: only propext, Classical.choice, Quot.sound"
         if: always()
         run: |
+          set -o pipefail
           cd "$HOME/aeneas/backends/lean"
           { echo "import V_original.Refinement"; grep -oE "^theorem [A-Za-z_0-9']+" V_original/Refinement.lean | awk '{print "#print axioms FdkRefine." $2}'; } > AxFdk.lean
-          set -o pipefail
-          lake env lean AxFdk.lean 2>&1 | tee "$HOME/out/axioms.log" | tee -a "$GITHUB_STEP_SUMMARY"
-          python3 "$GITHUB_WORKSPACE/verif-inputs/fdk/check_axioms.py" "$HOME/out/axioms.log" "$(grep -cE '^theorem ' V_original/Refinement.lean)"
-      - name: lean4checker re-checks the kernel terms (model, extraction, refinement)
+          arc=0; lake env lean AxFdk.lean > "$HOME/out/axioms.log" 2>&1 || arc=$?
+          tee -a "$GITHUB_STEP_SUMMARY" < "$HOME/out/axioms.log"
+          echo "axioms exit: $arc" | tee -a "$GITHUB_STEP_SUMMARY"
+          crc=0; python3 "$GITHUB_WORKSPACE/verif-inputs/fdk/check_axioms.py" "$HOME/out/axioms.log" "$(grep -cE '^theorem ' V_original/Refinement.lean)" || crc=$?
+          if [ "$arc" != 0 ] || [ "$crc" != 0 ]; then
+            rm -f "$HOME/out/base_proof_ok"; echo "axiom check failed: base_proof_ok removed" | tee -a "$GITHUB_STEP_SUMMARY"; exit 1; fi
+      - name: leanchecker re-checks the kernel terms (the checker shipped in the Lean toolchain)
         if: always()
         run: |
-          cd "$HOME"
-          [ -d lean4checker ] || git clone https://github.com/leanprover/lean4checker
-          cd lean4checker && git checkout "$LEAN4CHECKER_REV" && cp "$HOME/aeneas/backends/lean/lean-toolchain" . && lake build
+          set -euo pipefail
           cd "$HOME/aeneas/backends/lean"
-          for mod in CoreV2 FdkSpec FdkJudge V_original.DosConsent.Funs V_original.DosCore.Funs V_original.Refinement; do
-            lake env "$HOME/lean4checker/.lake/build/bin/lean4checker" "$mod" 2>&1 | tail -3 | tee -a "$GITHUB_STEP_SUMMARY"
-            test "${PIPESTATUS[0]}" = 0
+          # leanprover/lean4checker has no v4.36 tag (run 51165513673: "pathspec 'v4.36.0' did not match");
+          # the 4.36 toolchain ships bin/leanchecker, which replays every constant of a module through
+          # the kernel and exits 1 on a missing module or a rejected declaration.
+          chk="$(lake env lean --print-prefix)/bin/leanchecker"
+          test -x "$chk"
+          lake env lean --version | tee -a "$GITHUB_STEP_SUMMARY"
+          for m in CoreV2 FdkSpec FdkJudge V_original.DosConsent.Funs V_original.DosCore.Funs V_original.Refinement; do
+            rc=0; lake env "$chk" "$m" > "$HOME/out/leanchecker_$m.log" 2>&1 || rc=$?
+            tail -20 "$HOME/out/leanchecker_$m.log"
+            echo "leanchecker $m: exit $rc" | tee -a "$GITHUB_STEP_SUMMARY"
+            test "$rc" = 0
           done
+          # the checker must be able to fail: a module that does not exist is an error
+          if lake env "$chk" No.Such.Module > /dev/null 2>&1; then echo "leanchecker accepts anything" >&2; exit 1; fi
       - name: Every mutant must break the refinement proof (with a valid, sorry-free extraction)
         if: always()
         run: |
+          set -o pipefail
+          set +e   # a failing lake build is the expected outcome for a mutant; never abort the loop
           cd "$HOME/aeneas/backends/lean"
+          # a mutant's failing build proves nothing unless the SAME proof built cleanly on the shipped
+          # code in this run (run 51165513673 reported 9/9 kills while the base proof itself failed)
+          if [ ! -f "$HOME/out/base_proof_ok" ]; then
+            echo "aeneas mutants NOT evaluated: the base proof did not build cleanly (or its axiom check failed) in this run, so a failing mutant build proves nothing" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
           killed=0; n=0
           for m in $(python3 "$GITHUB_WORKSPACE/verif-inputs/fdk/mutate.py" --list); do
             n=$((n+1)); lib="V_$m"
+            # the mutant's Refinement.lean must be the base proof, only renamed (V_original. -> V_m.)
+            if ! diff <(sed "s/^import $lib\./import V_original./" "$lib/Refinement.lean") V_original/Refinement.lean > /dev/null; then
+              echo "aeneas mutant $m: INVALID (its Refinement.lean is not the base proof modulo the library rename)" | tee -a "$GITHUB_STEP_SUMMARY"; continue; fi
             if ! grep -qE "^\| $m \| charon 0 \| aeneas 0 \| sorry 0 \|" "$HOME/out/summary.md"; then
               echo "aeneas mutant $m: INVALID (extraction not clean)" | tee -a "$GITHUB_STEP_SUMMARY"; continue; fi
             if ! lake build "$lib.DosConsent.Funs" "$lib.DosCore.Funs" > "$HOME/out/mut_${m}_funs.log" 2>&1; then
               echo "aeneas mutant $m: INVALID (extraction does not typecheck)" | tee -a "$GITHUB_STEP_SUMMARY"; tail -20 "$HOME/out/mut_${m}_funs.log"; continue; fi
-            if lake build "$lib.Refinement" > "$HOME/out/mut_$m.log" 2>&1; then
-              echo "aeneas mutant $m: proof still builds (SURVIVED)" | tee -a "$GITHUB_STEP_SUMMARY"
-            else
-              killed=$((killed+1)); echo "aeneas mutant $m: KILLED ($(grep -m1 -E 'error' "$HOME/out/mut_$m.log" | cut -c1-200))" | tee -a "$GITHUB_STEP_SUMMARY"
-            fi
+            lake build "$lib.Refinement" > "$HOME/out/mut_$m.log" 2>&1; rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "aeneas mutant $m: proof still builds (SURVIVED)" | tee -a "$GITHUB_STEP_SUMMARY"; continue; fi
+            # a kill counts only if the FIRST error of the build is inside the mutant's own Refinement.lean,
+            # at a line where the base proof (the same file) reported no error in this run
+            first=$(grep -m1 -E "^error|: error" "$HOME/out/mut_$m.log")
+            loc=$(printf '%s\n' "$first" | grep -oE "$lib/Refinement\.lean:[0-9]+:[0-9]+")
+            if [ -z "$loc" ]; then
+              echo "aeneas mutant $m: build failed OUTSIDE its Refinement.lean: INVALID, not a kill ($(printf '%s' "$first" | cut -c1-160))" | tee -a "$GITHUB_STEP_SUMMARY"; continue; fi
+            line=${loc#*:}; line=${line%%:*}
+            if grep -qE "V_original/Refinement\.lean:$line:[0-9]+:.*error|error.*V_original/Refinement\.lean:$line:" "$HOME/out/refinement.log"; then
+              echo "aeneas mutant $m: first error at line $line, where the base proof also fails: INVALID, not a kill" | tee -a "$GITHUB_STEP_SUMMARY"; continue; fi
+            thm=$(head -n "$line" "$lib/Refinement.lean" | grep -E '^(theorem|lemma) ' | tail -1 | awk '{print $2}')
+            killed=$((killed+1))
+            echo "aeneas mutant $m: KILLED at $loc (in \`$thm\`): $(printf '%s' "$first" | cut -c1-160)" | tee -a "$GITHUB_STEP_SUMMARY"
           done
           echo "aeneas mutants killed $killed/$n" | tee -a "$GITHUB_STEP_SUMMARY"
-          test "$killed" = "$n"
+          test "$n" -gt 0 && test "$killed" = "$n"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
