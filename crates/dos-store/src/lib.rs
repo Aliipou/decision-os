@@ -9,6 +9,20 @@
 pub use dos_core::store::{Spend, SpendAt, SpentStore, StoreError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+/// A named crash/fault boundary (DOS-P02). With the test-only `failpoints` feature an
+/// armed point aborts the process or makes the enclosing function return `Unavailable`;
+/// without the feature it expands to nothing.
+macro_rules! fail_point {
+    ($name:literal) => {
+        #[cfg(feature = "failpoints")]
+        {
+            if dos_failpoint::hit($name).is_err() {
+                return Err($crate::StoreError::Unavailable);
+            }
+        }
+    };
+}
+
 mod file;
 mod fsutil;
 mod sqlite;

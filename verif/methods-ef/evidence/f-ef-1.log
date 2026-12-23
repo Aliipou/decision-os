@@ -1,0 +1,31 @@
+﻿cargo :    Compiling dos-lincheck v0.1.0 (D:\dos-wt\methods-ef\crates\dos-lincheck)
+At C:\Users\admin\AppData\Local\Temp\claude\s\061296348558\scratchpad\ef-env.ps1:10 char:25
++ function Invoke-Cargo { cargo +1.96.0-x86_64-pc-windows-gnu @args }
++                         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (   Compiling do...s\dos-lincheck):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+    Finished `test` profile [unoptimized] target(s) in 5.68s
+     Running tests\pep_filesink_compat.rs 
+(D:\dos-target-shared\methodsef\debug\deps\pep_filesink_compat-63fdfab055fed228.exe)
+
+running 1 test
+test pep_over_filesink_grants_a_valid_decision ... FAILED
+
+failures:
+
+---- pep_over_filesink_grants_a_valid_decision stdout ----
+
+thread 'pep_over_filesink_grants_a_valid_decision' (11156) panicked at crates\dos-lincheck\tests\pep_filesink_compat.rs:56:5:
+assertion `left == right` failed: a valid decision must be granted
+  left: Err("audit_unavailable")
+ right: Ok(())
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    pep_over_filesink_grants_a_valid_decision
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+
+error: test failed, to rerun pass `-p dos-lincheck --test pep_filesink_compat`

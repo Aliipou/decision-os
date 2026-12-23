@@ -1,0 +1,30 @@
+[package]
+name = "dos-lincheck"
+version = "0.1.0"
+description = "Decision OS test-only verification harness (verif/methods-ef): linearizability checking of the spent stores (DOS-P01/A05) and the crash/fault-injection matrix (DOS-P02/A06)."
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+dos-core = { path = "../dos-core" }
+dos-store = { path = "../dos-store", features = ["failpoints"] }
+dos-audit = { path = "../dos-audit", features = ["failpoints"] }
+dos-pep = { path = "../dos-pep" }
+dos-failpoint = { path = "../dos-failpoint" }
+rusqlite = { version = "0.43", features = ["bundled"] }
+sha2 = { version = "=0.10.9", default-features = false }
+
+[[test]]
+name = "crash_matrix"
+path = "tests/crash_matrix.rs"
+harness = false
+
+[[test]]
+name = "lin_procs"
+path = "tests/lin_procs.rs"
+harness = false

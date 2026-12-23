@@ -1,0 +1,28 @@
+﻿cargo :    Compiling dos-pep v0.1.0 (D:\dos-wt\methods-ef\crates\dos-pep)
+At C:\Users\admin\AppData\Local\Temp\claude\s\061296348558\scratchpad\ef-env.ps1:10 char:25
++ function Invoke-Cargo { cargo +1.96.0-x86_64-pc-windows-gnu @args }
++                         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (   Compiling do...crates\dos-pep):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+    Finished `release` profile [optimized] target(s) in 15.53s
+     Running tests\loom_pep.rs (D:\dos-target-shared\methodsef\release\deps\loom_pep-078ca0020bb295ee.exe)
+
+running 1 test
+test recheck_at_the_raised_mark ... FAILED
+
+failures:
+
+---- recheck_at_the_raised_mark stdout ----
+
+thread 'recheck_at_the_raised_mark' (19568) panicked at crates\dos-pep\tests\loom_pep.rs:241:13:
+granted with the key lapsed at the mark 5500
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    recheck_at_the_raised_mark
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.02s
+
+error: test failed, to rerun pass `-p dos-pep --test loom_pep`

@@ -479,3 +479,14 @@ Owner items:
   lockout. (3) Accepted: the mark and receipt files are trusted storage with audit-log file
   permissions; the installer sets them (tracked under E-B4). (4) Do E-B4 wiring as the next
   consent task, after the verifier APPROVEs round 2. (5) Accepted as designed.
+
+## F-EF-1 (verif/methods-ef, 2026-12-23): the PEP's intent entry cannot be written to `FileSink`
+
+`dos_pep` writes intent entries with a `kid` field (the decision's key id); `dos_audit::FileSink`
+reserves `kid` for its own signing key and refuses the append (`InvalidInput`), so a `Pep` over
+a real `FileSink` refuses every permitted call as `audit_unavailable` (fail closed; no grant
+possible). Repro: `cargo test -p dos-lincheck --test pep_filesink_compat -- --ignored` (fails).
+Not fixed here: either fix changes an audit entry schema. Options: (a) rename the PEP field to
+`decision_kid` (dos-pep audit entries, any vector or reader of them); (b) FileSink nests caller
+entries instead of merging fields. Recommended: (a), the smaller surface. Details:
+verif/methods-ef/findings.md.

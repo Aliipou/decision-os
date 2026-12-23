@@ -14,6 +14,11 @@ workspace = true
 dos-core = { path = "../dos-core" }
 sha2 = { version = "=0.10.9", default-features = false }
 
+# Model checking of the in-process concurrency (tests/loom_pep.rs), only under
+# RUSTFLAGS="--cfg loom"; never part of a normal build.
+[target.'cfg(loom)'.dependencies]
+loom = "0.7"
+
 [dev-dependencies]
 proptest = "1"
 dos-store = { path = "../dos-store" }

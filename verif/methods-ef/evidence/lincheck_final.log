@@ -1,0 +1,135 @@
+﻿cargo :    Compiling dos-store v0.1.0 (D:\dos-wt\methods-ef\crates\dos-store)
+At C:\Users\admin\AppData\Local\Temp\claude\s\061296348558\scratchpad\ef-env.ps1:10 char:25
++ function Invoke-Cargo { cargo +1.96.0-x86_64-pc-windows-gnu @args }
++                         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (   Compiling do...ates\dos-store):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+   Compiling dos-audit v0.1.0 (D:\dos-wt\methods-ef\crates\dos-audit)
+   Compiling dos-lincheck v0.1.0 (D:\dos-wt\methods-ef\crates\dos-lincheck)
+    Finished `test` profile [unoptimized] target(s) in 19.05s
+     Running unittests src\lib.rs (D:\dos-target-shared\methodsef\debug\deps\dos_lincheck-950901e6922e7960.exe)
+
+running 1 test
+test spec::tests::spend_once_then_replay_then_purge_then_expired ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\crash_matrix.rs (D:\dos-target-shared\methodsef\debug\deps\crash_matrix-8231fdf024e592a2.exe)
+| 1 | file | Spend | `pep.intent.before=abort` | spent []; effects []; alarms 0; mark none ; child: (aborted) | replays: granted, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-1x1 tok-9x1]; alarms 0; mark 12000 ; new requests served: yes | PASS |
+| 2 | file | Spend | `audit.append.before_write=abort@1` | spent []; effects []; alarms 0; mark none ; child: (aborted) | replays: granted, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-1x1 tok-9x1]; alarms 0; mark 12000 ; new requests served: yes | PASS |
+| 3 | file | Spend | `audit.append.after_write=abort@1` | spent []; effects []; alarms 1; mark none ; child: (aborted) | replays: granted, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-1x1 tok-9x1]; alarms 1; mark 12000 ; new requests served: yes | PASS |
+| 4 | file | Spend | `audit.append.after_fsync=abort@1` | spent []; effects []; alarms 1; mark none ; child: (aborted) | replays: granted, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-1x1 tok-9x1]; alarms 1; mark 12000 ; new requests served: yes | PASS |
+| 5 | file | Spend | `audit.append.after_publish=abort@1` | spent []; effects []; alarms 1; mark none ; child: (aborted) | replays: granted, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-1x1 tok-9x1]; alarms 1; mark 12000 ; new requests served: yes | PASS |
+| 6 | file | Spend | `pep.intent.after=abort` | spent []; effects []; alarms 1; mark none ; child: (aborted) | replays: granted, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-1x1 tok-9x1]; alarms 1; mark 12000 ; new requests served: yes | PASS |
+| 7 | file | Spend | `pep.spend.before=abort` | spent []; effects []; alarms 1; mark none ; child: (aborted) | replays: granted, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-1x1 tok-9x1]; alarms 1; mark 12000 ; new requests served: yes | PASS |
+| 8 | file | Spend | `file.clock.tmp_created=abort` | spent []; effects []; alarms 1; mark none ; child: (aborted) | replays: granted, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-1x1 tok-9x1]; alarms 1; mark 12000 ; new requests served: yes | PASS |
+| 9 | file | Spend | `file.clock.tmp_written=abort` | spent []; effects []; alarms 1; mark none ; child: (aborted) | replays: granted, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-1x1 tok-9x1]; alarms 1; mark 12000 ; new requests served: yes | PASS |
+| 10 | file | Spend | `file.clock.before_rename=abort` | spent []; effects []; alarms 1; mark none ; child: (aborted) | replays: granted, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-1x1 tok-9x1]; alarms 1; mark 12000 ; new requests served: yes | PASS |
+| 11 | file | Spend | `file.clock.after_rename=abort` | spent []; effects []; alarms 1; mark 5000 ; child: (aborted) | replays: granted, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-1x1 tok-9x1]; alarms 1; mark 12000 ; new requests served: yes | PASS |
+| 12 | file | Spend | `file.spend_at.after_mark=abort` | spent []; effects []; alarms 1; mark 5000 ; child: (aborted) | replays: granted, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-1x1 tok-9x1]; alarms 1; mark 12000 ; new requests served: yes | PASS |
+| 13 | file | Spend | `file.spend.after_create=abort` | spent [tok-1]; effects []; alarms 1; mark 5000 ; child: (aborted) | replays: already_spent, already_spent, purge=Ok(0), already_spent, fresh=granted ; final: spent [tok-1 tok-9]; effects [tok-9x1]; alarms 1; mark 12000 ; new requests served: yes | PASS |
+| 14 | file | Spend | `file.spend.after_write=abort` | spent [tok-1]; effects []; alarms 1; mark 5000 ; child: (aborted) | replays: already_spent, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-9x1]; alarms 1; mark 12000 ; new requests served: yes | PASS |
+| 15 | file | Spend | `file.spend.after_fsync=abort` | spent [tok-1]; effects []; alarms 1; mark 5000 ; child: (aborted) | replays: already_spent, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-9x1]; alarms 1; mark 12000 ; new requests served: yes | PASS |
+| 16 | file | Spend | `file.spend.after_commit=abort` | spent [tok-1]; effects []; alarms 1; mark 5000 ; child: (aborted) | replays: already_spent, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-9x1]; alarms 1; mark 12000 ; new requests served: yes | PASS |
+| 17 | file | Spend | `pep.spend.after=abort` | spent [tok-1]; effects []; alarms 1; mark 5000 ; child: (aborted) | replays: already_spent, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-9x1]; alarms 1; mark 12000 ; new requests served: yes | PASS |
+| 18 | file | Spend | `pep.effect.before=abort` | spent [tok-1]; effects []; alarms 1; mark 5000 ; child: (aborted) | replays: already_spent, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-9x1]; alarms 1; mark 12000 ; new requests served: yes | PASS |
+| 19 | file | Spend | `pep.effect.after=abort` | spent [tok-1]; effects [tok-1x1]; alarms 1; mark 5000 ; child: (aborted) | replays: already_spent, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-1x1 tok-9x1]; alarms 1; mark 12000 ; new requests served: yes | PASS |
+| 20 | file | Spend | `pep.outcome.before=abort` | spent [tok-1]; effects [tok-1x1]; alarms 1; mark 5000 ; child: (aborted) | replays: already_spent, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-1x1 tok-9x1]; alarms 1; mark 12000 ; new requests served: yes | PASS |
+| 21 | file | Spend | `audit.append.before_write=abort@2` | spent [tok-1]; effects [tok-1x1]; alarms 1; mark 5000 ; child: (aborted) | replays: already_spent, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-1x1 tok-9x1]; alarms 1; mark 12000 ; new requests served: yes | PASS |
+| 22 | file | Spend | `audit.append.after_write=abort@2` | spent [tok-1]; effects [tok-1x1]; alarms 0; mark 5000 ; child: (aborted) | replays: already_spent, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-1x1 tok-9x1]; alarms 0; mark 12000 ; new requests served: yes | PASS |
+| 23 | file | Spend | `audit.append.after_fsync=abort@2` | spent [tok-1]; effects [tok-1x1]; alarms 0; mark 5000 ; child: (aborted) | replays: already_spent, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-1x1 tok-9x1]; alarms 0; mark 12000 ; new requests served: yes | PASS |
+| 24 | file | Spend | `audit.append.after_publish=abort@2` | spent [tok-1]; effects [tok-1x1]; alarms 0; mark 5000 ; child: (aborted) | replays: already_spent, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-1x1 tok-9x1]; alarms 0; mark 12000 ; new requests served: yes | PASS |
+| 25 | file | Spend | `pep.outcome.after=abort` | spent [tok-1]; effects [tok-1x1]; alarms 0; mark 5000 ; child: (aborted) | replays: already_spent, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-1x1 tok-9x1]; alarms 0; mark 12000 ; new requests served: yes | PASS |
+| 26 | file | Purge | `file.clock.tmp_created=abort` | spent [tok-1 tok-2 tok-3]; effects [tok-1x1 tok-2x1 tok-3x1]; alarms 0; mark 5000 ; child: (aborted) | replays: already_spent, already_spent, already_spent, purge=Ok(2), expired, fresh=granted ; final: spent [tok-3 tok-9]; effects [tok-1x1 tok-2x1 tok-3x1 tok-9x1]; alarms 0; mark 12000 ; new requests served: yes | PASS |
+| 27 | file | Purge | `file.clock.tmp_written=abort` | spent [tok-1 tok-2 tok-3]; effects [tok-1x1 tok-2x1 tok-3x1]; alarms 0; mark 5000 ; child: (aborted) | replays: already_spent, already_spent, already_spent, purge=Ok(2), expired, fresh=granted ; final: spent [tok-3 tok-9]; effects [tok-1x1 tok-2x1 tok-3x1 tok-9x1]; alarms 0; mark 12000 ; new requests served: yes | PASS |
+| 28 | file | Purge | `file.clock.before_rename=abort` | spent [tok-1 tok-2 tok-3]; effects [tok-1x1 tok-2x1 tok-3x1]; alarms 0; mark 5000 ; child: (aborted) | replays: already_spent, already_spent, already_spent, purge=Ok(2), expired, fresh=granted ; final: spent [tok-3 tok-9]; effects [tok-1x1 tok-2x1 tok-3x1 tok-9x1]; alarms 0; mark 12000 ; new requests served: yes | PASS |
+| 29 | file | Purge | `file.clock.after_rename=abort` | spent [tok-1 tok-2 tok-3]; effects [tok-1x1 tok-2x1 tok-3x1]; alarms 0; mark 10001 ; child: (aborted) | replays: expired, expired, expired, purge=Ok(2), expired, fresh=granted ; final: spent [tok-3 tok-9]; effects [tok-1x1 tok-2x1 tok-3x1 tok-9x1]; alarms 0; mark 12000 ; new requests served: yes | PASS |
+| 30 | file | Purge | `file.purge.after_mark=abort` | spent [tok-1 tok-2 tok-3]; effects [tok-1x1 tok-2x1 tok-3x1]; alarms 0; mark 10001 ; child: (aborted) | replays: expired, expired, expired, purge=Ok(2), expired, fresh=granted ; final: spent [tok-3 tok-9]; effects [tok-1x1 tok-2x1 tok-3x1 tok-9x1]; alarms 0; mark 12000 ; new requests served: yes | PASS |
+| 31 | file | Purge | `file.purge.after_delete=abort@1` | spent [tok-1 tok-3]; effects [tok-1x1 tok-2x1 tok-3x1]; alarms 0; mark 10001 ; child: (aborted) | replays: expired, expired, expired, purge=Ok(1), expired, fresh=granted ; final: spent [tok-3 tok-9]; effects [tok-1x1 tok-2x1 tok-3x1 tok-9x1]; alarms 0; mark 12000 ; new requests served: yes | PASS |
+| 32 | file | Purge | `file.purge.after_delete=abort@2` | spent [tok-3]; effects [tok-1x1 tok-2x1 tok-3x1]; alarms 0; mark 10001 ; child: (aborted) | replays: expired, expired, expired, purge=Ok(0), expired, fresh=granted ; final: spent [tok-3 tok-9]; effects [tok-1x1 tok-2x1 tok-3x1 tok-9x1]; alarms 0; mark 12000 ; new requests served: yes | PASS |
+| 33 | file | Extend | `file.extend.before_rename=abort` | spent [tok-1]; effects [tok-1x1]; alarms 1; mark 5000 ; child: (aborted) | replays: already_spent, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-1x1 tok-9x1]; alarms 1; mark 12000 ; new requests served: yes | PASS |
+| 34 | file | Spend | `audit.append.after_fsync=error@1` | spent []; effects []; alarms 0; mark none ; child: audit_unavailable | replays: granted, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-1x1 tok-9x1]; alarms 0; mark 12000 ; new requests served: yes | PASS |
+| 35 | file | Spend | `audit.append.after_fsync=error@2` | spent [tok-1]; effects [tok-1x1]; alarms 1; mark 5000 ; child: granted | replays: already_spent, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-1x1 tok-9x1]; alarms 1; mark 12000 ; new requests served: yes | PASS |
+| 36 | file | Spend | `pep.spend.after=error` | spent [tok-1]; effects []; alarms 0; mark 5000 ; child: spent_store_unavailable | replays: already_spent, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-9x1]; alarms 0; mark 12000 ; new requests served: yes | PASS |
+| 37 | file | Spend | `pep.effect.before=error` | spent [tok-1]; effects []; alarms 0; mark 5000 ; child: granted | replays: already_spent, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-9x1]; alarms 0; mark 12000 ; new requests served: yes | PASS |
+| 38 | file | Spend | `file.clock.before_rename=error` | spent []; effects []; alarms 0; mark none ; child: spent_store_unavailable | replays: granted, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-1x1 tok-9x1]; alarms 0; mark 12000 ; new requests served: yes | PASS |
+| 39 | file | Spend | `file.spend.after_write=error` | spent [tok-1]; effects []; alarms 0; mark 5000 ; child: spent_store_unavailable | replays: already_spent, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-9x1]; alarms 0; mark 12000 ; new requests served: yes | PASS |
+| 40 | file | Purge | `file.purge.after_delete=error@1` | spent [tok-1 tok-3]; effects [tok-1x1 tok-2x1 tok-3x1]; alarms 0; mark 10001 ; child: purge Err(Unavailable) | replays: expired, expired, expired, purge=Ok(1), expired, fresh=granted ; final: spent [tok-3 tok-9]; effects [tok-1x1 tok-2x1 tok-3x1 tok-9x1]; alarms 0; mark 12000 ; new requests served: yes | PASS |
+| 41 | file | Purge | `file.clock.before_rename=error` | spent [tok-1 tok-2 tok-3]; effects [tok-1x1 tok-2x1 tok-3x1]; alarms 0; mark 5000 ; child: purge Err(Unavailable) | replays: already_spent, already_spent, already_spent, purge=Ok(2), expired, fresh=granted ; final: spent [tok-3 tok-9]; effects [tok-1x1 tok-2x1 tok-3x1 tok-9x1]; alarms 0; mark 12000 ; new requests served: yes | PASS |
+| 42 | file | Extend | `file.extend.before_rename=error` | spent [tok-1]; effects [tok-1x1]; alarms 0; mark 5000 ; child: spent_store_unavailable | replays: already_spent, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-1x1 tok-9x1]; alarms 0; mark 12000 ; new requests served: yes | PASS |
+| 43 | sqlite | Spend | `pep.intent.before=abort` | spent []; effects []; alarms 0; mark none ; child: (aborted) | replays: granted, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-1x1 tok-9x1]; alarms 0; mark 12000 ; new requests served: yes | PASS |
+| 44 | sqlite | Spend | `audit.append.before_write=abort@1` | spent []; effects []; alarms 0; mark none ; child: (aborted) | replays: granted, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-1x1 tok-9x1]; alarms 0; mark 12000 ; new requests served: yes | PASS |
+| 45 | sqlite | Spend | `audit.append.after_write=abort@1` | spent []; effects []; alarms 1; mark none ; child: (aborted) | replays: granted, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-1x1 tok-9x1]; alarms 1; mark 12000 ; new requests served: yes | PASS |
+| 46 | sqlite | Spend | `audit.append.after_fsync=abort@1` | spent []; effects []; alarms 1; mark none ; child: (aborted) | replays: granted, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-1x1 tok-9x1]; alarms 1; mark 12000 ; new requests served: yes | PASS |
+| 47 | sqlite | Spend | `audit.append.after_publish=abort@1` | spent []; effects []; alarms 1; mark none ; child: (aborted) | replays: granted, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-1x1 tok-9x1]; alarms 1; mark 12000 ; new requests served: yes | PASS |
+| 48 | sqlite | Spend | `pep.intent.after=abort` | spent []; effects []; alarms 1; mark none ; child: (aborted) | replays: granted, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-1x1 tok-9x1]; alarms 1; mark 12000 ; new requests served: yes | PASS |
+| 49 | sqlite | Spend | `pep.spend.before=abort` | spent []; effects []; alarms 1; mark none ; child: (aborted) | replays: granted, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-1x1 tok-9x1]; alarms 1; mark 12000 ; new requests served: yes | PASS |
+| 50 | sqlite | Spend | `sqlite.spend.before_commit=abort` | spent []; effects []; alarms 1; mark none ; child: (aborted) | replays: granted, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-1x1 tok-9x1]; alarms 1; mark 12000 ; new requests served: yes | PASS |
+| 51 | sqlite | Spend | `sqlite.spend.after_commit=abort` | spent [tok-1]; effects []; alarms 1; mark 5000 ; child: (aborted) | replays: already_spent, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-9x1]; alarms 1; mark 12000 ; new requests served: yes | PASS |
+| 52 | sqlite | Spend | `pep.spend.after=abort` | spent [tok-1]; effects []; alarms 1; mark 5000 ; child: (aborted) | replays: already_spent, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-9x1]; alarms 1; mark 12000 ; new requests served: yes | PASS |
+| 53 | sqlite | Spend | `pep.effect.before=abort` | spent [tok-1]; effects []; alarms 1; mark 5000 ; child: (aborted) | replays: already_spent, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-9x1]; alarms 1; mark 12000 ; new requests served: yes | PASS |
+| 54 | sqlite | Spend | `pep.effect.after=abort` | spent [tok-1]; effects [tok-1x1]; alarms 1; mark 5000 ; child: (aborted) | replays: already_spent, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-1x1 tok-9x1]; alarms 1; mark 12000 ; new requests served: yes | PASS |
+| 55 | sqlite | Spend | `pep.outcome.before=abort` | spent [tok-1]; effects [tok-1x1]; alarms 1; mark 5000 ; child: (aborted) | replays: already_spent, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-1x1 tok-9x1]; alarms 1; mark 12000 ; new requests served: yes | PASS |
+| 56 | sqlite | Spend | `audit.append.before_write=abort@2` | spent [tok-1]; effects [tok-1x1]; alarms 1; mark 5000 ; child: (aborted) | replays: already_spent, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-1x1 tok-9x1]; alarms 1; mark 12000 ; new requests served: yes | PASS |
+| 57 | sqlite | Spend | `audit.append.after_write=abort@2` | spent [tok-1]; effects [tok-1x1]; alarms 0; mark 5000 ; child: (aborted) | replays: already_spent, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-1x1 tok-9x1]; alarms 0; mark 12000 ; new requests served: yes | PASS |
+| 58 | sqlite | Spend | `audit.append.after_fsync=abort@2` | spent [tok-1]; effects [tok-1x1]; alarms 0; mark 5000 ; child: (aborted) | replays: already_spent, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-1x1 tok-9x1]; alarms 0; mark 12000 ; new requests served: yes | PASS |
+| 59 | sqlite | Spend | `audit.append.after_publish=abort@2` | spent [tok-1]; effects [tok-1x1]; alarms 0; mark 5000 ; child: (aborted) | replays: already_spent, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-1x1 tok-9x1]; alarms 0; mark 12000 ; new requests served: yes | PASS |
+| 60 | sqlite | Spend | `pep.outcome.after=abort` | spent [tok-1]; effects [tok-1x1]; alarms 0; mark 5000 ; child: (aborted) | replays: already_spent, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-1x1 tok-9x1]; alarms 0; mark 12000 ; new requests served: yes | PASS |
+| 61 | sqlite | Purge | `sqlite.purge.before_commit=abort` | spent [tok-1 tok-2 tok-3]; effects [tok-1x1 tok-2x1 tok-3x1]; alarms 0; mark 5000 ; child: (aborted) | replays: already_spent, already_spent, already_spent, purge=Ok(2), expired, fresh=granted ; final: spent [tok-3 tok-9]; effects [tok-1x1 tok-2x1 tok-3x1 tok-9x1]; alarms 0; mark 12000 ; new requests served: yes | PASS |
+| 62 | sqlite | Purge | `sqlite.purge.after_commit=abort` | spent [tok-3]; effects [tok-1x1 tok-2x1 tok-3x1]; alarms 0; mark 10001 ; child: (aborted) | replays: expired, expired, expired, purge=Ok(0), expired, fresh=granted ; final: spent [tok-3 tok-9]; effects [tok-1x1 tok-2x1 tok-3x1 tok-9x1]; alarms 0; mark 12000 ; new requests served: yes | PASS |
+| 63 | sqlite | Spend | `audit.append.after_fsync=error@1` | spent []; effects []; alarms 0; mark none ; child: audit_unavailable | replays: granted, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-1x1 tok-9x1]; alarms 0; mark 12000 ; new requests served: yes | PASS |
+| 64 | sqlite | Spend | `audit.append.after_fsync=error@2` | spent [tok-1]; effects [tok-1x1]; alarms 1; mark 5000 ; child: granted | replays: already_spent, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-1x1 tok-9x1]; alarms 1; mark 12000 ; new requests served: yes | PASS |
+| 65 | sqlite | Spend | `pep.spend.after=error` | spent [tok-1]; effects []; alarms 0; mark 5000 ; child: spent_store_unavailable | replays: already_spent, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-9x1]; alarms 0; mark 12000 ; new requests served: yes | PASS |
+| 66 | sqlite | Spend | `pep.effect.before=error` | spent [tok-1]; effects []; alarms 0; mark 5000 ; child: granted | replays: already_spent, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-9x1]; alarms 0; mark 12000 ; new requests served: yes | PASS |
+| 67 | sqlite | Spend | `sqlite.spend.before_commit=error` | spent []; effects []; alarms 0; mark none ; child: spent_store_unavailable | replays: granted, already_spent, purge=Ok(1), expired, fresh=granted ; final: spent [tok-9]; effects [tok-1x1 tok-9x1]; alarms 0; mark 12000 ; new requests served: yes | PASS |
+| 68 | sqlite | Purge | `sqlite.purge.before_commit=error` | spent [tok-1 tok-2 tok-3]; effects [tok-1x1 tok-2x1 tok-3x1]; alarms 0; mark 5000 ; child: purge Err(Unavailable) | replays: already_spent, already_spent, already_spent, purge=Ok(2), expired, fresh=granted ; final: spent [tok-3 tok-9]; effects [tok-1x1 tok-2x1 tok-3x1 tok-9x1]; alarms 0; mark 12000 ; new requests served: yes | PASS |
+crash_matrix: 68 rows, 0 failing
+     Running tests\lin_procs.rs (D:\dos-target-shared\methodsef\debug\deps\lin_procs-bf7f0a3e31443b80.exe)
+LIN-PROC-EVIDENCE backend=file rounds=4 processes_per_round=4(+1 restart) ops=480 pending_after_kill=4 first=9
+LIN-PROC-EVIDENCE backend=sqlite rounds=4 processes_per_round=4(+1 restart) ops=465 pending_after_kill=4 first=11
+lin_procs: ok
+     Running tests\linearizability.rs (D:\dos-target-shared\methodsef\debug\deps\linearizability-3475c648850a45fe.exe)
+
+running 8 tests
+SELFTEST-HAND 10 hand-made histories classified as expected
+test self_test_hand_made_histories ... ok
+SELFTEST-CTS first rejection (seed 0):
+NOT LINEARIZABLE: longest prefix 4 of 146 ops; spec state after it: State { mark: Some(1015), spent: {0: 1150} }
+  blocked #3 client 5 SpendAt { token: 0, exp: 1150, now: 1124 } recorded Some((22, Spend { first: true, high_water: 1124 })), spec says Spend { first: false, high_water: 1124 }
+  blocked #5 client 3 SpendAt { token: 1, exp: 1300, now: 940 } recorded Some((19, Spend { first: true, high_water: 1124 })), spec says Spend { first: true, high_water: 1015 }
+  blocked #6 client 2 HighWater recorded Some((11, Mark(Some(1124)))), spec says Mark(Some(1015))
+  blocked #7 client 1 SpendAt { token: 0, exp: 1150, now: 916 } recorded Some((26, Spend { first: true, high_water: 1124 })), spec says Spend { first: false, high_water: 1015 }
+
+SELFTEST-CTS histories=40 rejected=40 double_first=40
+test self_test_check_then_set_store_is_rejected ... ok
+LIN-EVIDENCE backend=model fixed_exp=true histories=12 ops=1342 first=48 expired_refusals=525 purged=44 unavailable=0 verdict=all-linearizable
+LIN-EVIDENCE backend=model fixed_exp=false histories=12 ops=1356 first=47 expired_refusals=482 purged=30 unavailable=0 verdict=all-linearizable
+test self_test_model_store_is_accepted ... ok
+SELFTEST-MARK histories=40 rejected=40
+test self_test_lost_mark_raise_is_rejected ... ok
+LIN-EVIDENCE backend=file fixed_exp=true histories=12 ops=1342 first=46 expired_refusals=732 purged=42 unavailable=0 verdict=all-linearizable
+test file_store_histories_are_linearizable ... ok
+LIN-EVIDENCE backend=file fixed_exp=false histories=12 ops=1356 first=47 expired_refusals=666 purged=33 unavailable=0 verdict=all-linearizable
+test file_store_histories_with_extends_are_linearizable ... ok
+LIN-EVIDENCE backend=sqlite fixed_exp=true histories=12 ops=1342 first=41 expired_refusals=729 purged=37 unavailable=0 verdict=all-linearizable
+test sqlite_store_histories_are_linearizable ... ok
+LIN-EVIDENCE backend=sqlite fixed_exp=false histories=12 ops=1356 first=45 expired_refusals=678 purged=29 unavailable=0 verdict=all-linearizable
+test sqlite_store_histories_with_extends_are_linearizable ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.44s
+
+     Running tests\pep_filesink_compat.rs 
+(D:\dos-target-shared\methodsef\debug\deps\pep_filesink_compat-63fdfab055fed228.exe)
+
+running 1 test
+test pep_over_filesink_grants_a_valid_decision ... ignored, F-EF-1 open: PEP intent field `kid` is reserved by FileSink
+
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests dos_lincheck
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
