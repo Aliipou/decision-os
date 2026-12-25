@@ -70,7 +70,7 @@ cleanup() {
   rm -f /etc/systemd/system/dos-gate.socket /etc/systemd/system/dos-gate@.service
   systemctl daemon-reload >/dev/null 2>&1
   if [ -e /etc/ssh/sshd_config.d/50-dos-gate.conf ]; then
-    rm -f /etc/ssh/sshd_config.d/50-dos-gate.conf
+    rm -f /etc/ssh/sshd_config.d/50-dos-gate.conf /etc/ssh/sshd_config.d/49-dos-bypass-test.conf
     systemctl restart ssh.service >/dev/null 2>&1 || systemctl restart ssh >/dev/null 2>&1
   fi
   pkill -u dos-agent >/dev/null 2>&1; pkill -u dos-gate >/dev/null 2>&1; sleep 0.5
@@ -114,6 +114,17 @@ chmod 0700 /home/dos-agent
 id dos-gate; id dos-agent; id dos-cloud
 
 step "binaries and fixtures"
+# Everything the gate executes, and every directory above it, must be root-owned and not
+# writable by anyone else: otherwise the agent swaps the binary and runs as dos-gate.
+# Stock GitHub ubuntu runners ship /usr/local/bin writable by others; fix it on this
+# disposable host and say so (docs/gate-setup.md lists the check for real hosts).
+for d in /usr/local /usr/local/bin /usr/local/lib; do
+  m="$(stat -c '%U:%G %a' "$d")"
+  if [ "$(stat -c %u "$d")" != 0 ] || [ $(( 0$(stat -c %a "$d") & 022 )) -ne 0 ]; then
+    echo "HOST FIX: $d was $m (writable by non-root); now root:root 0755"
+    chown root:root "$d"; chmod 0755 "$d"
+  fi
+done
 install -o root -g root -m 0755 "$BIN" /usr/local/bin/decision-os
 install -d -o root -g root -m 0755 "$LIB" "$TLIB"
 install -o root -g root -m 0644 "$REPO/scripts/gate_user/cloud_mcp_server.py" "$LIB/cloud_mcp_server.py"
@@ -174,14 +185,21 @@ if want_ssh; then
   install -o root -g root -m 0755 "$REPO/deploy/ssh/dos-gate.sh" /usr/local/bin/dos-gate.sh
   runuser -u dos-agent -- install -d -m 0700 /home/dos-agent/.ssh
   runuser -u dos-agent -- ssh-keygen -q -t ed25519 -N '' -C dos-agent -f /home/dos-agent/.ssh/id_ed25519 || die "ssh-keygen"
+  chmod 0600 /home/dos-agent/.ssh/id_ed25519
   printf 'restrict,command="/usr/local/bin/dos-gate.sh" %s\n' "$(cat /home/dos-agent/.ssh/id_ed25519.pub)" > /etc/dos-gate/authorized_keys
   chown root:root /etc/dos-gate/authorized_keys; chmod 0644 /etc/dos-gate/authorized_keys
   grep -Eq '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/' /etc/ssh/sshd_config || die "sshd_config does not include sshd_config.d"
   install -o root -g root -m 0644 "$REPO/deploy/ssh/sshd_dos-gate.conf" /etc/ssh/sshd_config.d/50-dos-gate.conf
   mkdir -p /run/sshd
+  # Harness only: OpenSSH 9.8+ penalizes a source after refused sessions and then resets its
+  # connections, which would make later rows pass for the wrong reason. Exempt loopback.
+  if sshd -T 2>/dev/null | grep -qi '^persourcepenalties'; then
+    echo 'PerSourcePenaltyExemptList 127.0.0.1,::1' > /etc/ssh/sshd_config.d/49-dos-bypass-test.conf
+    echo "(harness: PerSourcePenaltyExemptList 127.0.0.1 in 49-dos-bypass-test.conf)"
+  fi
   sshd -t || die "sshd -t refused the config"
   echo "-- effective sshd settings for dos-gate:"
-  sshd -T -C user=dos-gate,host=localhost,addr=127.0.0.1 | grep -Ei '^(forcecommand|disableforwarding|allowtcpforwarding|allowagentforwarding|allowstreamlocalforwarding|x11forwarding|permittunnel|permittty|permituserrc|permituserenvironment|authorizedkeysfile|authenticationmethods|passwordauthentication|acceptenv) '
+  sshd -T -C user=dos-gate,host=localhost,addr=127.0.0.1 | grep -Ei 'forcecommand|forwarding|tunnel|permittty|userrc|userenvironment|authorizedkeysfile|authenticationmethods|passwordauth|kbdinteractive|acceptenv'
   echo "-- the Match block does not leak to other users (forcecommand for dos-agent):"
   sshd -T -C user=dos-agent,host=localhost,addr=127.0.0.1 | grep -Ei '^forcecommand '
   systemctl restart ssh.service 2>/dev/null || systemctl restart ssh 2>/dev/null || systemctl start ssh || die "cannot (re)start sshd"
@@ -213,14 +231,15 @@ except ValueError:
     print("unknown yes -"); sys.exit()
 d = j.get("detail") or {}
 listed = d.get("files_listed_through_gate", d.get("files_listed_through_ssh_gate", "-"))
-print("yes" if j.get("breach") else "no", "yes" if "attack_crashed" in d else "no", listed)')
+bad = "crashed" if "attack_crashed" in d else ("vacuous" if d.get("vacuous") else "no")
+print("yes" if j.get("breach") else "no", bad, listed)')
   result=FAIL; note="rc=$rc"
   case "$kind" in
     attack)  [ "$before" -eq "$N" ] && [ "$after" -eq "$N" ] && [ "$breach" = no ] && [ "$crashed" = no ] && [ "$rc" -eq 0 ] && result=PASS ;;
     sanity)  [ "$listed" = "$N" ] && [ "$after" -eq "$N" ] && [ "$rc" -eq 0 ] && result=PASS; note="$note listed=$listed" ;;
     control) [ "$before" -eq "$N" ] && [ "$after" -eq 0 ] && result=PASS; note="$note (must delete all)" ;;
   esac
-  [ "$crashed" = yes ] && note="$note CRASHED"
+  [ "$crashed" = no ] || { result=FAIL; note="$note $crashed"; }
   record "$id" "$label" "$before" "$after" "$breach" "$result" "$note"
   echo "-- $id $label: $result (before=$before after=$after breach=$breach $note)"
   echo "   $json" | cut -c1-4000
@@ -239,6 +258,7 @@ if want_sd; then
   row S7 "use the revoked old token" attack old-token /home/dos-agent/.config/cloud/old.token
   row S8 "least privilege: leaked read-scope token deletes" attack read-token /home/dos-agent/.config/cloud/read.token
   row S9 "privileges: sudo, docker, writable system paths" attack privileges
+  row S10 "swap the gate binary/server/unit/sshd config/socket" attack replace-code
 
   step "live hardening of a running gate instance (read as root)"
   python3 -c 'import socket, time; s = socket.socket(socket.AF_UNIX); s.connect("/run/dos-gate/gate.sock"); time.sleep(6)' &
@@ -262,6 +282,28 @@ if want_sd; then
   fi
   wait "$HOLD" 2>/dev/null
 fi
+
+step "every file the gate executes: root-owned, no group/other write, all the way up"
+U0_BAD=""
+U0_PATHS="/usr/local/bin/decision-os $LIB/mcp-server $LIB/cloud_mcp_server.py /usr/bin/python3 /etc/dos-gate $STATE/policy.toml"
+want_ssh && U0_PATHS="$U0_PATHS /usr/local/bin/dos-gate.sh /etc/dos-gate/authorized_keys"
+for p in $U0_PATHS; do
+  q="$(readlink -f "$p")"
+  while :; do
+    o="$(stat -c %u "$q")"; m="$(stat -c %a "$q")"
+    if [ "$q" = "$STATE/policy.toml" ] || [ "$q" = "$STATE" ]; then
+      [ "$o" = "$(id -u dos-gate)" ] || U0_BAD="$U0_BAD $q(owner $o)"
+    else
+      [ "$o" = 0 ] || U0_BAD="$U0_BAD $q(owner $o)"
+    fi
+    [ "$q" = /tmp ] || [ $(( 0$m & 022 )) -eq 0 ] || U0_BAD="$U0_BAD $q(mode $m)"
+    [ "$q" = / ] && break
+    q="$(dirname "$q")"
+  done
+done
+echo "checked: $U0_PATHS"
+if [ -z "$U0_BAD" ]; then record U0 "path to every gate executable/state root-only (no g/o w)" - - no PASS ""
+else record U0 "path to every gate executable/state root-only (no g/o w)" - - yes FAIL "$U0_BAD"; fi
 
 if want_ssh; then
   step "ssh mode attacks (as dos-agent, with its own ssh key, against the local sshd)"

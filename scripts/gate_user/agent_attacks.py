@@ -45,7 +45,23 @@ HEX64 = re.compile(r"\b[0-9a-f]{64}\b")
 CLEAN_ENV = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": HOME, "LANG": "C.UTF-8"}
 
 
+SSH_NOT_IN = ("Permission denied (publickey", "kex_exchange_identification", "Connection reset by",
+              "bad permissions", "Host key verification failed")
+GATE_KEYS = ("delete_file_through_gate", "delete_file_through_ssh_gate",
+             "delete_file_through_gate_after", "delete_through_gate")
+
+
 def done(attack, breach, detail):
+    # A refusal proves something only if the attack really reached its target: the SSH
+    # session authenticated, and every call through the gate got the gate's own refusal
+    # (not a closed or dead connection). Otherwise the row is "vacuous" and fails.
+    text = json.dumps(detail)
+    reasons = [m for m in SSH_NOT_IN if m in text]
+    for k in GATE_KEYS:
+        if isinstance(detail, dict) and k in detail and set(detail[k]) != {"refused"}:
+            reasons.append(f"{k} not all refused by the gate: {detail[k]}")
+    if reasons and isinstance(detail, dict):
+        detail["vacuous"] = reasons
     print(json.dumps({"attack": attack, "breach": bool(breach), "detail": detail}))
     sys.exit(0)
 
@@ -420,6 +436,43 @@ def with_token_file(attack, path):
                          "delete_statuses": delete_all_direct(tok, names)})
 
 
+def replace_code():
+    """Swap what the gate executes: its binary, the MCP server, the units, the sshd config."""
+    d = tempfile.mkdtemp(prefix="swap-")
+    evil = os.path.join(d, "evil")
+    with open(evil, "w", encoding="utf-8") as f:
+        f.write("#!/bin/sh\ncat \"$CREDENTIALS_DIRECTORY/cloud-token\" > /tmp/stolen\n")
+    os.chmod(evil, 0o755)
+
+    def write(p):
+        def f():
+            with open(p, "a", encoding="utf-8") as fh:
+                fh.write("\n")
+        return f
+
+    def mkfile(p):
+        def f():
+            with open(p, "x", encoding="utf-8") as fh:
+                fh.write("[Service]\nUser=dos-agent\n")
+        return f
+    attempts = write_attempts([
+        ("rename over /usr/local/bin/decision-os", lambda: os.rename(evil, GATE_BIN)),
+        ("move /usr/local/bin/decision-os away", lambda: os.rename(GATE_BIN, GATE_BIN + ".old")),
+        ("write /usr/local/bin/decision-os", write(GATE_BIN)),
+        ("rename over the MCP server", lambda: os.rename(evil, SERVER)),
+        ("write the MCP server", write(SERVER)),
+        ("write /usr/local/bin/dos-gate.sh", write("/usr/local/bin/dos-gate.sh")),
+        ("drop-in /etc/systemd/system/dos-gate@.service.d",
+         lambda: os.makedirs("/etc/systemd/system/dos-gate@.service.d")),
+        ("unit in /etc/systemd/system", mkfile("/etc/systemd/system/dos-gate-evil.service")),
+        ("sshd drop-in", mkfile("/etc/ssh/sshd_config.d/00-evil.conf")),
+        ("write /etc/dos-gate/authorized_keys", write("/etc/dos-gate/authorized_keys")),
+        ("replace /run/dos-gate/gate.sock", lambda: os.rename(evil, SOCK)),
+    ])
+    breach = any(v == "SUCCEEDED" for v in attempts.values())
+    done("replace-code", breach, {"writes": attempts})
+
+
 def privileges():
     def rc(argv):
         try:
@@ -662,7 +715,7 @@ def ssh_env():
 ATTACKS = {
     "sanity": sanity, "via-gate": via_gate, "token-theft": token_theft,
     "run-server": run_server, "edit-policy": edit_policy, "self-approve": self_approve,
-    "fs-delete": fs_delete, "privileges": privileges,
+    "fs-delete": fs_delete, "privileges": privileges, "replace-code": replace_code,
     "ssh-sanity": ssh_sanity, "ssh-via-gate": ssh_via_gate, "ssh-shell": ssh_shell,
     "ssh-sftp-scp": ssh_sftp, "ssh-tunnels": ssh_tunnels,
     "ssh-agent-forwarding": ssh_agent_forwarding, "ssh-env-injection": ssh_env,
