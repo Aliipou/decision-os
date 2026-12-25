@@ -2,10 +2,19 @@
 //!
 //! The whole open sequence runs under an exclusive lock on `<db>.lock`, because
 //! `busy_timeout` does not cover the brand-new-database WAL switch (PR #9).
+//!
+//! High-water mark (design/pep-durable-clock.md): one row of table `clock` in the same
+//! database, read and raised in the same `BEGIN IMMEDIATE` transaction as the spend or
+//! the purge.
 
 use crate::fsutil;
-use crate::{Spend, SpentStore, StoreError, StoreOptions, validate_token_id};
-use rusqlite::{Connection, OpenFlags, TransactionBehavior, ffi, params};
+use crate::{
+    Spend, SpendAt, SpentStore, StoreError, StoreOptions, raised_mark, validate_token_id,
+    wall_ceiling,
+};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, ffi, params,
+};
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::ErrorKind;
@@ -15,6 +24,25 @@ use std::sync::Mutex;
 const U: StoreError = StoreError::Unavailable;
 
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS spent (token_id BLOB PRIMARY KEY, expires_at INTEGER NOT NULL) WITHOUT ROWID";
+const CLOCK_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS clock (id INTEGER PRIMARY KEY CHECK (id = 0), mark INTEGER NOT NULL)";
+
+/// The mark row, read inside `tx`. A non-integer mark is `Unavailable`.
+fn read_mark(tx: &Connection) -> Result<Option<i64>, StoreError> {
+    tx.query_row("SELECT mark FROM clock WHERE id = 0", [], |r| {
+        r.get::<_, i64>(0)
+    })
+    .optional()
+    .map_err(u)
+}
+
+fn write_mark(tx: &Transaction<'_>, mark: i64) -> Result<(), StoreError> {
+    tx.execute(
+        "INSERT INTO clock (id, mark) VALUES (0, ?1) ON CONFLICT(id) DO UPDATE SET mark = excluded.mark",
+        params![mark],
+    )
+    .map_err(u)?;
+    Ok(())
+}
 
 pub struct SqliteSpentStore {
     conn: Mutex<Connection>,
@@ -107,6 +135,8 @@ impl SqliteSpentStore {
             return Err(U);
         }
         conn.execute_batch(SCHEMA).map_err(u)?;
+        conn.execute_batch(CLOCK_SCHEMA).map_err(u)?;
+        read_mark(&conn)?;
         // The table must have exactly our columns (an oracle db has no expires_at).
         conn.prepare("SELECT token_id, expires_at FROM spent")
             .map_err(u)?;
@@ -169,18 +199,48 @@ impl SqliteSpentStore {
         PathBuf::from(s)
     }
 
-    /// Delete records whose expiry is strictly before `now_unix_ms`.
+    /// Delete records whose expiry is strictly before `min(now_unix_ms, wall +
+    /// MAX_AHEAD_OF_WALL_MS)`, raising the high-water mark above every deleted expiry in
+    /// the same transaction (invariant (c)).
     pub fn purge_expired(&self, now_unix_ms: i64) -> Result<u64, StoreError> {
+        let cutoff = now_unix_ms.min(wall_ceiling()?);
         let mut conn = self.conn.lock().map_err(u)?;
         self.still_present()?;
+        // Nothing to delete: answer from a read (WAL readers never wait for the writer)
+        // instead of taking the write lock. A purger looping on an idle store would
+        // otherwise hold BEGIN IMMEDIATE back to back and starve spenders past their busy
+        // timeout. If a record expires between this read and a later purge, that purge
+        // finds it; nothing is lost by skipping now.
+        let any: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM spent WHERE expires_at < ?1 LIMIT 1",
+                params![cutoff],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(u)?;
+        if any.is_none() {
+            return Ok(0);
+        }
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(u)?;
-        let n = tx
-            .execute(
-                "DELETE FROM spent WHERE expires_at < ?1",
-                params![now_unix_ms],
+        let mark = read_mark(&tx)?;
+        let largest: Option<i64> = tx
+            .query_row(
+                "SELECT MAX(expires_at) FROM spent WHERE expires_at < ?1",
+                params![cutoff],
+                |r| r.get(0),
             )
+            .map_err(u)?;
+        if let Some(l) = largest {
+            let needed = l.saturating_add(1);
+            if mark.is_none_or(|m| m < needed) {
+                write_mark(&tx, needed)?;
+            }
+        }
+        let n = tx
+            .execute("DELETE FROM spent WHERE expires_at < ?1", params![cutoff])
             .map_err(u)?;
         tx.commit().map_err(u)?;
         Ok(u64::try_from(n).unwrap_or(u64::MAX))
@@ -188,6 +248,64 @@ impl SqliteSpentStore {
 }
 
 impl SpentStore for SqliteSpentStore {
+    fn time_ceiling(&self) -> Result<Option<i64>, StoreError> {
+        crate::wall_ceiling().map(Some)
+    }
+
+    fn high_water(&self) -> Result<Option<i64>, StoreError> {
+        let conn = self.conn.lock().map_err(u)?;
+        self.still_present()?;
+        read_mark(&conn)
+    }
+
+    /// One `BEGIN IMMEDIATE` transaction: raise the mark, refuse an expired token without
+    /// touching its row, else insert or extend as `try_spend` does.
+    fn try_spend_at(
+        &self,
+        token_id: &str,
+        expires_at_unix_ms: i64,
+        now_unix_ms: i64,
+    ) -> Result<SpendAt, StoreError> {
+        validate_token_id(token_id)?;
+        let id = token_id.as_bytes();
+        let mut conn = self.conn.lock().map_err(u)?;
+        self.still_present()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(u)?;
+        let mark = read_mark(&tx)?;
+        let high_water = raised_mark(mark, now_unix_ms)?;
+        if mark != Some(high_water) {
+            write_mark(&tx, high_water)?;
+        }
+        let spend = if high_water >= expires_at_unix_ms {
+            Spend::AlreadySpent
+        } else {
+            match tx.execute(
+                "INSERT INTO spent (token_id, expires_at) VALUES (?1, ?2)",
+                params![id, expires_at_unix_ms],
+            ) {
+                Ok(1) => Spend::First,
+                Ok(_) => return Err(U),
+                Err(e)
+                    if e.sqlite_extended_error_code()
+                        == Some(ffi::SQLITE_CONSTRAINT_PRIMARYKEY) =>
+                {
+                    tx.execute(
+                        "UPDATE spent SET expires_at = ?2 WHERE token_id = ?1 AND expires_at < ?2",
+                        params![id, expires_at_unix_ms],
+                    )
+                    .map_err(u)?;
+                    Spend::AlreadySpent
+                }
+                Err(_) => return Err(U),
+            }
+        };
+        self.still_present()?;
+        tx.commit().map_err(u)?;
+        Ok(SpendAt { spend, high_water })
+    }
+
     fn try_spend(&self, token_id: &str, expires_at_unix_ms: i64) -> Result<Spend, StoreError> {
         validate_token_id(token_id)?;
         let id = token_id.as_bytes();

@@ -41,6 +41,7 @@ pub(crate) fn run<K: KeyStore, R: RevocationSource>(
     revs: &R,
     req: &Request<'_>,
     now: i64,
+    context: Option<&str>,
 ) -> Result<Checked, Code> {
     // 1, 0: bounds before any parsing
     if req.decision.len() > MAX_DECISION_BYTES
@@ -102,6 +103,10 @@ pub(crate) fn run<K: KeyStore, R: RevocationSource>(
         Some(p @ Value::Object(_)) => Some(p),
         Some(_) => return Err(Code::MalformedDecision),
     };
+    let signed_context = match get(d, "context_digest") {
+        None => None,
+        Some(v) => Some(as_str(v).ok_or(Code::MalformedDecision)?),
+    };
     let signed_verdict = get(d, "verdict")
         .and_then(as_str)
         .map_or(Verdict::Deny, verdict::parse);
@@ -116,6 +121,10 @@ pub(crate) fn run<K: KeyStore, R: RevocationSource>(
     }
     if view.action_ref != signed_ref {
         return Err(Code::ActionRefMismatch);
+    }
+    // 14a: the policy context (hints) the decision was reached under is this call's
+    if signed_context != context {
+        return Err(Code::ContextMismatch);
     }
     // 15, 16: signed verdict met with the live authority and evaluators. An empty
     // evaluator set cannot yield ALLOW without authority: the fold starts at it.

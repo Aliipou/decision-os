@@ -17,5 +17,5 @@ pub use entry::GENESIS;
 pub use sink::FileSink;
 pub use verify::{
     Verified, VerifyError, VerifyErrorKind, VerifyOptions, verify_bytes, verify_file,
-    verify_file_with_anchor_file,
+    verify_file_locked, verify_file_with_anchor_file, verify_file_with_anchor_file_locked,
 };

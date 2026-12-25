@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 00162072c51d355bb018c1095bf2d9dfc72cb263129223917fef3e16c4873b50 # shrinks to s = 0, r = 1
+cc 2d3c1ad88a698ba474f07958ce469f27f6206afb2058fa32ca846e81e691ce0d # shrinks to p = Object([("a", String("𛰀"))]), k = "description", v = ""

@@ -53,16 +53,44 @@ pub fn record_path(dir: &Path, id: &str) -> Option<PathBuf> {
     valid_id(id).then(|| dir.join(format!("{id}.json")))
 }
 
+/// Whether a failed open or rename is a transient Windows sharing conflict (another process,
+/// such as a virus scanner or a concurrent reader, holds the file for a moment).
+fn transient(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::PermissionDenied || matches!(e.raw_os_error(), Some(32 | 33))
+}
+
+/// How long a transient sharing conflict is retried before the error is returned.
+const SHARING_RETRY: std::time::Duration = std::time::Duration::from_secs(2);
+
 fn write_atomic(path: &Path, v: &Value) -> std::io::Result<()> {
     use std::io::Write as _;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    // One temp name per write (process and counter), so two writers never share it.
     let mut tmp = path.as_os_str().to_os_string();
-    tmp.push(format!(".{}.tmp", std::process::id()));
+    tmp.push(format!(
+        ".{}.{}.tmp",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
     let tmp = PathBuf::from(tmp);
     let mut f = std::fs::File::create(&tmp)?;
     f.write_all(v.to_string().as_bytes())?;
     f.sync_all()?;
     drop(f);
-    std::fs::rename(&tmp, path)
+    let deadline = std::time::Instant::now() + SHARING_RETRY;
+    loop {
+        match std::fs::rename(&tmp, path) {
+            Ok(()) => return Ok(()),
+            Err(e) if transient(&e) && std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(e);
+            }
+        }
+    }
 }
 
 /// Reads a record: only a regular file (not a FIFO or device someone planted) of at most
@@ -150,6 +178,30 @@ pub fn pending(dir: &Path) -> Vec<Pending> {
     out.sort_by(|a, b| (a.created_unix, &a.id).cmp(&(b.created_unix, &b.id)));
     out.truncate(MAX_LISTED);
     out
+}
+
+/// The record for `id` if a human resolved it as `approved` (and its `id` member is `id`);
+/// `None` for a missing, unreadable, pending, denied or mismatched record.
+pub fn approved(dir: &Path, id: &str) -> Option<Pending> {
+    let v = read(&record_path(dir, id)?)?;
+    let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
+    if s("state").as_deref() != Some("approved") || s("id").as_deref() != Some(id) {
+        return None;
+    }
+    Some(Pending {
+        id: id.to_owned(),
+        server: s("server")?,
+        tool: s("tool")?,
+        reason: s("reason").unwrap_or_default(),
+        created_unix: v.get("created_unix").and_then(Value::as_u64)?,
+    })
+}
+
+/// Removes the record for `id` (best effort; an invalid id names no file).
+pub fn remove(dir: &Path, id: &str) {
+    if let Some(p) = record_path(dir, id) {
+        let _ = std::fs::remove_file(p);
+    }
 }
 
 /// Sets a pending record to approved or denied and returns its `(server, tool)`; `None` if

@@ -1,0 +1,18 @@
+[package]
+name = "dos-kernel"
+version = "0.1.0"
+description = "Decision OS kernel: builds the action for a gateway call and signs a decision only when the composed verdict permits. No I/O, no clock."
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+dos-core = { path = "../dos-core" }
+
+[dev-dependencies]
+dos-pep = { path = "../dos-pep" }
+proptest = "1"

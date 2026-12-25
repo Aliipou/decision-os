@@ -1,0 +1,717 @@
+/-! # Discharge of the stack obligations by the existing Decision OS models
+
+Everything above this point in the generated `Discharge.lean` is copied verbatim by
+`formal/stack/assemble.py` from (decision-os, commit recorded in the generated header):
+  formal/stack/Stack.lean, formal/core-v2/CoreV2.lean, formal/authority/Authority.lean,
+  formal/pep/Pep.lean, formal/pep/PepDurable.lean, formal/audit/Audit.lean.
+No existing proof is rewritten. New lemmas below are marked NEW.
+
+A discharge here is a MODEL proof: it shows the model of a layer meets the stack obligation.
+It is not a proof about the Rust code (IMPLEMENTATION_REFINED stays false until F3).
+-/
+
+namespace StackDischarge
+
+open Stack
+
+/-! ## Verdict lattice: Stack.Verdict and Pep.Verdict are the same lattice -/
+
+def toPep : Stack.Verdict → Pep.Verdict
+  | .allow => .allow | .limit => .limit | .contain => .contain | .defer => .defer | .deny => .deny
+
+def ofPep : Pep.Verdict → Stack.Verdict
+  | .allow => .allow | .limit => .limit | .contain => .contain | .defer => .defer | .deny => .deny
+
+theorem ofPep_toPep (v : Stack.Verdict) : ofPep (toPep v) = v := by cases v <;> rfl
+theorem toPep_ofPep (v : Pep.Verdict) : toPep (ofPep v) = v := by cases v <;> rfl
+
+theorem toPep_permitting (v : Stack.Verdict) : Pep.permitting (toPep v) = Stack.permitting v := by
+  cases v <;> rfl
+
+/-! ## FDK / legitimacy: CoreV2 (spec/formal-core-v2.md) -/
+
+def ofOutcome : CoreV2.Outcome → Stack.Verdict
+  | .allow => .allow
+  | .deny _ => .deny
+  | .defer _ => .defer
+
+/-- The stack specification read off a CoreV2 fact base: the owner of a resource is the first
+    title for it; consent is CoreV2's `ValidConsent`; the fingerprint is the action id (the id
+    CoreV2 consents bind to). -/
+def coreSpec (db : CoreV2.DB) : Spec where
+  Act := CoreV2.Action
+  fp := fun a => a.id
+  principal := fun a => a.principal
+  res := fun a => a.res
+  right := fun a => a.op
+  owner := fun r => (db.titles.find? (fun t => t.1 == r)).map Prod.snd
+  Consents := fun p a => CoreV2.ValidConsent db p a
+
+/-- The FDK layer as the model has it: CoreV2 `evaluate`, failing closed on any fault. -/
+def coreFdk (db : CoreV2.DB) (a : CoreV2.Action) (f : Fault) : Stack.Verdict :=
+  if f = .none then ofOutcome (CoreV2.evaluate db a) else .deny
+
+/-- DISCHARGED (model): FdkOblig, from `CoreV2.evaluate_allow_iff`. -/
+theorem fdk_core_oblig (db : CoreV2.DB) : FdkOblig (coreSpec db) (coreFdk db) := by
+  intro a h
+  have he : CoreV2.evaluate db a = .allow := by
+    simp only [coreFdk, if_pos rfl] at h
+    cases hc : CoreV2.evaluate db a with
+    | allow => rfl
+    | deny r => rw [hc] at h; cases h
+    | defer r => rw [hc] at h; cases h
+  obtain ⟨_, _, hown, _, _, hcons⟩ := (CoreV2.evaluate_allow_iff db a).mp he
+  have hres : a.res ∈ CoreV2.Res a := List.mem_cons_self ..
+  cases hf : db.titles.find? (fun t => t.1 == a.res) with
+  | none =>
+    obtain ⟨t, ht, ht1⟩ := hown.2 a.res hres
+    have := List.find?_eq_none.mp hf t ht
+    simp [ht1] at this
+  | some t =>
+    have hm : t ∈ db.titles := List.mem_of_find?_eq_some hf
+    have hp : t.1 = a.res := by simpa using List.find?_some hf
+    refine ⟨t.2, ?_, ?_⟩
+    · show (db.titles.find? (fun t => t.1 == a.res)).map Prod.snd = some t.2
+      rw [hf]; rfl
+    · have := hcons.1 t hm (by rw [hp]; exact hres)
+      exact this
+
+/-! ## Authority: dos-authority chain (formal/authority/Authority.lean), with time and a
+revocation state -/
+
+/-- The verifier's environment with the stack's revocation list added to its revocation set
+    (`Authority.Env.revoked`, SG-1). -/
+def revEnv (env : Authority.Env) (R : List Nat) : Authority.Env :=
+  { env with revoked := fun i => env.revoked i || decide (i ∈ R) }
+
+/-- The view of one capability: its key is a trusted root, its rights, its scope, its expiry,
+    its id. -/
+def capView (env : Authority.Env) (rightOf : Nat → Authority.Right) (c : Authority.Cap) :
+    GrantView :=
+  ⟨env.trustedRoot c.kid, fun r => rightOf r ∈ c.rights,
+    fun x => Authority.scopeCovers c.scope (.exact [x]) = true, c.expires,
+    fun i => i = env.capId c⟩
+
+/-- The view of a chain: its leaf, with the ids of every link. -/
+def dosLeaf (env : Authority.Env) (rightOf : Nat → Authority.Right) (chain : List Authority.Cap) :
+    GrantView :=
+  match chain.getLast? with
+  | some l => { capView env rightOf l with ids := fun i => ∃ c ∈ chain, env.capId c = i }
+  | none => ⟨false, fun _ => False, fun _ => False, 0, fun _ => False⟩
+
+/-- The authority check as the model has it: `Authority.grants` (verify_chain: links, expiry
+    of every link at `t`, epoch, no link revoked; the leaf holds the right and covers the
+    resource) under the revocation set extended by `R`, failing closed on any fault. -/
+def dosAuthEval (S : Spec) (env : Authority.Env) (rightOf : Nat → Authority.Right)
+    (R : List Nat) (chain : List Authority.Cap) (t : Int) (a : S.Act) (f : Fault) : Bool :=
+  decide (f = .none) && Authority.grants (revEnv env R) t chain (rightOf (S.right a)) [S.res a]
+
+/-- NEW: a verified chain has a trusted root (the `trustedRoot` conjunct of `verify`). -/
+theorem verify_trusted (env : Authority.Env) (now : Int) (root : Authority.Cap)
+    (rest : List Authority.Cap) (h : Authority.verify env now (root :: rest) = true) :
+    env.trustedRoot root.kid = true := by
+  simp only [Authority.verify, Bool.and_eq_true] at h
+  exact h.1.1.1.1.2
+
+/-- DISCHARGED (model): AuthOblig with time and revocation, from `Authority.verify_parts`
+    (every link alive at `t`, no link revoked), `Authority.chain_narrower_root`,
+    `Authority.last_cons_mem`, `Authority.covers_trans`, `empty_chain_grants_nothing`. -/
+theorem auth_dos_oblig (S : Spec) (env : Authority.Env) (rightOf : Nat → Authority.Right) :
+    AuthOblig S (dosAuthEval S env rightOf) (dosLeaf env rightOf) := by
+  intro R chain t a h
+  have hg : Authority.grants (revEnv env R) t chain (rightOf (S.right a)) [S.res a] = true := by
+    simpa [dosAuthEval] using h
+  cases chain with
+  | nil => rw [Authority.empty_chain_grants_nothing] at hg; cases hg
+  | cons root rest =>
+    have hg' := hg
+    simp only [Authority.grants, Bool.and_eq_true] at hg'
+    obtain ⟨hv, hl⟩ := hg'
+    have hparts := Authority.verify_parts (revEnv env R) t root rest hv
+    cases hlast : (root :: rest).getLast? with
+    | none => rw [hlast] at hl; cases hl
+    | some leaf =>
+      rw [hlast] at hl
+      simp only [Bool.and_eq_true] at hl
+      have hr : rightOf (S.right a) ∈ leaf.rights := of_decide_eq_true hl.1
+      have hview : dosLeaf env rightOf (root :: rest) =
+          { capView env rightOf leaf with
+            ids := fun i => ∃ c ∈ root :: rest, env.capId c = i } := by
+        simp only [dosLeaf, hlast]
+      rw [hview]
+      have hlm := Authority.last_cons_mem root rest leaf hlast
+      have hmem : leaf ∈ root :: rest := by
+        rcases hlm with e | m
+        · rw [e]; exact List.mem_cons_self ..
+        · exact List.mem_cons_of_mem _ m
+      have hnar : leaf = root ∨ Authority.Narrower leaf root := by
+        cases hlm with
+        | inl e => exact Or.inl e
+        | inr m => exact Or.inr (Authority.chain_narrower_root (revEnv env R) t root rest hv leaf m)
+      refine ⟨⟨hr, hl.2, capView env rightOf root, verify_trusted (revEnv env R) t root rest hv,
+        ?_, ?_⟩, hparts.2.2.1 leaf hmem, ?_⟩
+      · intro r hrl
+        rcases hnar with e | n
+        · rw [← e]; exact hrl
+        · exact n.1 _ hrl
+      · intro x hx
+        rcases hnar with e | n
+        · rw [← e]; exact hx
+        · have hx' : ∃ q ∈ leaf.scope, Authority.covers q (.exact [x]) = true :=
+            of_decide_eq_true hx
+          obtain ⟨q, hq, hqc⟩ := hx'
+          obtain ⟨u, hu, huq⟩ := n.2.1 q hq
+          exact decide_eq_true ⟨u, hu, Authority.covers_trans u q _ huq hqc⟩
+      · intro i ⟨c, hc, hci⟩ hiR
+        have hnr := hparts.2.2.2.2 c hc
+        simp only [revEnv, Bool.or_eq_false_iff, decide_eq_false_iff_not] at hnr
+        exact hnr.2 (hci ▸ hiR)
+
+/-- NEW: revocation bites: a chain with a link whose id is in the revocation list is refused at
+    every time. -/
+theorem auth_revoked_refuses (S : Spec) (env : Authority.Env) (rightOf : Nat → Authority.Right)
+    (R : List Nat) (chain : List Authority.Cap) (t : Int) (a : S.Act) (c : Authority.Cap)
+    (hc : c ∈ chain) (hR : env.capId c ∈ R) : dosAuthEval S env rightOf R chain t a .none = false := by
+  have hv := Authority.revoked_chain_invalid (revEnv env R) t chain c hc (by simp [revEnv, hR])
+  simp [dosAuthEval, Authority.grants, hv]
+
+/-! ## PEP spend over the durable clock: formal/pep/Pep.lean (verdicts) and
+formal/pep/PepDurable.lean (spend, mark, restart) -/
+
+/-- The in-memory mark after a restart (Rust: `i64::MIN`). -/
+def volReset : Int := -9223372036854775808
+
+/-- `Pep::clock` raises the in-memory mark on every call that gets past the durable read
+    (RT5-1): a call refused before the store still leaves its clock in `vol`. -/
+def volRaise (st : PepDurable.State) (t : Int) : PepDurable.State :=
+  ⟨st.spent, st.mark, max st.vol (PepDurable.now st t)⟩
+
+/-- The PEP as the model has it: verify the kernel signature, compose the verdicts with
+    `Pep.final` (meet of signed, authority and evaluators), require the grant-time authority
+    verdict and the action's fingerprint, then the store's one-transaction spend with the
+    durable mark, `PepDurable.step`. A storage fault is `PepDurable.Op.storeDown`; any other
+    fault refuses. -/
+def pepSpend {Sig : Type} [DecidableEq Sig] (kSign : Body → Sig) (st : PepDurable.State) (t : Int)
+    (d : Decision Sig) (av : Bool) (fa : Nat) : Fault → PepDurable.State × Bool
+  | .none =>
+    if d.sig = kSign d.body ∧ Pep.permitting (Pep.final (toPep d.body.verdict)
+        (toPep d.body.authority) [toPep d.body.legit]) = true ∧ av = true ∧ fa = d.body.fp
+    then PepDurable.step st t (PepDurable.Op.spend d.body.tok d.body.exp) else (volRaise st t, false)
+  | .storage => PepDurable.step st t PepDurable.Op.storeDown
+  | .timeout => (volRaise st t, false)
+  | .cryptoErr => (volRaise st t, false)
+
+/-! ## Audit: formal/audit/Audit.lean -/
+
+def AuditLog {Hash : Type} (M : Audit.Model (Nat × Nat) Hash) : Type :=
+  { l : List (Audit.Entry (Nat × Nat) Hash) // Audit.Valid M l }
+
+/-- Append by the sink: the log stays a valid hash chain (`Audit.append_valid`). -/
+def auditAppend {Hash : Type} (M : Audit.Model (Nat × Nat) Hash) (l : AuditLog M)
+    (e : Nat × Nat) : AuditLog M :=
+  ⟨l.1 ++ [Audit.mk M l.1 e], Audit.append_valid M l.2 e⟩
+
+/-- A write: fault-free, the sink appends; under any fault the write fails and the log is
+    unchanged. -/
+def auditWrite {Hash : Type} (M : Audit.Model (Nat × Nat) Hash) (l : AuditLog M)
+    (e : Nat × Nat) : Fault → AuditLog M × Bool
+  | .none => (auditAppend M l e, true)
+  | _ => (l, false)
+
+/-! ## The model stack: discharged layers plugged in, open layers as parameters -/
+
+/-! ## The anchored journal as a hash chain with interior verification (A-ANCHOR, RT6-1)
+
+The journal records (alarms, audit entries) are chained with the audit model's entry hash, via an
+injective encoding into audit bodies. The anchor is (length, head hash); verification rebuilds
+the chain from the records, checks every link (`Audit.Valid`, the interior check of the Rust
+`dos-audit` verifier) and compares length and head with the anchor. -/
+
+/-- Injective encoding of journal records into audit bodies. -/
+def jEnc : Sum (Nat × Nat) (Nat × Nat) → Nat × Nat
+  | .inl (a, b) => (2 * a, b)
+  | .inr (a, b) => (2 * a + 1, b)
+
+theorem jEnc_inj : ∀ x y, jEnc x = jEnc y → x = y := by
+  intro x y h
+  rcases x with ⟨a, b⟩ | ⟨a, b⟩ <;> rcases y with ⟨c, d⟩ | ⟨c, d⟩ <;>
+    simp only [jEnc, Prod.mk.injEq] at h <;> obtain ⟨h1, h2⟩ := h <;> subst h2
+  · have : a = c := by omega
+    subst this; rfl
+  · omega
+  · omega
+  · have : a = c := by omega
+    subst this; rfl
+
+/-- The journal's hash model: the audit entry hash over the encoded record (`jEnc` is injective,
+    so a collision of the journal hash on different records is a collision of `M.h`). -/
+def journalModel {Hash : Type} (M : Audit.Model (Nat × Nat) Hash) :
+    Audit.Model (Sum (Nat × Nat) (Nat × Nat)) Hash :=
+  ⟨M.genesis, fun s p b => M.h s p (jEnc b)⟩
+
+/-- The chain built from a list of records by the sink's append. -/
+def chainOf {B Hash : Type} (M' : Audit.Model B Hash) (js : List B) : List (Audit.Entry B Hash) :=
+  js.foldl (fun l b => l ++ [Audit.mk M' l b]) []
+
+theorem chain_foldl {B Hash : Type} (M' : Audit.Model B Hash) :
+    ∀ (js : List B) (l0 : List (Audit.Entry B Hash)), Audit.Valid M' l0 →
+      Audit.Valid M' (js.foldl (fun l b => l ++ [Audit.mk M' l b]) l0) ∧
+      (js.foldl (fun l b => l ++ [Audit.mk M' l b]) l0).map (fun e => e.body) =
+        l0.map (fun e => e.body) ++ js
+  | [], _, h => ⟨h, by simp⟩
+  | b :: js, l0, h => by
+    have ih := chain_foldl M' js (l0 ++ [Audit.mk M' l0 b]) (Audit.append_valid M' h b)
+    refine ⟨ih.1, ?_⟩
+    simp only [List.foldl_cons]
+    rw [ih.2]
+    simp [Audit.mk]
+
+theorem chainOf_spec {B Hash : Type} (M' : Audit.Model B Hash) (js : List B) :
+    Audit.Valid M' (chainOf M' js) ∧ (chainOf M' js).map (fun e => e.body) = js := by
+  have h := chain_foldl M' js [] Audit.Valid.nil
+  refine ⟨h.1, ?_⟩
+  have h2 := h.2
+  simp only [List.map_nil, List.nil_append] at h2
+  exact h2
+
+def jAnchorH {Hash : Type} (M : Audit.Model (Nat × Nat) Hash)
+    (j : List (Sum (Nat × Nat) (Nat × Nat))) : Nat × Hash :=
+  (j.length, Audit.head (journalModel M) (chainOf (journalModel M) j))
+
+def jVerifyH {Hash : Type} (M : Audit.Model (Nat × Nat) Hash)
+    (j : List (Sum (Nat × Nat) (Nat × Nat))) (a : Nat × Hash) : Prop :=
+  Audit.Valid (journalModel M) (chainOf (journalModel M) j) ∧
+    (chainOf (journalModel M) j).length = a.1 ∧
+    Audit.head (journalModel M) (chainOf (journalModel M) j) = a.2
+
+/-- RT7-1: a collision between the anchored journal `l` and the presented journal `l'`: some
+    entry of the presented chain has the hash of an entry of the anchored chain with different
+    inputs. -/
+def jCollH {Hash : Type} (M : Audit.Model (Nat × Nat) Hash)
+    (l l' : List (Sum (Nat × Nat) (Nat × Nat))) : Prop :=
+  ¬ Audit.NoCollision (chainOf (journalModel M) l') (chainOf (journalModel M) l)
+
+/-- A-ANCHOR DISCHARGED (RT6-1, RT7-1): against the hash-chain anchor, a journal different from
+    the anchored one passes interior verification ONLY through a hash collision between the two
+    chains (`Audit.fork_free` with the per-log hypothesis `NoCollision`). No total injectivity
+    is assumed, so this holds for every hash model, including `Fin (2^256)`. -/
+theorem hash_tamper_detects {Hash : Type} (M : Audit.Model (Nat × Nat) Hash) :
+    TamperDetectsUpTo (jAnchorH M) (jVerifyH M) (jCollH M) := by
+  intro l l' hne hv hnc
+  obtain ⟨hv', hlen, hhead⟩ := hv
+  have s := chainOf_spec (journalModel M) l
+  have s' := chainOf_spec (journalModel M) l'
+  have hl : (chainOf (journalModel M) l).length = l.length := by
+    have := congrArg List.length s.2; simpa using this
+  have hc := Audit.fork_free (journalModel M) hv' s.1 hnc (hlen.trans hl.symm) hhead
+  apply hne
+  rw [← s'.2, ← s.2, hc]
+
+/-- NEW (RT8-1): the journal hash model of the stack (`Stack.JHash`): the audit entry hash `M.h`
+    over the encoded record, at the record's position after the previous hash. The model
+    journal's anchor is its chain digest (length, head hash); verification recomputes the chain
+    from the presented records (every link rebuilt) and compares the digest. -/
+def journalJH {Hash : Type} (M : Audit.Model (Nat × Nat) Hash) :
+    JHash (Sum (Nat × Nat) (Nat × Nat)) Hash :=
+  ⟨M.genesis, fun s p b => M.h s p (jEnc b)⟩
+
+/-- A collision of `journalJH M` is a collision of the audit entry hash `M.h` (`jEnc` is
+    injective): equal output, different (position, previous hash, encoded record). -/
+theorem journalJH_coll_is_audit_coll {Hash : Type} (M : Audit.Model (Nat × Nat) Hash)
+    (i i' : Nat × Hash × Sum (Nat × Nat) (Nat × Nat))
+    (he : (journalJH M).h i.1 i.2.1 i.2.2 = (journalJH M).h i'.1 i'.2.1 i'.2.2) (hne : i ≠ i') :
+    M.h i.1 i.2.1 (jEnc i.2.2) = M.h i'.1 i'.2.1 (jEnc i'.2.2) ∧
+      (i.1, i.2.1, jEnc i.2.2) ≠ (i'.1, i'.2.1, jEnc i'.2.2) := by
+  refine ⟨he, fun e => hne ?_⟩
+  simp only [Prod.mk.injEq] at e
+  obtain ⟨h1, h2, h3⟩ := e
+  have h4 := jEnc_inj _ _ h3
+  obtain ⟨a, b, c⟩ := i
+  obtain ⟨a', b', c'⟩ := i'
+  simp only at h1 h2 h4
+  rw [h1, h2, h4]
+
+def modelImpl (db : CoreV2.DB) (env : Authority.Env) (rightOf : Nat → Authority.Right)
+    {Hash : Type} (M : Audit.Model (Nat × Nat) Hash)
+    (Sig : Type) [DecidableEq Sig] (kSign aSign : Body → Sig)
+    (kernel : List (Ev CoreV2.Action (List Authority.Cap) Sig) → Body → Prop)
+    (exec : Decision Sig → CoreV2.Action → Prop) (fpExec : CoreV2.Action → Nat)
+    (AOp : Type) (permits : AOp → Bool) (world : AOp → Option CoreV2.Action)
+    (lateRemote : Bool) :
+    Impl (coreSpec db) where
+  fdk := coreFdk db
+  Cred := List Authority.Cap
+  authEval := dosAuthEval (coreSpec db) env rightOf
+  leaf := dosLeaf env rightOf
+  Sig := Sig
+  kSign := kSign
+  aSign := aSign
+  kernel := kernel
+  PSt := PepDurable.State
+  pInit := ⟨[], volReset, volReset⟩
+  pMark := fun st => st.mark
+  pVol := fun st => st.vol
+  pNow := PepDurable.now
+  pSpend := pepSpend kSign
+  POp := PepDurable.Op
+  pTick := fun st t o => (PepDurable.step st t o).1
+  pRecover := PepDurable.restart volReset
+  pHas := fun st tok e => (⟨tok, e⟩ : PepDurable.Rec) ∈ st.spent
+  exec := exec
+  fpExec := fpExec
+  LSt := AuditLog M
+  lInit := ⟨[], Audit.Valid.nil⟩
+  lWrite := auditWrite M
+  lEntries := fun l => l.1.map (fun e => e.body)
+  Anc := Nat × Hash
+  jAnchor := (journalJH M).digest
+  jVerify := fun l a => (journalJH M).digest l = a
+  Hash := Hash
+  jH := journalJH M
+  AOp := AOp
+  permits := permits
+  world := world
+  lateRemote := lateRemote
+
+section
+variable (db : CoreV2.DB) (env : Authority.Env) (rightOf : Nat → Authority.Right)
+  {Hash : Type} (M : Audit.Model (Nat × Nat) Hash) (Sig : Type) [DecidableEq Sig]
+  (kSign aSign : Body → Sig)
+  (kernel : List (Ev CoreV2.Action (List Authority.Cap) Sig) → Body → Prop)
+  (exec : Decision Sig → CoreV2.Action → Prop) (fpExec : CoreV2.Action → Nat)
+  (AOp : Type) (permits : AOp → Bool) (world : AOp → Option CoreV2.Action) (lateRemote : Bool)
+
+/-- A spend raises the durable mark to `max mark clock` in its one transaction, whatever the
+    outcome (Rust `try_spend_at` writes `high_water`). -/
+theorem spend_mark (st : PepDurable.State) (n : Int) (id : Nat) (exp : Int) :
+    (PepDurable.step st n (PepDurable.Op.spend id exp)).1.mark =
+      max st.mark (PepDurable.now st n) := by
+  simp only [PepDurable.step]
+  split
+  · rfl
+  · split <;> rfl
+
+theorem spend_vol (st : PepDurable.State) (n : Int) (id : Nat) (exp : Int) :
+    (PepDurable.step st n (PepDurable.Op.spend id exp)).1.vol =
+      max st.vol (PepDurable.now st n) := by
+  simp only [PepDurable.step]
+  split
+  · rfl
+  · split <;> rfl
+
+theorem vol_mono (st : PepDurable.State) (n : Int) (o : PepDurable.Op) :
+    st.vol ≤ (PepDurable.step st n o).1.vol := by
+  cases o with
+  | spend id exp => rw [spend_vol]; exact Int.le_max_left _ _
+  | purge _ => exact Int.le_refl _
+  | purgeRaise _ => exact Int.le_refl _
+  | dropBelow _ => exact Int.le_refl _
+  | storeDown => exact Int.le_refl _
+  | other => exact Int.le_refl _
+
+theorem now_ge_vol (st : PepDurable.State) (n : Int) : st.vol ≤ PepDurable.now st n :=
+  Int.le_trans (Int.le_max_left _ _) (Int.le_max_right _ _)
+
+/-- Converse of `Pep.final_permitting` for one evaluator: three permitting verdicts compose to a
+    permitting final verdict. -/
+theorem final_permits (v a l : Stack.Verdict) (hv : Stack.permitting v = true)
+    (ha : Stack.permitting a = true) (hl : Stack.permitting l = true) :
+    Pep.permitting (Pep.final (toPep v) (toPep a) [toPep l]) = true := by
+  revert hv ha hl
+  cases v <;> cases a <;> cases l <;> decide
+
+/-- The Rust clock `Pep::clock` (`PepDurable.now` = max(now, in-memory mark, durable mark)) meets
+    `PepOblig.clock` (RT2-1, RT3-1): at or above the caller's time and the durable mark. It is
+    the `clock` field of `pep_oblig` below. -/
+theorem rust_clock_admissible (st : PepDurable.State) (t : Int) :
+    t ≤ PepDurable.now st t ∧ st.mark ≤ PepDurable.now st t ∧ st.vol ≤ PepDurable.now st t :=
+  ⟨Int.le_max_left _ _, PepDurable.now_ge_mark st t, now_ge_vol st t⟩
+
+/-- DISCHARGED (model): PepOblig over the durable clock, from `Pep.final_permitting` (DENY
+    absorbing), `PepDurable.grant_unexpired`, `now_ge_mark`, `grant_held`, `step_held` (GC
+    only below the durable mark) and `held_refuses`. -/
+theorem pep_oblig :
+    PepOblig (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote) where
+  clock := rust_clock_admissible
+  grant := by
+    intro st t d av fa h
+    simp only [modelImpl, pepSpend] at h
+    split at h
+    · rename_i hc
+      obtain ⟨hs, ha, he⟩ := Pep.final_permitting _ _ _ hc.2.1
+      have hl := he (toPep d.body.legit) (List.mem_cons_self ..)
+      rw [toPep_permitting] at hs ha hl
+      have hu := (PepDurable.grant_unexpired st t d.body.tok d.body.exp h).1
+      exact ⟨hc.1, hl, ha, hs, hc.2.2.1, hc.2.2.2,
+        Int.lt_of_le_of_lt (Int.le_max_left _ _) hu,
+        Int.lt_of_le_of_lt (PepDurable.now_ge_mark st t) hu⟩
+    · cases h
+  held_new := by
+    intro st t d av fa f h
+    cases f with
+    | none =>
+      simp only [modelImpl, pepSpend] at h ⊢
+      split at h
+      · rename_i hc; rw [if_pos hc]
+        exact PepDurable.grant_held st t d.body.tok d.body.exp h
+      · cases h
+    | storage => cases h
+    | timeout => cases h
+    | cryptoErr => cases h
+  keep_spend := by
+    intro st t d av fa f tok e h
+    cases f with
+    | none =>
+      show PepDurable.Held tok e (pepSpend kSign st t d av fa .none).1
+      simp only [pepSpend]
+      split
+      · exact PepDurable.step_held _ _ _ _ _ h
+      · exact h
+    | storage => exact PepDurable.step_held tok e st t _ h
+    | timeout => exact h
+    | cryptoErr => exact h
+  keep_tick := fun st t o tok e h => PepDurable.step_held tok e st t o h
+  mark_raise := by
+    intro st t d av fa f h
+    cases f with
+    | none =>
+      simp only [modelImpl, pepSpend] at h ⊢
+      split at h
+      · rename_i hc
+        rw [if_pos hc]
+        exact Int.le_trans (Int.le_trans (Int.le_max_left _ _) (Int.le_max_right _ _))
+          (Int.le_of_eq (spend_mark st t _ _).symm)
+      · cases h
+    | storage => cases h
+    | timeout => cases h
+    | cryptoErr => cases h
+  mark_spend := by
+    intro st t d av fa f
+    cases f with
+    | none =>
+      show st.mark ≤ (pepSpend kSign st t d av fa .none).1.mark
+      simp only [pepSpend]
+      split
+      · exact PepDurable.mark_mono _ _ _
+      · exact Int.le_refl _
+    | storage =>
+      show st.mark ≤ (PepDurable.step st t PepDurable.Op.storeDown).1.mark
+      exact PepDurable.mark_mono _ _ _
+    | timeout => exact Int.le_refl _
+    | cryptoErr => exact Int.le_refl _
+  mark_tick := fun st t o => PepDurable.mark_mono st t o
+  mark_store := by
+    intro st t d av fa hp
+    obtain ⟨hs, hl, ha, hv, hav, hfa, _⟩ := hp
+    have hc : d.sig = kSign d.body ∧ Pep.permitting (Pep.final (toPep d.body.verdict)
+        (toPep d.body.authority) [toPep d.body.legit]) = true ∧ av = true ∧ fa = d.body.fp :=
+      ⟨hs, final_permits _ _ _ hv ha hl, hav, hfa⟩
+    show t ≤ (pepSpend kSign st t d av fa .none).1.mark
+    simp only [pepSpend]
+    split
+    rotate_left
+    · rename_i hn; exact absurd hc hn
+    exact Int.le_trans (Int.le_trans (Int.le_max_left _ _) (Int.le_max_right _ _))
+      (Int.le_of_eq (spend_mark st t _ _).symm)
+  vol_raise := by
+    intro st t d av fa f hf
+    have hn : t ≤ max st.vol (PepDurable.now st t) :=
+      Int.le_trans (Int.le_max_left _ _) (Int.le_max_right _ _)
+    cases f with
+    | none =>
+      show t ≤ (pepSpend kSign st t d av fa .none).1.vol
+      simp only [pepSpend]
+      split
+      · exact Int.le_trans hn (Int.le_of_eq (spend_vol st t _ _).symm)
+      · exact hn
+    | storage => exact absurd rfl hf
+    | timeout => exact hn
+    | cryptoErr => exact hn
+  vol_spend := by
+    intro st t d av fa f
+    cases f with
+    | none =>
+      show st.vol ≤ (pepSpend kSign st t d av fa .none).1.vol
+      simp only [pepSpend]
+      split
+      · exact vol_mono _ _ _
+      · exact Int.le_max_left _ _
+    | storage =>
+      show st.vol ≤ (PepDurable.step st t PepDurable.Op.storeDown).1.vol
+      exact vol_mono _ _ _
+    | timeout => exact Int.le_max_left _ _
+    | cryptoErr => exact Int.le_max_left _ _
+  vol_tick := fun st t o => vol_mono st t o
+  refuse := by
+    intro st t d av fa f h
+    cases f with
+    | none =>
+      simp only [modelImpl, pepSpend]
+      split
+      · exact PepDurable.held_refuses _ _ _ _ (Or.inl h)
+      · rfl
+    | storage => rfl
+    | timeout => rfl
+    | cryptoErr => rfl
+
+/-- DISCHARGED (model): PersistOblig. The restart keeps the records and the durable mark and
+    resets only the in-memory mark (`PepDurable.restart_held`). Against the pre-fix restart that
+    also loses the mark, see `PepDurable.rt4_without_durable_mark`. -/
+theorem persist_model :
+    PersistOblig (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote) :=
+  ⟨fun st tok e h => PepDurable.restart_held volReset tok e st h, fun _ => Int.le_refl _⟩
+
+/-- Fail-closed in the MODEL: by the wrappers above; the storage path through
+    `PepDurable.Op.storeDown`. -/
+theorem failclosed_model :
+    FailClosed (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote) := by
+  intro f hf
+  refine ⟨fun a => by simp [modelImpl, coreFdk, hf],
+    fun R c t a => by simp [modelImpl, dosAuthEval, hf], ?_⟩
+  intro st t d av fa
+  cases f with
+  | none => exact absurd rfl hf
+  | storage => rfl
+  | timeout => rfl
+  | cryptoErr => rfl
+
+/-- DISCHARGED (model): AuditOblig. The log state is a valid hash chain by `Audit.append_valid`
+    (so `Audit.fork_free`, `Audit.anchor_binds` apply to it); a successful write appends exactly
+    that entry; a fault-free write succeeds. -/
+theorem audit_oblig :
+    AuditOblig (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote) := by
+  refine ⟨rfl, ?_, fun _ _ => rfl, ?_⟩
+  · intro l e f h
+    cases f with
+    | none => simp [modelImpl, auditWrite, auditAppend, Audit.mk]
+    | timeout => cases h
+    | storage => cases h
+    | cryptoErr => cases h
+  · intro l e f h
+    cases f with
+    | none => cases h
+    | timeout => rfl
+    | storage => rfl
+    | cryptoErr => rfl
+
+/-- A-ANCHOR DISCHARGED for the hash-chain model: against the anchor (length, head hash) of a
+    log, every strictly shorter log fails to match (`Audit.truncation_visible`). Rust evidence:
+    `dos-audit/tests/audit.rs::tail_truncation_needs_anchor`. -/
+theorem anchor_detects_model {Hash : Type} (M : Audit.Model (Nat × Nat) Hash) :
+    AnchorDetects (fun l : List (Audit.Entry (Nat × Nat) Hash) => (l.length, Audit.head M l))
+      (fun l' a => Audit.Matches M a.1 a.2 l') :=
+  fun _ _ h => Audit.truncation_visible M h
+
+/-- A-ANCHOR DISCHARGED for the model journal (RT8-1: the `ChainAnchor` hypothesis of the top
+    theorem): the anchor is the chain digest of the journal hash model. -/
+theorem journal_chain_anchor :
+    ChainAnchor (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote) :=
+  fun _ _ h => h
+
+/-- Hence the model journal detects every tamper up to a collision of `journalJH M` (a collision
+    of the audit entry hash, `journalJH_coll_is_audit_coll`), which the per-run collision-game
+    assumption `JNoCollision` excludes. The Audit-vocabulary form (interior verification with
+    `Audit.Valid`, collision as `¬ Audit.NoCollision`) is `hash_tamper_detects`. -/
+theorem journal_tamper_detects :
+    TamperDetectsUpTo (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote).jAnchor
+      (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote).jVerify
+      (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote).jColl :=
+  chain_upto _ (journal_chain_anchor db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote)
+
+/-- Every reachable audit log of the model stack is a valid hash chain. -/
+theorem audit_log_valid
+    (l : (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote).LSt) :
+    Audit.Valid M l.1 := l.2
+
+/-- A SHA-256-sized hash model (`Fin (2^256)`); RT7-1 showed none existed while `Model` had a
+    total-injectivity field. -/
+abbrev shaM : Audit.Model (Nat × Nat) (Fin (2 ^ 256)) :=
+  Audit.constModel (2 ^ 256) (Nat.two_pow_pos 256)
+
+theorem rt7_1_refuted : Nonempty (Audit.Model (Nat × Nat) (Fin (2 ^ 256))) := ⟨shaM⟩
+
+/-- END-TO-END COMPOSITION over the model stack: with the FDK, authority (time + revocation),
+    PEP (durable clock), persistence, fail-closed and audit obligations discharged by the models
+    above, the top theorem holds under exactly the OPEN obligations (kernel signing, executor,
+    mediation, canonicalization), the named hypothesis EUF-CMA, and the trace assumption that no
+    fingerprint collision occurs. -/
+theorem model_no_unauthorized_effect
+    (hK : KernelOblig (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote))
+    (hX : ExecOblig (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote))
+    (hT : NoLateRemote (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote))
+    (hM : Mediation (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote))
+    (hCan : CanonOblig (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote))
+    (hE : EufCma (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote)) :
+    ∀ c, Reach (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote) c →
+      FpNoCollision (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote) c.tr →
+      JNoCollision (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote) c.tr →
+      NoUnauthorizedEffect (modelImpl db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote) c :=
+  no_unauthorized_effect _ (fdk_core_oblig db) (auth_dos_oblig (coreSpec db) env rightOf) hK
+    (pep_oblig db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote)
+    (persist_model db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote)
+    (failclosed_model db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote) hX hT
+    (journal_chain_anchor db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote) hM hCan
+    (audit_oblig db env rightOf M Sig kSign aSign kernel exec fpExec AOp permits world lateRemote) hE
+
+
+/-- RT7-1 refuted for the composed theorem: the model stack instantiated with a SHA-256-sized hash
+    type `Fin (2^256)` (here the constant model; any `Audit.Model` works, since collision
+    resistance is the per-run `JNoCollision`, not a field). The theorem is not vacuous at that
+    size: the model exists (`Audit.model_exists_sha256`). -/
+theorem model_no_unauthorized_effect_sha256
+    (hK : KernelOblig (modelImpl db env rightOf shaM Sig kSign aSign kernel exec fpExec AOp permits world lateRemote))
+    (hX : ExecOblig (modelImpl db env rightOf shaM Sig kSign aSign kernel exec fpExec AOp permits world lateRemote))
+    (hT : NoLateRemote (modelImpl db env rightOf shaM Sig kSign aSign kernel exec fpExec AOp permits world lateRemote))
+    (hM : Mediation (modelImpl db env rightOf shaM Sig kSign aSign kernel exec fpExec AOp permits world lateRemote))
+    (hCan : CanonOblig (modelImpl db env rightOf shaM Sig kSign aSign kernel exec fpExec AOp permits world lateRemote))
+    (hE : EufCma (modelImpl db env rightOf shaM Sig kSign aSign kernel exec fpExec AOp permits world lateRemote)) :
+    ∀ c, Reach (modelImpl db env rightOf shaM Sig kSign aSign kernel exec fpExec AOp permits world lateRemote) c →
+      FpNoCollision (modelImpl db env rightOf shaM Sig kSign aSign kernel exec fpExec AOp permits world lateRemote) c.tr →
+      JNoCollision (modelImpl db env rightOf shaM Sig kSign aSign kernel exec fpExec AOp permits world lateRemote) c.tr →
+      NoUnauthorizedEffect (modelImpl db env rightOf shaM Sig kSign aSign kernel exec fpExec AOp permits world lateRemote) c :=
+  model_no_unauthorized_effect db env rightOf shaM Sig kSign aSign kernel exec fpExec AOp permits world lateRemote
+    hK hX hT hM hCan hE
+end
+
+/-! ## Non-vacuity of the discharged layers: each accepts something and refuses something -/
+
+theorem fdk_nonvacuous :
+    permitting (coreFdk CoreV2.db0 CoreV2.a0 .none) = true ∧
+    permitting (coreFdk CoreV2.db0 { CoreV2.a0 with chain := [] } .none) = false := by
+  refine ⟨?_, ?_⟩
+  · have h : CoreV2.evaluate CoreV2.db0 CoreV2.a0 = .allow := by decide
+    simp [coreFdk, h, ofOutcome, permitting]
+  · simp [coreFdk, CoreV2.witness_deny_no_grant, ofOutcome, permitting]
+
+theorem auth_nonvacuous :
+    Authority.grants Authority.wEnv 10 [Authority.wRoot, Authority.wChild] Authority.Right.read
+      [7, 8, 9] = true ∧
+    Authority.verify Authority.wEnv 10
+      [Authority.wRoot, { Authority.wChild with rights := [.read, .execute] }] = false :=
+  ⟨Authority.witness_grants, Authority.witness_amplifying_rejected⟩
+
+theorem pep_nonvacuous :
+    (PepDurable.step PepDurable.st0 5 (PepDurable.Op.spend 1 100)).2 = true ∧
+    PepDurable.anyGrant 1 10 (PepDurable.step PepDurable.st0 0 (PepDurable.Op.spend 1 10)).1
+      [.op 11 (.purge 11), .restart (-1000), .op 0 (.spend 1 10)] = false :=
+  ⟨PepDurable.witness_first_granted,
+    PepDurable.no_second_grant _ _ _ _ (by decide) _⟩
+
+end StackDischarge
+
+#print axioms StackDischarge.model_no_unauthorized_effect
+#print axioms StackDischarge.model_no_unauthorized_effect_sha256
+#print axioms StackDischarge.rt7_1_refuted
+#print axioms StackDischarge.fdk_core_oblig
+#print axioms StackDischarge.auth_dos_oblig
+#print axioms StackDischarge.auth_revoked_refuses
+#print axioms StackDischarge.pep_oblig
+#print axioms StackDischarge.rust_clock_admissible
+#print axioms StackDischarge.anchor_detects_model
+#print axioms StackDischarge.journal_tamper_detects
+#print axioms StackDischarge.journal_chain_anchor
+#print axioms StackDischarge.journalJH_coll_is_audit_coll
+#print axioms StackDischarge.hash_tamper_detects
+#print axioms StackDischarge.persist_model
+#print axioms StackDischarge.audit_oblig
+#print axioms StackDischarge.pep_nonvacuous

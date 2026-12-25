@@ -20,6 +20,9 @@ pub struct FileApprovals {
     /// Ids with a wait in progress in this process: a second wait for the same id is refused
     /// (`Unavailable`) so two calls never share one record and one approval releases one call.
     in_flight: Mutex<HashSet<String>>,
+    /// Leave an approved record in place for the trusted path's minter, which checks it,
+    /// spends its id once and removes it. Off (the legacy path): removed on return.
+    keep_approved: bool,
 }
 
 struct InFlight<'a>(&'a Mutex<HashSet<String>>, String);
@@ -39,7 +42,14 @@ impl FileApprovals {
             dir: dir.into(),
             timeout,
             in_flight: Mutex::new(HashSet::new()),
+            keep_approved: false,
         }
+    }
+
+    /// Keep approved records for the trusted path (see the field).
+    pub fn keeping_approved(mut self) -> Self {
+        self.keep_approved = true;
+        self
     }
 }
 
@@ -71,8 +81,19 @@ impl Approvals for FileApprovals {
                 Some("approved") => break ApprovalOutcome::Approved,
                 Some("denied") => break ApprovalOutcome::Denied,
                 Some("pending") => {}
-                // Removed or unreadable: nobody can resolve it any more.
-                _ => break ApprovalOutcome::Unavailable,
+                // Any other state: nobody can resolve it any more.
+                Some(_) => break ApprovalOutcome::Unavailable,
+                // Removed: nobody can resolve it any more. Present but unreadable for a
+                // moment (on Windows a scanner or the resolver's rename can hold it): keep
+                // waiting; only an `approved` state ever releases the call, and the deadline
+                // still applies.
+                None => {
+                    let gone = std::fs::symlink_metadata(&path)
+                        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+                    if gone {
+                        break ApprovalOutcome::Unavailable;
+                    }
+                }
             }
             if cancel.is_cancelled() {
                 break ApprovalOutcome::Cancelled;
@@ -82,7 +103,9 @@ impl Approvals for FileApprovals {
             }
             cancel.wait_timeout(Duration::from_millis(50));
         };
-        let _ = std::fs::remove_file(&path);
+        if !(self.keep_approved && outcome == ApprovalOutcome::Approved) {
+            let _ = std::fs::remove_file(&path);
+        }
         outcome
     }
 }

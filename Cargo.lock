@@ -224,6 +224,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "dos-consent"
+version = "0.1.0"
+dependencies = [
+ "dos-core",
+ "proptest",
+ "sha2",
+]
+
+[[package]]
 name = "dos-core"
 version = "0.1.0"
 dependencies = [
@@ -280,10 +289,16 @@ name = "dos-gateway"
 version = "0.1.0"
 dependencies = [
  "dos-audit",
+ "dos-consent",
  "dos-core",
  "dos-decision",
  "dos-exec",
+ "dos-kernel",
+ "dos-llm",
+ "dos-pep",
+ "dos-store",
  "dos-ui",
+ "getrandom",
  "serde_json",
  "sha2",
 ]
@@ -301,6 +316,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "dos-kernel"
+version = "0.1.0"
+dependencies = [
+ "dos-core",
+ "dos-pep",
+ "proptest",
+]
+
+[[package]]
 name = "dos-llm"
 version = "0.1.0"
 dependencies = [
@@ -313,6 +337,7 @@ name = "dos-pep"
 version = "0.1.0"
 dependencies = [
  "dos-core",
+ "dos-store",
  "proptest",
  "sha2",
 ]

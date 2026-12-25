@@ -3,7 +3,7 @@
 use std::net::TcpStream;
 use std::path::Path;
 
-use dos_audit::{VerifyOptions, verify_file_with_anchor_file};
+use dos_audit::{VerifyOptions, verify_file_with_anchor_file_locked};
 use dos_core::sign::SigningKey;
 use dos_core::store::{KeyStore, StoreError};
 use serde_json::{Value, json};
@@ -279,10 +279,11 @@ pub(crate) fn audit_status(home: &Home) -> Value {
     let Ok(secret) = read_key(&home.key()) else {
         return status_fail("key", None);
     };
-    verify_with(&log, &anchor, &secret)
+    verify_with(&log, &anchor, &home.lock(), &secret)
 }
 
-fn verify_with(log: &Path, anchor: &Path, secret: &[u8; 32]) -> Value {
+/// Reads under the gateway's lock (`Home::lock`), so a live append is never seen half written.
+fn verify_with(log: &Path, anchor: &Path, lock: &Path, secret: &[u8; 32]) -> Value {
     let vk = SigningKey::from_bytes(secret).verifying_key();
     let keys = HomeKey {
         kid: vk.kid().to_hex(),
@@ -294,7 +295,7 @@ fn verify_with(log: &Path, anchor: &Path, secret: &[u8; 32]) -> Value {
         python_compat: false,
         anchor: None,
     };
-    match verify_file_with_anchor_file(log, anchor, opts) {
+    match verify_file_with_anchor_file_locked(log, anchor, lock, opts) {
         Ok(v) => json!({
             "ok": true,
             "entries": v.entries,

@@ -7,7 +7,7 @@ use dos_core::canon::{self, Value};
 use dos_core::sign::{Domain, Kid, Signature, VerifyingKey};
 use dos_core::store::KeyStore;
 
-use crate::anchor::{Head, read_anchor_file};
+use crate::anchor::{Head, parse_anchor};
 use crate::entry::{GENESIS, hash_of, legacy_hash_of, seq_field, signing_bytes, str_field};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,32 +99,134 @@ fn err(line: usize, kind: VerifyErrorKind) -> VerifyError {
     }
 }
 
-/// Verifies the chain in `path`, then the anchor if `opts.anchor` is set.
+/// Verifies the chain in `path`, then the anchor if `opts.anchor` is set. Reads the log under
+/// a shared lock on `path` with extension `lock`, the file `FileSink` locks by default, so
+/// an append in progress is never seen half written (see `verify_file_locked`).
 pub fn verify_file(path: &Path, opts: &VerifyOptions<'_>) -> Result<Verified, VerifyError> {
-    let bytes = std::fs::read(path).map_err(|_| VerifyError {
+    verify_file_locked(path, &path.with_extension("lock"), opts)
+}
+
+/// Like `verify_file`, with the lock file the log's writers use (`FileSink::with_lock_path`).
+pub fn verify_file_locked(
+    path: &Path,
+    lock_path: &Path,
+    opts: &VerifyOptions<'_>,
+) -> Result<Verified, VerifyError> {
+    verify_consistent(
+        lock_path,
+        || read_file(path),
+        |bytes| verify_bytes(&bytes, opts),
+    )
+}
+
+fn read_file(path: &Path) -> Result<Vec<u8>, VerifyError> {
+    std::fs::read(path).map_err(|_| VerifyError {
         line: None,
         kind: VerifyErrorKind::Io,
-    })?;
-    verify_bytes(&bytes, opts)
+    })
 }
 
 /// Verifies the log and checks it against the signed head file at `anchor_path`
 /// (`<log>.anchor` for `FileSink`). A missing anchor file on a non-empty log is an error.
+/// The anchor and the log are read under the default lock, as in `verify_file`.
 pub fn verify_file_with_anchor_file(
     path: &Path,
     anchor_path: &Path,
-    mut opts: VerifyOptions<'_>,
+    opts: VerifyOptions<'_>,
 ) -> Result<Verified, VerifyError> {
-    let anchor = read_anchor_file(anchor_path, opts.keys, opts.now_unix_ms)?;
-    opts.anchor = anchor;
-    let v = verify_file(path, &opts)?;
-    if opts.anchor.is_none() {
-        return Err(VerifyError {
-            line: None,
-            kind: VerifyErrorKind::AnchorMissing,
-        });
+    verify_file_with_anchor_file_locked(path, anchor_path, &path.with_extension("lock"), opts)
+}
+
+/// Like `verify_file_with_anchor_file`, with the lock file the log's writers use.
+pub fn verify_file_with_anchor_file_locked(
+    path: &Path,
+    anchor_path: &Path,
+    lock_path: &Path,
+    opts: VerifyOptions<'_>,
+) -> Result<Verified, VerifyError> {
+    // Under the lock only the bytes are read; checking them (signatures, hashes) happens
+    // after it is released, so a verifier never holds up a writer for longer than a read.
+    let read = || {
+        let anchor = match std::fs::read(anchor_path) {
+            Ok(b) => Some(b),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => {
+                return Err(VerifyError {
+                    line: None,
+                    kind: VerifyErrorKind::Io,
+                });
+            }
+        };
+        Ok((anchor, read_file(path)?))
+    };
+    let check = |(anchor, bytes): (Option<Vec<u8>>, Vec<u8>)| {
+        let anchor = match anchor {
+            Some(a) => Some(parse_anchor(&a, opts.keys, opts.now_unix_ms)?),
+            None => None,
+        };
+        let with_anchor = VerifyOptions {
+            keys: opts.keys,
+            now_unix_ms: opts.now_unix_ms,
+            python_compat: opts.python_compat,
+            anchor,
+        };
+        let v = verify_bytes(&bytes, &with_anchor)?;
+        if with_anchor.anchor.is_none() {
+            return Err(VerifyError {
+                line: None,
+                kind: VerifyErrorKind::AnchorMissing,
+            });
+        }
+        Ok(v)
+    };
+    verify_consistent(lock_path, read, check)
+}
+
+/// A shared lock on a writers' lock file, released on drop.
+struct SharedLock(std::fs::File);
+
+impl SharedLock {
+    /// `None` if the lock file does not exist (no writer ever locked it) or cannot be locked.
+    fn take(lock_path: &Path) -> Option<SharedLock> {
+        let f = std::fs::File::open(lock_path).ok()?;
+        f.lock_shared().ok()?;
+        Some(SharedLock(f))
     }
-    Ok(v)
+}
+
+impl Drop for SharedLock {
+    fn drop(&mut self) {
+        // Unlock explicitly: Windows may release a closed handle's lock late.
+        let _ = self.0.unlock();
+    }
+}
+
+/// Runs `read` while no writer holds `lock_path`, so it sees whole appends only, then
+/// `check` on what it read, with the lock released. Writers create the lock file before
+/// they write, so with no lock file at the start there was no writer yet; if one appeared
+/// during the read and `check` found a partial line, the read is repeated under the lock.
+/// A lock that cannot be taken leaves the read unlocked, as before (a possible false
+/// alarm, never a missed one).
+fn verify_consistent<T, V>(
+    lock_path: &Path,
+    read: impl Fn() -> Result<T, VerifyError>,
+    check: impl Fn(T) -> Result<V, VerifyError>,
+) -> Result<V, VerifyError> {
+    let (was_locked, got) = {
+        let held = SharedLock::take(lock_path);
+        (held.is_some(), read()?)
+    };
+    let r = check(got);
+    if !was_locked && matches!(&r, Err(e) if e.kind == VerifyErrorKind::PartialLine) {
+        let again = {
+            let Some(_held) = SharedLock::take(lock_path) else {
+                return r;
+            };
+            read()?
+        };
+        return check(again);
+    }
+    r
 }
 
 /// Verifies log bytes (the file contents); `verify_file` reads the file and calls this.
