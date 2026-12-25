@@ -540,3 +540,83 @@ outcomes for every intent `unknown_outcomes` lists, run on startup and periodica
 fairness argument; after it lands, the liveness version of E-F1-1 (option 1) returns.
 
 Decision still needed: approve T-RECON, or accept the alarm reading as final.
+
+## E-GU-1 (task/gate-user, 2026-12-25): complete mediation at the OS boundary, owner items
+
+The branch adds `deploy/systemd/`, `deploy/ssh/`, `scripts/close_bypass.sh` and
+`.github/workflows/gate-user.yml` (evidence in `status/gate-user.md`). No protected path was
+changed: `gate-user.yml` is a new workflow, which is not in CODEOWNERS, the guard's frozen
+list or `check-protected.sh` (the E2 gap). Decisions:
+
+1. Make `gate-user` code-owned and a required check? Without that, a later change can turn
+   `close_bypass.sh` or the workflow into a no-op and nothing but review notices (E2).
+2. The units pin `--path trusted`, while the MCP default is still `legacy` (E33). Keep the
+   pin in the shipped unit, or follow the default?
+3. Revoking the tokens the agent saw before is manual and per backend; it cannot be
+   automated generically. Who owns that step for the real cloud account of the earlier
+   incident, and has it been done?
+4. The harness adds `PerSourcePenaltyExemptList 127.0.0.1,::1` to the runner's sshd (test
+   only; OpenSSH 10 otherwise resets loopback after refused sessions and later rows would
+   pass for the wrong reason). Not part of the shipped sshd snippet. Accept?
+5. Admin on the gate host or in the cloud account bypasses everything; this is stated in
+   `docs/gate-setup.md` and MED-1. Accepted residual?
+
+### E-GU-1 decisions (owner, 2026-12-25) and what was done
+
+1. **Yes: code-owned and a required check.** The workflow now fails when any expected row is
+   missing or not PASS (row R0 in `close_bypass.sh`, plus a separate workflow step that
+   re-reads the table and needs 18 attack rows at 91 -> 91 and C1 at 91 -> 0), so zero
+   attacks or a control that does not delete everything cannot pass.
+   `.github/CODEOWNERS` is a kit file (`check-protected.sh`, CLAUDE.md "only Ali changes
+   these, on main"), so it is NOT changed on this branch. Proposed change for the owner to
+   apply on main:
+   ```
+   /.github/workflows/gate-user.yml @Aliipou
+   /scripts/close_bypass.sh         @Aliipou
+   /scripts/gate_user/              @Aliipou
+   /deploy/                         @Aliipou
+   ```
+   Required check to add in branch protection (not touched by agents): job
+   `close_bypass.sh under real systemd (ubuntu)` of workflow `gate-user`.
+2. **Yes: the shipped setup keeps forcing `--path trusted`.** The MCP default is not
+   changed here; that is a separate PR (T4/E33).
+3. **Token revocation: NOT DONE.** Revoked on: `<owner fills in date and what was revoked>`.
+   Until the owner writes DONE, the old tokens are treated as live and the incident is not
+   called closed (status, docs, KNOWN_GAPS MED-1 say so).
+4. **Not accepted as it was.** The setting was `PerSourcePenaltyExemptList 127.0.0.1,::1`
+   in a test-only drop-in. Why it had been added: OpenSSH 10's per-source penalties
+   (`PerSourcePenalties`) throttle repeated refused sessions from one source address, so
+   later rows never reached the gate (first run 51838727603: "kex_exchange_identification:
+   Connection reset by 127.0.0.1 port 22"). A real machine should keep the penalties, so the
+   exemption is removed. The test now installs the shipped snippet unchanged (row U2 checks
+   it byte for byte and that no exemption list is set) and gives each SSH row its own
+   loopback source (`BindAddress=127.0.0.2x`; default `PerSourceNetBlockSize` /32). The
+   "vacuous row" detection stays, so a penalized row fails.
+5. **Accepted as a residual risk, on two conditions**, now written next to the risk in
+   `docs/gate-setup.md`, MED-1 and `design/gate-user.md`: (a) no agent ever holds admin on
+   the gate host or the cloud account; (b) the audit log is also copied to a place the gate
+   host's admin cannot rewrite. (b) is OPEN: E-GU-2.
+
+## E-GU-2 (task/gate-user, 2026-12-25): no remote append-only copy of the audit log exists
+
+Condition (b) of E-GU-1 item 5 needs the gate's audit log, or at least its signed chain
+head, copied somewhere the gate host's admin cannot rewrite. `dos-audit` has the `Anchor`
+trait and only one implementation, `FileAnchor` (`crates/dos-audit/src/anchor.rs`: "Publish
+to something the log's writer cannot rewrite (a WORM bucket, another host) for real
+tamper-evidence"); no remote, WORM or transparency-log sink exists, and the CLI has no flag
+to select one. So there is nothing to enable in the gate unit. This is the same open
+decision as E10/E-A1 (production refuses a file-only anchor). Until a remote sink exists,
+the residual risk "admin on the gate host" is not covered. Decision needed: which sink
+(object store with object lock, a second host over SSH append-only, a transparency log), and
+whether it is a release blocker for the gate deployment.
+
+### E-GU-2 decision (owner, 2026-12-25)
+
+Off-host audit copy: **AWS S3 Object Lock in COMPLIANCE mode** (not governance), in a
+**separate AWS account with a different admin** from the gate host and the cloud account.
+**Release is BLOCKED** until a test shows that the gate's admin cannot delete or overwrite
+an entry (or shorten its retention). Residual, stated: closing the whole AWS account that
+holds the bucket is still an escape. Design: `design/audit-s3-anchor.md` (an `S3Anchor` for
+`dos_audit::Anchor`, entries plus signed heads, put-only role, MinIO object-lock test in CI as
+a stand-in, real AWS as a manual owner step). Not implemented yet; condition (b) of E-GU-1
+item 5 stays OPEN until it is implemented and the release-gate test passes.

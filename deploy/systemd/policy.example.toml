@@ -1,0 +1,15 @@
+# Example gate policy for the systemd install (docs/gate-setup.md). Install it as
+# /var/lib/dos-gate/policy.toml, owner dos-gate, mode 0400. Used by scripts/close_bypass.sh.
+profile = "balanced"
+
+[[rule]]
+server = "cloud"
+tool = "list_files"
+decision = "allow"
+reason = "reading the file list is harmless"
+
+[[rule]]
+server = "cloud"
+tool = "delete_file"
+decision = "deny"
+reason = "deleting cloud files is never allowed for the agent"
