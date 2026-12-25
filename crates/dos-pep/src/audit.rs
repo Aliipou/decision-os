@@ -68,7 +68,10 @@ pub(crate) fn intent<A: AuditSink>(
         vec![
             ("kind", string("intent")),
             ("now_unix_ms", int(now)),
-            ("kid", string(&c.kid)),
+            // DOS-TR-1: not `kid`. The sink reserves `kid` for its own signing key id
+            // (dos-audit RESERVED) and refuses entries that carry it; this is the key id
+            // of the signed decision.
+            ("decision_kid", string(&c.kid)),
             ("tool", string(&c.tool)),
             ("verdict", string(c.verdict.as_str())),
             ("action_binding", string(&c.binding)),

@@ -437,37 +437,16 @@ impl RevocationSource for NoRevocationStore {
     }
 }
 
-/// The signed log as the PEP's sink. `dos-pep` names the decision key `kid` in its
-/// `intent` entry, but `kid` is a field `dos_audit::FileSink` reserves for its own signing
-/// key and refuses (so every intent was `audit_unavailable`). It is written as
-/// `decision_kid`; nothing else changes. Unparseable input is refused, not passed on.
+/// The signed log as the PEP's sink: entries go to `dos_audit::FileSink` unchanged.
+/// `dos-pep` writes the decision key id as `decision_kid` (DOS-TR-1), so no rename is
+/// needed here. An entry that still carries `kid` (a field `FileSink` reserves for its own
+/// signing key) is refused by `FileSink` and the PEP fails closed (`audit_unavailable`);
+/// it is never rewritten.
 pub struct PepSink(FileSink);
 
 impl AuditSink for PepSink {
     fn append(&self, entry_jcs: &[u8]) -> Result<AuditReceipt, StoreError> {
-        let Canon::Object(fields) =
-            parse_strict(entry_jcs).map_err(|_| StoreError::InvalidInput)?
-        else {
-            return Err(StoreError::InvalidInput);
-        };
-        if fields.iter().any(|(k, _)| k == "decision_kid") {
-            return Err(StoreError::InvalidInput);
-        }
-        let renamed = fields
-            .into_iter()
-            .map(|(k, v)| {
-                (
-                    if k == "kid" {
-                        "decision_kid".to_owned()
-                    } else {
-                        k
-                    },
-                    v,
-                )
-            })
-            .collect();
-        let bytes = to_jcs(&Canon::Object(renamed)).map_err(|_| StoreError::InvalidInput)?;
-        self.0.append(&bytes)
+        self.0.append(entry_jcs)
     }
 }
 
