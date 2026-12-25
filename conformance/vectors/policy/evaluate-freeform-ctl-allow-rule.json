@@ -1,0 +1,34 @@
+{
+  "v": 1,
+  "area": "policy",
+  "name": "evaluate-freeform-ctl-allow-rule",
+  "input": {
+    "op": "evaluate",
+    "policy": "[[rule]]\ntool = \"query_database\"\ndecision = \"allow\"\n",
+    "flavor": "posix",
+    "env": {
+      "HOME": "/home/alice",
+      "PROJ": "/srv/proj",
+      "EMPTY": ""
+    },
+    "client": "c",
+    "server": "db",
+    "tool": "query_database",
+    "model": null,
+    "args": {
+      "sql": "x"
+    },
+    "hints": [],
+    "learned": {}
+  },
+  "expected": {
+    "ok": {
+      "decision": "allow",
+      "purpose": "rule:1",
+      "reason": "allowed by rule 1 (tool=query_database)",
+      "redact": [],
+      "source": "policy"
+    }
+  },
+  "source": "DEC-FF-01 findings/decision-freeform.md; oracle decision_os_min/gateway/policy.py"
+}

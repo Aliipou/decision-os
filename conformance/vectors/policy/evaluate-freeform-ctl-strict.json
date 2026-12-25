@@ -1,0 +1,34 @@
+{
+  "v": 1,
+  "area": "policy",
+  "name": "evaluate-freeform-ctl-strict",
+  "input": {
+    "op": "evaluate",
+    "policy": "profile = \"strict\"\n",
+    "flavor": "posix",
+    "env": {
+      "HOME": "/home/alice",
+      "PROJ": "/srv/proj",
+      "EMPTY": ""
+    },
+    "client": "c",
+    "server": "db",
+    "tool": "query_database",
+    "model": null,
+    "args": {
+      "sql": "x"
+    },
+    "hints": [],
+    "learned": {}
+  },
+  "expected": {
+    "ok": {
+      "decision": "ask",
+      "purpose": "profile:strict:read",
+      "reason": "strict profile asks for read-only tools",
+      "redact": [],
+      "source": "profile"
+    }
+  },
+  "source": "DEC-FF-01 findings/decision-freeform.md; oracle decision_os_min/gateway/policy.py"
+}

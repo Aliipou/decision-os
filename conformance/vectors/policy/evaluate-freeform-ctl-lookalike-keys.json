@@ -1,0 +1,37 @@
+{
+  "v": 1,
+  "area": "policy",
+  "name": "evaluate-freeform-ctl-lookalike-keys",
+  "input": {
+    "op": "evaluate",
+    "policy": "profile = \"balanced\"\n",
+    "flavor": "posix",
+    "env": {
+      "HOME": "/home/alice",
+      "PROJ": "/srv/proj",
+      "EMPTY": ""
+    },
+    "client": "c",
+    "server": "db",
+    "tool": "get_issue",
+    "model": null,
+    "args": {
+      "description": "x",
+      "transcript": "y",
+      "codename": "z",
+      "encoded": 1
+    },
+    "hints": [],
+    "learned": {}
+  },
+  "expected": {
+    "ok": {
+      "decision": "allow",
+      "purpose": "profile:balanced:read",
+      "reason": "balanced profile allows read-only tools",
+      "redact": [],
+      "source": "profile"
+    }
+  },
+  "source": "DEC-FF-01 findings/decision-freeform.md; oracle decision_os_min/gateway/policy.py"
+}

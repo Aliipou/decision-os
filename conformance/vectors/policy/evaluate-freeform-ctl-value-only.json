@@ -1,0 +1,34 @@
+{
+  "v": 1,
+  "area": "policy",
+  "name": "evaluate-freeform-ctl-value-only",
+  "input": {
+    "op": "evaluate",
+    "policy": "profile = \"balanced\"\n",
+    "flavor": "posix",
+    "env": {
+      "HOME": "/home/alice",
+      "PROJ": "/srv/proj",
+      "EMPTY": ""
+    },
+    "client": "c",
+    "server": "db",
+    "tool": "search_files",
+    "model": null,
+    "args": {
+      "pattern": "DROP TABLE t"
+    },
+    "hints": [],
+    "learned": {}
+  },
+  "expected": {
+    "ok": {
+      "decision": "allow",
+      "purpose": "profile:balanced:read",
+      "reason": "balanced profile allows read-only tools",
+      "redact": [],
+      "source": "profile"
+    }
+  },
+  "source": "DEC-FF-01 findings/decision-freeform.md; oracle decision_os_min/gateway/policy.py"
+}

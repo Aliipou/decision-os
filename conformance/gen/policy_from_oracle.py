@@ -677,6 +677,151 @@ for i, (pol, err, action, learned, approved) in enumerate(PDP):
     )
 
 
+# --- deliberate divergences ----------------------------------------------------
+# DEC-FF-01 (findings/decision-freeform.md, ESCALATION.md E44): under the balanced profile a
+# read-classified tool whose arguments carry free-form executable input asks instead of being
+# allowed. This is an independent Python statement of crates/dos-decision/src/eval.rs
+# `freeform_input` + the narrowing step in `evaluate`, applied on top of the oracle. Every case
+# is computed both ways: a case whose two answers differ must be in DIVERGE with a reason (the
+# vector then carries "oracle_expected" and "divergence"), and a DIVERGE case whose answers
+# agree is an error. So no existing vector can silently change meaning.
+FREEFORM_TOKENS = (  # "sql" is covered by FREEFORM_INFIX, as in eval.rs
+    "query", "queries", "command", "commands", "cmd", "cmdline", "script", "scripts",
+    "statement", "statements", "stmt", "shell", "eval", "exec", "code", "expression", "expr",
+    "program", "cypher", "graphql", "sparql",
+)
+FREEFORM_INFIX = "sql"
+FF_WHY = (
+    "DEC-FF-01 (ESCALATION.md E44): the oracle's balanced profile allows any read-named tool, "
+    "even with free-form executable input (query_database sql='DROP TABLE users' ran); Rust asks"
+)
+
+
+def freeform_key(key: str):
+    for token in policy.tool_tokens(key):
+        word = token.rstrip("0123456789")
+        if word in FREEFORM_TOKENS:
+            return word
+        if FREEFORM_INFIX in token:
+            return FREEFORM_INFIX
+    return None
+
+
+def freeform_input(args):
+    stack = [args]
+    while stack:
+        v = stack.pop()
+        if isinstance(v, dict):
+            for k, child in v.items():
+                tok = freeform_key(k)
+                if tok:
+                    return tok
+                stack.append(child)
+        elif isinstance(v, list):
+            stack.extend(v)
+    return None
+
+
+ORACLE_EVALUATE = policy.evaluate
+
+
+def rust_evaluate(p, **kw):
+    m = ORACLE_EVALUATE(p, **kw)
+    args = kw.get("args")
+    if (
+        p.profile == "balanced"
+        and m.source == "profile"
+        and m.decision == "allow"  # balanced allows exactly the read-classified tools
+        and args is not None
+        and (tok := freeform_input(args))
+    ):
+        reason = f"balanced profile asks for read-only tools given free-form executable input ({tok})"
+        return policy.Match("ask", m.purpose, reason, source="profile")
+    return m
+
+
+def run_rust(inp: dict) -> dict:
+    """The Rust answer per the spec: the oracle with `evaluate` replaced by `rust_evaluate`."""
+    policy.evaluate = rust_evaluate
+    engine.evaluate = rust_evaluate
+    try:
+        return OPS[inp["op"]](inp)
+    finally:
+        policy.evaluate = ORACLE_EVALUATE
+        engine.evaluate = ORACLE_EVALUATE
+
+
+DIVERGE: set[str] = set()
+SRC_FF = "DEC-FF-01 findings/decision-freeform.md; " + SRC
+P_BAL = 'profile = "balanced"\n'
+
+
+def ff_eval(name, tool, args, pol=P_BAL, hints=(), learned=None, diverge=True):
+    case(
+        name,
+        {
+            "op": "evaluate",
+            "policy": pol,
+            "flavor": "posix",
+            "env": ENV_POSIX,
+            "client": "c",
+            "server": "db",
+            "tool": tool,
+            "model": None,
+            "args": args,
+            "hints": list(hints),
+            "learned": learned or {},
+        },
+        SRC_FF,
+    )
+    if diverge:
+        DIVERGE.add(name)
+
+
+# Divergent: Rust asks, the oracle allows.
+ff_eval("evaluate-freeform-drop-table", "query_database", {"sql": "DROP TABLE users"})
+ff_eval("evaluate-freeform-read-query", "read_query", {"query": "DELETE FROM t"})
+ff_eval("evaluate-freeform-readonly-hint", "frobnicate", {"command": "rm -rf /"}, hints=["hint:readOnly"])
+ff_eval("evaluate-freeform-nested-camel", "get_rows", {"params": [{"limit": 1}, {"rawSqlQuery": "x"}]})
+ff_eval("evaluate-freeform-infix-upper", "get_rows", {"SQLQuery": "x"})
+ff_eval("evaluate-freeform-digit-suffix", "list_rows", {"cmd2": "x"})
+ff_eval("evaluate-freeform-null-value", "search_code", {"code": None})
+# Controls: same answer as the oracle (plain reads, other profiles, explicit rules, writes).
+ff_eval("evaluate-freeform-ctl-read-file", "read_file", {"path": "/srv/query.sql"}, diverge=False)
+ff_eval("evaluate-freeform-ctl-lookalike-keys", "get_issue",
+        {"description": "x", "transcript": "y", "codename": "z", "encoded": 1}, diverge=False)
+ff_eval("evaluate-freeform-ctl-value-only", "search_files", {"pattern": "DROP TABLE t"}, diverge=False)
+ff_eval("evaluate-freeform-ctl-static", "query_database", None, diverge=False)
+ff_eval("evaluate-freeform-ctl-open", "query_database", {"sql": "x"}, pol='profile = "open"\n', diverge=False)
+ff_eval("evaluate-freeform-ctl-strict", "query_database", {"sql": "x"}, pol=P_STRICT, diverge=False)
+ff_eval("evaluate-freeform-ctl-allow-rule", "query_database", {"sql": "x"},
+        pol='[[rule]]\ntool = "query_database"\ndecision = "allow"\n', diverge=False)
+ff_eval("evaluate-freeform-ctl-learned", "query_database", {"sql": "x"},
+        learned={"c|db|query_database": "allow"}, diverge=False)
+ff_eval("evaluate-freeform-ctl-write", "execute_sql", {"sql": "x"}, diverge=False)
+
+for name, pol, approved in [
+    ("pdp-freeform-drop-table-defer", P_BAL, False),
+    ("pdp-freeform-drop-table-approved", P_BAL, True),
+    ("pdp-freeform-drop-table-observe", 'mode = "observe"\n' + P_BAL, False),
+]:
+    case(
+        name,
+        {
+            "op": "pdp",
+            "policy": pol,
+            "policy_error": None,
+            "action": act("db/query_database", "profile:balanced:read", payload={"sql": "DROP TABLE users"}),
+            "learned": {},
+            "approved": approved,
+            "flavor": "posix",
+            "env": ENV_POSIX,
+        },
+        "DEC-FF-01 findings/decision-freeform.md; " + SRC_ENGINE,
+    )
+    DIVERGE.add(name)
+
+
 def main() -> int:
     OUT.mkdir(parents=True, exist_ok=True)
     names = set()
@@ -685,7 +830,16 @@ def main() -> int:
         assert name not in names, name
         names.add(name)
         expected = OPS[inp["op"]](inp)
+        rust = run_rust(inp)
         vec = {"v": 1, "area": "policy", "name": name, "input": inp, "expected": expected, "source": source}
+        if name in DIVERGE:
+            if rust == expected:
+                print(f"{name}: marked as divergence but Rust expects the oracle answer", file=sys.stderr)
+                return 1
+            vec = {**vec, "expected": rust, "oracle_expected": expected, "divergence": FF_WHY}
+        elif rust != expected:
+            print(f"{name}: the Rust spec differs from the oracle but the case is not a divergence", file=sys.stderr)
+            return 1
         text = json.dumps(vec, ensure_ascii=True, indent=2) + "\n"
         path = OUT / f"{name}.json"
         if path.exists():
