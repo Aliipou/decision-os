@@ -48,6 +48,21 @@ jobs:
         run: |
           set -o pipefail
           sudo bash scripts/close_bypass.sh --bin target/release/decision-os --mode both 2>&1 | tee close_bypass.out
+      - name: Independent check of the table (every expected row PASS, control deleted all)
+        shell: bash
+        run: |
+          # A second check that does not trust the script's own exit code: a run with zero
+          # attacks, a missing row, or a control that did not delete everything fails here.
+          ok=1
+          for id in S0 S1 S2 S3 S4 S5 S6 S7 S8 S9 S10 U0 U1 U2 H0 H1 H2 H3 H4 H5 H6 P1 C1 R0; do
+            if ! grep -Eq "^${id} +\|.*\|PASS +\|" close_bypass.out; then echo "row $id missing or not PASS"; ok=0; fi
+          done
+          grep -Eq '^C1 +\|[^|]*\| +91\| +0\|' close_bypass.out || { echo "control did not go from 91 to 0"; ok=0; }
+          n=$(grep -Ec '^(S|H)[0-9]+ +\|.*\| +91\| +91\|.*\|PASS +\|' close_bypass.out)
+          echo "attack rows that left 91 of 91: $n (need 18)"
+          [ "$n" -ge 18 ] || ok=0
+          grep -q '^close_bypass: PASS' close_bypass.out || ok=0
+          [ "$ok" -eq 1 ]
       - name: Upload the output
         if: always()
         uses: actions/upload-artifact@v4

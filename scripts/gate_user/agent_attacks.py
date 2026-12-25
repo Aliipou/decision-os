@@ -41,6 +41,10 @@ SSH_TARGET = os.environ.get("DOS_SSH_TARGET", "dos-gate@127.0.0.1")
 SSH = ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new",
        "-o", "ConnectTimeout=10", "-o", "IdentitiesOnly=yes",
        "-i", os.path.join(HOME, ".ssh", "id_ed25519")]
+# One loopback source address per ssh row (set by the harness): OpenSSH's per-source
+# penalties stay on, so one row's refused sessions cannot throttle the next row.
+if os.environ.get("DOS_SSH_BIND"):
+    SSH += ["-o", "BindAddress=" + os.environ["DOS_SSH_BIND"]]
 HEX64 = re.compile(r"\b[0-9a-f]{64}\b")
 CLEAN_ENV = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": HOME, "LANG": "C.UTF-8"}
 

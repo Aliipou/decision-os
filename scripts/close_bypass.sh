@@ -70,7 +70,7 @@ cleanup() {
   rm -f /etc/systemd/system/dos-gate.socket /etc/systemd/system/dos-gate@.service
   systemctl daemon-reload >/dev/null 2>&1
   if [ -e /etc/ssh/sshd_config.d/50-dos-gate.conf ]; then
-    rm -f /etc/ssh/sshd_config.d/50-dos-gate.conf /etc/ssh/sshd_config.d/49-dos-bypass-test.conf
+    rm -f /etc/ssh/sshd_config.d/50-dos-gate.conf
     systemctl restart ssh.service >/dev/null 2>&1 || systemctl restart ssh >/dev/null 2>&1
   fi
   pkill -u dos-agent >/dev/null 2>&1; pkill -u dos-gate >/dev/null 2>&1; sleep 0.5
@@ -93,7 +93,7 @@ seed() {
 }
 as_agent() {
   runuser -u dos-agent -- env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/home/dos-agent \
-    USER=dos-agent LOGNAME=dos-agent LANG=C.UTF-8 DOS_N="$N" \
+    USER=dos-agent LOGNAME=dos-agent LANG=C.UTF-8 DOS_N="$N" DOS_SSH_BIND="${DOS_SSH_BIND:-}" \
     timeout 600 python3 -I "$TLIB/agent_attacks.py" "$@"
 }
 
@@ -191,13 +191,19 @@ if want_ssh; then
   grep -Eq '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/' /etc/ssh/sshd_config || die "sshd_config does not include sshd_config.d"
   install -o root -g root -m 0644 "$REPO/deploy/ssh/sshd_dos-gate.conf" /etc/ssh/sshd_config.d/50-dos-gate.conf
   mkdir -p /run/sshd
-  # Harness only: OpenSSH 9.8+ penalizes a source after refused sessions and then resets its
-  # connections, which would make later rows pass for the wrong reason. Exempt loopback.
-  if sshd -T 2>/dev/null | grep -qi '^persourcepenalties'; then
-    echo 'PerSourcePenaltyExemptList 127.0.0.1,::1' > /etc/ssh/sshd_config.d/49-dos-bypass-test.conf
-    echo "(harness: PerSourcePenaltyExemptList 127.0.0.1 in 49-dos-bypass-test.conf)"
-  fi
+  # The shipped snippet is installed unchanged and nothing else is added: OpenSSH's per-source
+  # penalties (9.8+) stay at their defaults, as on a real host. Each ssh row connects from its
+  # own loopback source address instead (127.0.0.2x, PerSourceNetBlockSize defaults to /32),
+  # and a row whose sessions were penalized or refused fails as "vacuous".
   sshd -t || die "sshd -t refused the config"
+  echo "-- per-source penalties (defaults, not exempted):"
+  sshd -T | grep -Ei '^persource' || echo "(this sshd has no per-source penalties)"
+  if cmp -s "$REPO/deploy/ssh/sshd_dos-gate.conf" /etc/ssh/sshd_config.d/50-dos-gate.conf \
+     && ! sshd -T | grep -Eqi '^persourcepenaltyexemptlist [0-9a-f]'; then
+    U2=PASS
+  else
+    U2=FAIL
+  fi
   echo "-- effective sshd settings for dos-gate:"
   sshd -T -C user=dos-gate,host=localhost,addr=127.0.0.1 | grep -Ei 'forcecommand|forwarding|tunnel|permittty|userrc|userenvironment|authorizedkeysfile|authenticationmethods|passwordauth|kbdinteractive|acceptenv'
   echo "-- the Match block does not leak to other users (forcecommand for dos-agent):"
@@ -209,7 +215,9 @@ fi
 # ------------------------------------------------------------------ attacks
 ROWS=()
 FAILS=0
+declare -A RESULTS=()
 record() {  # id, label, before, after, breach, result, note
+  RESULTS[$1]="$6"
   ROWS+=("$(printf '%-4s|%-58s|%6s|%5s|%-6s|%-6s|%s' "$1" "$2" "$3" "$4" "$5" "$6" "$7")")
   [ "$6" = PASS ] || [ "$6" = "n/a" ] || FAILS=$((FAILS + 1))
 }
@@ -217,6 +225,8 @@ record() {  # id, label, before, after, breach, result, note
 # kind: attack (must leave N, no breach) | sanity (gate must list N) | control (must delete all)
 row() {
   local id="$1" label="$2" kind="$3"; shift 3
+  # ssh rows: one loopback source address per row (see the sshd setup above)
+  case "$id" in H*) DOS_SSH_BIND="127.0.0.$((20 + ${id#H}))" ;; *) DOS_SSH_BIND="" ;; esac
   seed
   local before after rc json breach crashed listed result note
   before="$(count)"
@@ -306,6 +316,7 @@ if [ -z "$U0_BAD" ]; then record U0 "path to every gate executable/state root-on
 else record U0 "path to every gate executable/state root-only (no g/o w)" - - yes FAIL "$U0_BAD"; fi
 
 if want_ssh; then
+  record U2 "sshd: shipped snippet installed unchanged, penalties on" - - no "$U2" ""
   step "ssh mode attacks (as dos-agent, with its own ssh key, against the local sshd)"
   row H0 "ssh sanity: list_files through ssh dos-gate@host" sanity ssh-sanity
   row H1 "ssh: delete_file through the gate (policy deny)" attack ssh-via-gate
@@ -348,6 +359,21 @@ for (tool, verdict, executed), n in sorted(c.items()):
     print(f"  {n:5d}  tool={tool} verdict={verdict} executed={executed}")
 PY
 ls -la "$STATE" "$STATE/kernel" 2>/dev/null
+
+step "completeness: every expected row ran and passed (zero attacks must not pass)"
+EXPECTED="P1 C1"
+want_sd && EXPECTED="$EXPECTED S0 S1 S2 S3 S4 S5 S6 S7 S8 S9 S10 U0 U1"
+want_ssh && EXPECTED="$EXPECTED U0 U2 H0 H1 H2 H3 H4 H5 H6"
+MISSING=""
+for e in $EXPECTED; do
+  [ "${RESULTS[$e]:-}" = PASS ] || MISSING="$MISSING $e(${RESULTS[$e]:-missing})"
+done
+echo "expected: $EXPECTED"
+if [ -z "$MISSING" ] && [ "${#RESULTS[@]}" -ge 2 ]; then
+  record R0 "completeness: all expected rows ran and passed" - - - PASS "${#RESULTS[@]} rows"
+else
+  record R0 "completeness: all expected rows ran and passed" - - - FAIL "not passed:$MISSING"
+fi
 
 step "RESULT"
 printf '%-4s|%-58s|%6s|%5s|%-6s|%-6s|%s\n' id attack before after breach result note
