@@ -12,3 +12,6 @@ formal/pep/PepDurable.lean 20
 formal/stack/Stack.lean 116
 formal/stack/Discharge.lean 387
 formal/stack/Regressions.lean 161
+formal/canon/Canon.lean 53
+formal/mediation/Bypass.lean 19
+formal/stack/Closed.lean 481

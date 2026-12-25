@@ -57,7 +57,8 @@ jobs:
       - name: Build every file
         run: |
           for f in formal/audit/Audit.lean formal/stack/Stack.lean formal/pep/PepDurable.lean \
-                   formal/stack/Discharge.lean formal/stack/Regressions.lean; do
+                   formal/stack/Discharge.lean formal/stack/Regressions.lean \
+                   formal/canon/Canon.lean formal/mediation/Bypass.lean formal/stack/Closed.lean; do
             echo "== $f"
             lean "$f" > "$RUNNER_TEMP/build.log" 2>&1 || { cat "$RUNNER_TEMP/build.log"; echo "$f does not build" >&2; exit 1; }
             if grep -E ': error|sorryAx' "$RUNNER_TEMP/build.log"; then echo "$f: error or sorryAx" >&2; exit 1; fi
@@ -69,8 +70,9 @@ jobs:
           bash scripts/proof-gates/lean-axiom-gate.sh --floors formal/theorem-floors.txt \
             --allowlist formal/axiom-allowlist.txt \
             formal/audit/Audit.lean formal/stack/Stack.lean formal/pep/PepDurable.lean \
-            formal/stack/Discharge.lean formal/stack/Regressions.lean | tee "$RUNNER_TEMP/gate.log"
-          grep -q 'PROOF-GATE files=5 .* result=pass' "$RUNNER_TEMP/gate.log"
+            formal/stack/Discharge.lean formal/stack/Regressions.lean \
+            formal/canon/Canon.lean formal/mediation/Bypass.lean formal/stack/Closed.lean | tee "$RUNNER_TEMP/gate.log"
+          grep -q 'PROOF-GATE files=8 .* result=pass' "$RUNNER_TEMP/gate.log"
           echo ok > "$RUNNER_TEMP/gate_ok"
       - name: Mutant base proof (writes base_proof_ok only if it builds cleanly and the gate passed)
         run: |
@@ -78,5 +80,9 @@ jobs:
           python3 formal/stack/mutants.py base formal/stack/Stack.lean "$RUNNER_TEMP/mut"
       - name: Weakened-hypothesis mutants (all 15 must fail to prove)
         run: python3 formal/stack/mutants.py run formal/stack/Stack.lean "$RUNNER_TEMP/mut"
+      - name: Mutants of the closing layer (all 21 must fail to prove)
+        run: python3 formal/stack/closed_mutants.py
+      - name: The Rust test tables are what the Lean definitions compute
+        run: bash verif/closed-refine/gen.sh --check
       - name: Gate self-test (rejects a sorry'd theorem and a dropped theorem)
         run: bash formal/stack/selftest.sh

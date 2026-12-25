@@ -540,3 +540,26 @@ outcomes for every intent `unknown_outcomes` lists, run on startup and periodica
 fairness argument; after it lands, the liveness version of E-F1-1 (option 1) returns.
 
 Decision still needed: approve T-RECON, or accept the alarm reading as final.
+
+## E-CLOSED-1 (formal/stack/Closed.lean): three places where the closed theorem and the shipped code differ
+
+`StackClosed.closed_no_unauthorized_effect` has no open obligation left, but it speaks about the
+models. Writing it showed three differences that need an owner decision.
+
+1. **`ExecOblig` is false for LIMIT.** It says the executed action has the signed fingerprint. A
+   decision with a `transformed_payload` runs that payload instead (`check.rs`, pinned by
+   `refusals.rs::limit_runs_with_transformed_payload_not_original`), so the executed action has
+   another fingerprint (`StackClosed.transformed_escapes`). `dos-kernel` never signs one, so the
+   theorem holds for its decisions (`exec_closed`, `lean_mint.rs`). Options: (a) keep the rule
+   "the kernel signs no LIMIT" and state it as an invariant; (b) restate the obligation as "the
+   executed payload is the signed one", before anything produces LIMIT. Recommended: (a) now.
+2. **The authority input of the shipped minter is the policy, not a capability chain.**
+   `Minter::mint` uses `PolicySource::decide` as `authority` ("local policy until owner
+   provisioning"). The model uses `dosAuthEval` (`verify_chain`). Until PRs 5 and 6 of
+   `design/trusted-path.md` land, the "authorized by a valid chain" clause does not describe the
+   shipped path. The MCP default is also still `legacy` (E33), which has no signed decision.
+3. **`Bypass.Holds .sound` fails with a full-power token.** `dos_decision::classify_tool` reads the
+   tool's NAME, so under the balanced profile `query_database` with `DROP TABLE` is allowed as a
+   read. That is the case `Bypass.broken .sound`. Options: (a) free-form arguments are never an
+   automatic read (Ask); (b) only read-only tokens behind auto-allowed tools
+   (`Bypass.readonly_deputy_is_sound`). Recommended: both.
