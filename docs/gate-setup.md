@@ -59,6 +59,11 @@ console, database, API provider):
    at the backend; do not rely on memory.
 
 This cannot be automated generically: every backend has its own revocation interface.
+
+**Status for the earlier incident (the real cloud account): NOT DONE.** Revoked on:
+`<owner fills in date and what was revoked>`. Until the owner writes DONE here, treat the old
+tokens as live: the incident is not closed, and the isolation below does not help against
+whoever holds a copy.
 `scripts/close_bypass.sh` checks the result for its fake backend (row S7: the revoked old
 token gets 401) and that a read-scope token cannot delete (row S8: 403).
 
@@ -206,8 +211,16 @@ was not tested.
 
 - **Admin on the gate host or in the cloud account bypasses everything.** Root (or sudo, or
   the docker group) on the gate host reads the token, the keys and the policy. An admin of
-  the cloud account can issue new tokens. Keep those rights to the owner only, never to the
-  agent or the agent's host.
+  the cloud account can issue new tokens. The owner accepted this as a residual risk
+  (2026-12-25, E-GU-1) **on two conditions, both required:**
+  1. No agent ever holds admin on the gate host or in the cloud account (not directly, not
+     through a host, CI job, sub-agent or credential it can reach).
+  2. The audit log is also copied to a place the gate host's admin cannot rewrite (an
+     append-only remote or WORM sink), so an admin's bypass is still visible. **OPEN:**
+     `dos-audit` has only a file anchor and no remote sink today, so the gate unit has
+     nothing to enable yet (E10/E-A1: production must not rely on a file-only anchor;
+     ESCALATION E-GU-2). Until that exists, condition 2 is not met and this risk is not
+     covered.
 - Other credentials the agent still holds (environment, files, CI secrets, browser
   sessions): the gate only protects the credential it holds. Revoke the rest.
 - Network egress: the agent can still reach any service it has its own access to. Block the
@@ -224,7 +237,15 @@ was not tested.
 `scripts/close_bypass.sh` (root, disposable host only; it creates throwaway users and
 refuses to run if `dos-gate`, `dos-agent` or an existing install is present) runs both modes
 against a fake backend with 91 files and prints one row per attack. CI runs it on
-`ubuntu-latest` in `.github/workflows/gate-user.yml`.
+`ubuntu-latest` in `.github/workflows/gate-user.yml`, which fails when any expected row is
+missing or not PASS (row R0 and a second check in the workflow), so a run with zero attacks
+cannot pass, and when the control (the agent holding the token) does not delete all 91.
+
+The SSH rows use the shipped `sshd_dos-gate.conf` unchanged, with OpenSSH's per-source
+penalties (`PerSourcePenalties`, OpenSSH 9.8+) left on as a real host should keep them. Each
+SSH row connects from its own loopback source address (`BindAddress=127.0.0.2x`; the default
+`PerSourceNetBlockSize` is /32), and a row whose sessions were refused or penalized fails as
+"vacuous" instead of passing.
 
 ```sh
 cargo build --release -p dos-cli

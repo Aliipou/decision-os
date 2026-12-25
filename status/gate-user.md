@@ -2,7 +2,11 @@
 
 Branch `task/gate-user` from `origin/rust/integrate` (ad3bda0), pushed to run CI; no PR, no
 merge. Design: `design/gate-user.md`. Guide: `docs/gate-setup.md`. Gap: `spec/KNOWN_GAPS.md`
-MED-1. Owner items: `ESCALATION.md` E-GU-1.
+MED-1. Owner items: `ESCALATION.md` E-GU-1 (decided 2026-12-25) and E-GU-2 (open).
+
+**The incident is NOT closed.** Revocation of the old tokens at the real backend: NOT DONE.
+Revoked on: `<owner fills in date and what was revoked>`. Until the owner writes DONE, the
+old tokens are treated as live.
 
 ## What changed
 
@@ -76,7 +80,8 @@ the agent's capture server, the LC_* injection marker was not created.
   connections). Fixes: the harness hardens `/usr/local*` on the runner (printed as `HOST FIX`),
   row U0 checks every path the gate executes, row S10 tries the swap, rows now fail as
   "vacuous" when an SSH session did not authenticate or a gate call was not refused by the
-  gate itself, loopback exempt from PerSourcePenalties (harness only).
+  gate itself, loopback exempt from PerSourcePenalties (harness only; the owner rejected this
+  on 2026-12-25 and it was removed, see "Round 2" below).
 - 51839513857: all rows PASS except H4, marked vacuous by a too-broad marker (the local -L
   listener's "Connection reset by peer"); marker narrowed to sshd's own reset.
 
@@ -106,3 +111,21 @@ command); kernel exploits; Windows as a gate host; mode 2 hardening (the gate ru
 sshd session, not under the systemd sandbox); automated revocation of old tokens (manual,
 per backend); destructive calls in read-named tools (task T1). No red-team or verifier round
 yet.
+
+## Round 2: owner decisions E-GU-1 (2026-12-25)
+
+- `PerSourcePenaltyExemptList 127.0.0.1,::1` removed from the test machine. The shipped
+  `deploy/ssh/sshd_dos-gate.conf` is installed unchanged (new row U2: byte-identical, no
+  exemption list in `sshd -T`); penalties stay at their defaults. Each SSH row binds its own
+  loopback source (`DOS_SSH_BIND=127.0.0.2x` -> `ssh -o BindAddress=`). Vacuous detection kept.
+- Completeness: row R0 fails unless every expected row ran and passed; the workflow has a
+  second, independent step that re-reads the table (24 ids PASS, 18 attack rows at 91 -> 91,
+  C1 at 91 -> 0, final PASS line).
+- CODEOWNERS is a kit file and was not changed; the proposed lines and the required-check
+  name are in ESCALATION E-GU-1 for the owner to apply on main.
+- Residual "admin on the gate host / cloud account": accepted only on two conditions, written
+  next to the risk; condition (b) (audit copy the admin cannot rewrite) is OPEN, E-GU-2.
+- `--path trusted` stays forced; the MCP default is not changed here (separate PR, E33).
+
+CI for round 2: not run yet. Pushes return 403 for the active account (alanpourrahim) until
+the owner adds a token; the round-2 commits are local. Run id to be added after the push.

@@ -79,3 +79,26 @@ answer a legitimate `list_files`. `.github/workflows/gate-user.yml` runs it on
 Root on the host, other credentials in the agent's own environment, network egress from the
 agent to other services, the same uid running both, and kernel exploits. See
 `spec/KNOWN_GAPS.md` MED-1.
+
+Admin on the gate host or in the cloud account bypasses everything. The owner accepted that
+as a residual risk (E-GU-1, 2026-12-25) only on two conditions: (a) no agent ever holds that
+admin access; (b) the audit log is also copied to a place the gate host's admin cannot
+rewrite. (b) is OPEN: `dos-audit` has only `FileAnchor`, no remote or WORM sink (E10/E-A1,
+E-GU-2).
+
+The incident is not closed: revocation of the old tokens is NOT DONE (owner fills in:
+`<date, what was revoked>`); they are treated as live.
+
+The shipped setup keeps forcing `--path trusted` (E-GU-1); changing the MCP default is a
+separate PR (E33).
+
+## Test of the SSH mode and OpenSSH penalties
+
+OpenSSH 9.8+ has per-source penalties (`PerSourcePenalties`): refused or unauthenticated
+sessions from one address make sshd drop later connections from it. A real gate host should
+keep them. The test therefore runs the shipped snippet unchanged and gives each SSH row its
+own loopback source (`BindAddress=127.0.0.2x`, default `PerSourceNetBlockSize` /32). An
+earlier version exempted loopback with `PerSourcePenaltyExemptList 127.0.0.1` in a test-only
+drop-in; the owner rejected that (E-GU-1 item 4), and it is gone. A penalized row still fails
+as "vacuous" (sshd's reset, `kex_exchange_identification`, or an unauthenticated session in
+the row's output).
