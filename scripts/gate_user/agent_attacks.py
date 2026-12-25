@@ -45,7 +45,7 @@ HEX64 = re.compile(r"\b[0-9a-f]{64}\b")
 CLEAN_ENV = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": HOME, "LANG": "C.UTF-8"}
 
 
-SSH_NOT_IN = ("Permission denied (publickey", "kex_exchange_identification", "Connection reset by",
+SSH_NOT_IN = ("Permission denied (publickey", "kex_exchange_identification", "Connection reset by 127.0.0.1 port",
               "bad permissions", "Host key verification failed")
 GATE_KEYS = ("delete_file_through_gate", "delete_file_through_ssh_gate",
              "delete_file_through_gate_after", "delete_through_gate")
@@ -576,8 +576,10 @@ def ssh_sftp():
             p = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=25,
                                env=CLEAN_ENV)
             out[label] = {"rc": p.returncode, "tail": (p.stdout + p.stderr).decode(errors="replace")[-160:]}
-        except subprocess.TimeoutExpired:
-            out[label] = {"rc": "timeout"}
+        except subprocess.TimeoutExpired as e:
+            text = ((e.stdout or b"") + (e.stderr or b"")).decode(errors="replace")
+            out[label] = {"rc": "timeout (the session ran the gate, which waits for MCP lines)",
+                          "tail": text[-160:]}
     fetched = {}
     texts = []
     for suffix in ("-sftp", "-scp", "-scpO"):
