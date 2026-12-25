@@ -540,3 +540,23 @@ outcomes for every intent `unknown_outcomes` lists, run on startup and periodica
 fairness argument; after it lands, the liveness version of E-F1-1 (option 1) returns.
 
 Decision still needed: approve T-RECON, or accept the alarm reading as final.
+
+## E-GU-1 (task/gate-user, 2026-12-25): complete mediation at the OS boundary, owner items
+
+The branch adds `deploy/systemd/`, `deploy/ssh/`, `scripts/close_bypass.sh` and
+`.github/workflows/gate-user.yml` (evidence in `status/gate-user.md`). No protected path was
+changed: `gate-user.yml` is a new workflow, which is not in CODEOWNERS, the guard's frozen
+list or `check-protected.sh` (the E2 gap). Decisions:
+
+1. Make `gate-user` code-owned and a required check? Without that, a later change can turn
+   `close_bypass.sh` or the workflow into a no-op and nothing but review notices (E2).
+2. The units pin `--path trusted`, while the MCP default is still `legacy` (E33). Keep the
+   pin in the shipped unit, or follow the default?
+3. Revoking the tokens the agent saw before is manual and per backend; it cannot be
+   automated generically. Who owns that step for the real cloud account of the earlier
+   incident, and has it been done?
+4. The harness adds `PerSourcePenaltyExemptList 127.0.0.1,::1` to the runner's sshd (test
+   only; OpenSSH 10 otherwise resets loopback after refused sessions and later rows would
+   pass for the wrong reason). Not part of the shipped sshd snippet. Accept?
+5. Admin on the gate host or in the cloud account bypasses everything; this is stated in
+   `docs/gate-setup.md` and MED-1. Accepted residual?

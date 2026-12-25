@@ -29,6 +29,19 @@ Both run the same binary on the trusted path:
 - Its own user (`dos-agent` below), never the gate's user and never root.
 - No `sudo`, not in the `docker`, `lxd`, `adm`, `wheel` or `sudo` groups, not in group
   `dos-gate`. Any of these gives it the gate's files (`docker run -v /:/host` is root).
+- It must not be able to change anything the gate executes or reads. Every file the gate
+  runs (the binary, the MCP server, `dos-gate.sh`, the interpreter) and every directory above
+  it must be root-owned and not group- or world-writable. Check this; do not assume it. The
+  stock GitHub `ubuntu-latest` runner ships `/usr/local/bin` as `root:root 777`, so any user
+  can replace a binary there and run as `dos-gate` at the next connection
+  (`scripts/close_bypass.sh` fixes it on the runner, row U0 checks the whole path, row S10
+  tries the swap):
+
+  ```sh
+  for p in /usr/local/bin/decision-os /usr/local/lib/dos-gate/mcp-server; do
+    q=$(readlink -f "$p"); while [ "$q" != / ]; do stat -c '%U %a %n' "$q"; q=$(dirname "$q"); done
+  done   # every line: owner root, and the group and other digits without write (755, 644: yes; 775, 777: no)
+  ```
 - No other copy of the credential: remove it from the agent's environment, `.env` files,
   shell history, `~/.aws`, `~/.config/gcloud`, CLI logins, browser sessions, CI secrets it
   can read, and other MCP servers it runs directly. Then revoke (next section).
