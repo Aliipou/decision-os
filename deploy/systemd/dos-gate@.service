@@ -1,0 +1,67 @@
+# Decision OS gate, one instance per agent connection (started by dos-gate.socket).
+#
+# stdin and stdout are the agent's connection; the gate spawns the real MCP server
+# (/usr/local/lib/dos-gate/mcp-server, installed by the admin) and gates every call on the
+# trusted path (minter, kernel, PEP, signed audit log). The upstream token reaches the gate
+# only as a systemd credential; the agent can read neither it nor anything in the home.
+# Install guide: docs/gate-setup.md (Linux only).
+
+[Unit]
+Description=Decision OS gate (agent connection %i)
+Documentation=https://github.com/Aliipou/decision-os/blob/main/docs/gate-setup.md
+
+[Service]
+Type=simple
+User=dos-gate
+Group=dos-gate
+ExecStart=/usr/local/bin/decision-os mcp-proxy --home /var/lib/dos-gate --client agent --server cloud --path trusted -- /usr/local/lib/dos-gate/mcp-server
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+Environment=HOME=/var/lib/dos-gate
+
+# Credential: root-only at rest (/etc/dos-gate/cloud.token, 0600 root); systemd copies it to
+# $CREDENTIALS_DIRECTORY/cloud-token, readable only by this unit's user.
+LoadCredential=cloud-token:/etc/dos-gate/cloud.token
+
+# State: policy, audit log, audit key, kernel key, spent store, approvals, locks.
+# 0700 dos-gate. The policy is read-only even for the gate (a missing policy refuses to start).
+StateDirectory=dos-gate
+StateDirectoryMode=0700
+ReadWritePaths=/var/lib/dos-gate
+ReadOnlyPaths=/var/lib/dos-gate/policy.toml
+UMask=0077
+
+# Hardening.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+# Remove for an MCP server that JIT-compiles (Node.js, the JVM).
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+KeyringMode=private
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+# The MCP server needs the network to reach its backend. Narrow it per host, e.g.:
+#   IPAddressDeny=any
+#   IPAddressAllow=<backend address>
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

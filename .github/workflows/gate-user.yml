@@ -1,0 +1,57 @@
+name: gate-user
+
+# Complete mediation (E2E-56) on a real Linux host: the gate runs as its own user under the
+# host's systemd (and, in mode 2, as an SSH ForceCommand), the agent as an unprivileged user,
+# and scripts/close_bypass.sh runs every bypass attack as the agent. Any deleted file, leaked
+# secret or open tunnel fails the job. See docs/gate-setup.md.
+on:
+  push:
+    branches: [main, task/gate-user]
+  pull_request:
+    paths:
+      - deploy/**
+      - scripts/close_bypass.sh
+      - scripts/gate_user/**
+      - .github/workflows/gate-user.yml
+      - crates/dos-cli/**
+      - crates/dos-gateway/**
+      - crates/dos-exec/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  close-bypass:
+    name: close_bypass.sh under real systemd (ubuntu)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@1.96.0
+      - name: Build the gate
+        run: cargo build --locked --release -p dos-cli
+      - name: Host facts (systemd is PID 1)
+        run: |
+          ps -p 1 -o comm=
+          systemctl --version | head -n 1
+          id
+      - name: OpenSSH server (mode 2 runs against the local sshd)
+        run: |
+          command -v sshd || { sudo apt-get update -q && sudo apt-get install -y -q openssh-server; }
+          sshd -V 2>&1 || true
+      - name: close_bypass.sh
+        shell: bash
+        run: |
+          set -o pipefail
+          sudo bash scripts/close_bypass.sh --bin target/release/decision-os --mode both 2>&1 | tee close_bypass.out
+      - name: Upload the output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: close-bypass-output
+          path: close_bypass.out
+          if-no-files-found: warn
