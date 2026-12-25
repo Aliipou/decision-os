@@ -1,0 +1,17 @@
+# cargo-mutants allowlist (scripts/mutants/gate.py).
+# One entry per line:  <file>:<line>:<col>: <mutation description> | <written justification>
+# (the full mutant name as cargo-mutants prints it). An entry allows exactly one mutant.
+# A missed or timed-out mutant not listed here fails .github/workflows/mutants.yml; a
+# stale entry fails it too.
+# --- Equivalent mutants (no input can tell them apart from the original) ---
+crates/dos-audit/src/sink.rs:150:36: replace + with * in scan_tail | sink.rs:150 and :166, `i + 1` -> `i * 1`: the sliced line then starts with the preceding '\n', and parse_strict skips leading whitespace, so (seq, prev_hash, entry_hash) are the same for every input.
+crates/dos-audit/src/sink.rs:166:34: replace + with * in scan_tail | sink.rs:150 and :166, `i + 1` -> `i * 1`: the sliced line then starts with the preceding '\n', and parse_strict skips leading whitespace, so (seq, prev_hash, entry_hash) are the same for every input.
+crates/dos-audit/src/sink.rs:108:33: replace || with && in FileSink::repair_torn_tail | for an empty file or one ending in '\n' the mutant falls through to keep = rposition('\n')+1 = len (or 0 for empty), truncates to the same length and returns 0: same result and file content, one extra fsync.
+crates/dos-audit/src/sink.rs:269:28: replace match guard h > a.seq with true in FileSink::check_against_anchor | the guard is reached only when h != a.seq or the hash differs; verify_bytes with that anchor then fails (Truncated for h < a.seq, AnchorMismatch for h == a.seq), which is the Err the `_` arm returns.
+crates/dos-audit/src/sink.rs:269:30: replace > with >= in FileSink::check_against_anchor | the extra case h == a.seq (hash differs, else the first arm matched) goes to verify_bytes, which returns AnchorMismatch: the same Err as the `_` arm.
+crates/dos-audit/src/sink.rs:350:26: replace * with + in read_tail | STEP 64*1024 -> 64+1024 only changes the chunk size of the backwards read; the loop stops on the same condition (two newlines or start of file) and MAX_TAIL_BYTES is checked on the total, so the returned tail is the same.
+crates/dos-authority/src/revocation.rs:46:35: replace || with && in RevocationNotice::from_value | reached only from SignedRevocation::parse after parse_strict, which refuses duplicate names; with distinct names, a member count other than 4 or an unknown name leaves a known member missing, and the `get` that follows returns the same BadShape.
+crates/dos-authority/src/revocation.rs:122:25: replace || with && in SignedRevocation::parse | same argument on the outer object: parse_strict refuses duplicate names, so any object the mutant lets through lacks "notice" or "sig", and the following lookup returns the same BadShape.
+# --- Timeouts (an infinite loop, detected only by the cargo-mutants timeout) ---
+crates/dos-audit/src/verify.rs:142:28: replace + with - in verify_bytes | verify.rs:142 `nl + 1` -> `nl - 1`: on a CRLF log in python_compat mode the remainder restarts at the '\r' line, which compat skips without advancing, so verify loops forever; the run is killed by the timeout. A test cannot observe a hang without one.
+crates/dos-audit/src/verify.rs:142:28: replace + with * in verify_bytes | verify.rs:142 `nl + 1` -> `nl * 1`: the next line is the empty remainder before '\n', which compat mode skips without advancing, so it loops forever; killed by the timeout.
