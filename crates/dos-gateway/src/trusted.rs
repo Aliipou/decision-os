@@ -15,7 +15,7 @@ use dos_audit::FileSink;
 use dos_core::canon::{Value as Canon, parse_strict, to_jcs};
 use dos_core::sign::{SigningKey, hex_encode};
 use dos_core::store::{
-    AuditReceipt, AuditSink, KeyStore, RevocationSource, Spend, SpentStore, StoreError,
+    AuditReceipt, AuditSink, KeyStore, RevocationSource, Spend, SpendAt, SpentStore, StoreError,
 };
 use dos_core::verdict::Verdict;
 use dos_exec::{
@@ -478,6 +478,23 @@ impl SpentStore for BoxedSpent {
     fn try_spend(&self, token_id: &str, expires_at_unix_ms: i64) -> Result<Spend, StoreError> {
         self.0.try_spend(token_id, expires_at_unix_ms)
     }
+    // Forward the durable-clock methods too (design/pep-durable-clock.md): the defaults
+    // would drop the store's durable mark and reopen RT-4 through this wrapper.
+    fn high_water(&self) -> Result<Option<i64>, StoreError> {
+        self.0.high_water()
+    }
+    fn try_spend_at(
+        &self,
+        token_id: &str,
+        expires_at_unix_ms: i64,
+        now_unix_ms: i64,
+    ) -> Result<SpendAt, StoreError> {
+        self.0
+            .try_spend_at(token_id, expires_at_unix_ms, now_unix_ms)
+    }
+    fn time_ceiling(&self) -> Result<Option<i64>, StoreError> {
+        self.0.time_ceiling()
+    }
 }
 
 /// The sqlite store shared between the PEP (spend) and the purge of expired entries.
@@ -486,6 +503,23 @@ struct SharedSqlite(Arc<SqliteSpentStore>);
 impl SpentStore for SharedSqlite {
     fn try_spend(&self, token_id: &str, expires_at_unix_ms: i64) -> Result<Spend, StoreError> {
         self.0.try_spend(token_id, expires_at_unix_ms)
+    }
+    // Forward the durable-clock methods too (design/pep-durable-clock.md): the defaults
+    // would drop the store's durable mark and reopen RT-4 through this wrapper.
+    fn high_water(&self) -> Result<Option<i64>, StoreError> {
+        self.0.high_water()
+    }
+    fn try_spend_at(
+        &self,
+        token_id: &str,
+        expires_at_unix_ms: i64,
+        now_unix_ms: i64,
+    ) -> Result<SpendAt, StoreError> {
+        self.0
+            .try_spend_at(token_id, expires_at_unix_ms, now_unix_ms)
+    }
+    fn time_ceiling(&self) -> Result<Option<i64>, StoreError> {
+        self.0.time_ceiling()
     }
 }
 
