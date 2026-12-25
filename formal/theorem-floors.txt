@@ -15,3 +15,5 @@ formal/stack/Regressions.lean 161
 formal/canon/Canon.lean 53
 formal/mediation/Bypass.lean 19
 formal/stack/Closed.lean 481
+formal/cell/Cell.lean 31
+formal/cell/Principles.lean 193

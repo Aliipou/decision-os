@@ -21,6 +21,8 @@ never edited to make something pass (RUST_REWRITE.md rule 7).
 | `canon/Canon.lean` | RFC 8785 bytes and the fingerprint (`dos-core` `canon.rs`, `fingerprint.rs`) | `jcs_eq_iff`, `jcs_injective`, `jcs_respects_order`, `ser_prefix`, `key_injective`, `view_injective`, `binding_determines_action`, `fingerprint_respects_order`, `without_distinct`, `witness_*` |
 | `mediation/Bypass.lean` | one deployment and every behaviour of an agent in it: reading, writing, telling, taking credentials, changing configurations, approving, calling the service itself or through a deputy | `no_unapproved_effect`, `agent_never_learns`, `every_fact_is_needed`, `readonly_suffices`, `alarm_is_conclusive`, `bound_token_is_harmless`, `readonly_deputy_is_sound`, `useful` |
 | `stack/Closed.lean` (generated) | the stack with the kernel, executor, canonicalization and mediation obligations discharged | `closed_no_unauthorized_effect`, `closed_witness`, `kernel_closed`, `mint_spec`, `reach_guarded`, `exec_closed`, `transformed_escapes`, `canon_closed`, `fp_no_collision`, `mediation_closed` |
+| `cell/Cell.lean` | the smallest deletion kernel, `crates/dos-cell`, against every possible agent | `gone_had_every_yes`, `one_holder_blocks`, `no_holder_no_deletion`, `a_yes_works_once`, `withdrawn_is_dead`, `stale_does_nothing`, `survives_all_but_one`, `one_machine_is_not_enough` |
+| `cell/Principles.lean` (generated) | the cell against `CoreV2` | `cell_respects_core` |
 
 What each theorem group says, in one line:
 

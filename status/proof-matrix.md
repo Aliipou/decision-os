@@ -18,6 +18,7 @@ definition. TOP: the layer is used in `StackClosed.closed_no_unauthorized_effect
 | Spent store on disk | `persist_model` | `refine/trace-spentstore`: trace validation. A-ATOM, A-DUR (fsync, rename) are assumptions | model only |
 | Policy (`dos-decision`) | none | vectors only. E-CLOSED-1 item 3 is a hole in it | no |
 | Gateway, MCP and model proxies | none | vectors and tests | no |
+| `dos-cell` (proposal) | proved here: `Cell`, `Principles` | `allowed`: proved on the machine code for all inputs. The rest: tests and mutants | separate from the stack |
 
 ## What the top theorem still assumes
 

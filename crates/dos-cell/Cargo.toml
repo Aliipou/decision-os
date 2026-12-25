@@ -1,0 +1,15 @@
+[package]
+name = "dos-cell"
+version = "0.1.0"
+description = "Decision OS cell: the smallest deletion kernel. One socket, two commands, one number of state."
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["zeroize", "fast"] }
+getrandom = "0.4"
