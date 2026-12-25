@@ -151,7 +151,7 @@ from the oracle, the vector records both: `oracle_expected` and `expected`.
 
 | Area | Files | What it covers |
 |---|---:|---|
-| `policy` | 331 | gateway policy rules, profiles, errors |
+| `policy` | 350 | gateway policy rules, profiles, errors (19 for DEC-FF-01 on `fix/classify-freeform`, 10 of them divergences) |
 | `install` | 109 | client config wrap, unwrap, restore |
 | `meet` | 108 | the verdict lattice, parse, compose |
 | `jcs` | 106 | RFC 8785 canonical form |
@@ -159,7 +159,7 @@ from the oracle, the vector records both: `oracle_expected` and `expected`.
 | `llm` | 26 | model gateway rewrites |
 | `audit` | 16 | chain, truncation, fork, anchors |
 | `selftest` | 15 | the runner itself |
-| **Total** | **795** | |
+| **Total** | **814** | |
 
 Not yet covered: the `executor` area (every refusal of the PEP, KNOWN_GAPS CS-1), `mcp`,
 `fingerprint`, `authority`, `attenuation`, `guardrails`. The Rust adapter answers
@@ -226,6 +226,7 @@ canonicalization and complete mediation are OPEN. Status and the F3 list are in
   decisions bind the hints (`context_digest`, PEP `context_mismatch`), docs corrected (no
   Kani harness for mint; proptest). rt_tp1_03 as changed: owner accepted 2026-12-22. Needs
   verifier round 2. See `status/trusted-path-1.md`.
+- **DEC-FF-01 (`fix/classify-freeform`, local, not pushed):** the balanced profile auto-allowed a read-named tool with free-form executable input (`query_database {"sql": "DROP TABLE users"}` dropped a test server's table; the oracle does the same). Now such a call asks (`dos-decision` `evaluate`, strictly narrowing); divergence PENDING OWNER in ESCALATION.md E44, finding `findings/decision-freeform.md`, status `status/classify-freeform.md`.
 - **Not done:** the `executor` and `mcp` vectors; `dos-py` (Phase 4); the signed release
   binaries (Phase 5); an end-to-end latency benchmark; fuzz targets in CI; any verifier
   round; the `dos-pep` Kani and fuzz targets.

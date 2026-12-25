@@ -1,0 +1,36 @@
+{
+  "v": 1,
+  "area": "policy",
+  "name": "evaluate-freeform-ctl-learned",
+  "input": {
+    "op": "evaluate",
+    "policy": "profile = \"balanced\"\n",
+    "flavor": "posix",
+    "env": {
+      "HOME": "/home/alice",
+      "PROJ": "/srv/proj",
+      "EMPTY": ""
+    },
+    "client": "c",
+    "server": "db",
+    "tool": "query_database",
+    "model": null,
+    "args": {
+      "sql": "x"
+    },
+    "hints": [],
+    "learned": {
+      "c|db|query_database": "allow"
+    }
+  },
+  "expected": {
+    "ok": {
+      "decision": "allow",
+      "purpose": "profile:balanced:read",
+      "reason": "you chose 'always allow' for db/query_database",
+      "redact": [],
+      "source": "learned"
+    }
+  },
+  "source": "DEC-FF-01 findings/decision-freeform.md; oracle decision_os_min/gateway/policy.py"
+}

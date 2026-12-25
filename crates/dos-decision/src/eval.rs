@@ -205,6 +205,74 @@ pub fn classify_tool(name: &str, hints: &[String]) -> ToolKind {
     ToolKind::Unknown
 }
 
+/// Argument-key tokens that mark free-form executable input (DEC-FF-01, ESCALATION.md E44;
+/// the list and its reasons are in findings/decision-freeform.md). A key is split like a tool
+/// name ([`tool_tokens`]: camelCase, `_`, `-`, `.`, spaces); trailing digits of a token are
+/// ignored (`query2`). `sql` is not listed here: [`FREEFORM_INFIX`] already covers a whole
+/// token `sql`.
+const FREEFORM_TOKENS: &[&str] = &[
+    "query",
+    "queries",
+    "command",
+    "commands",
+    "cmd",
+    "cmdline",
+    "script",
+    "scripts",
+    "statement",
+    "statements",
+    "stmt",
+    "shell",
+    "eval",
+    "exec",
+    "code",
+    "expression",
+    "expr",
+    "program",
+    "cypher",
+    "graphql",
+    "sparql",
+];
+
+/// `sql` also counts inside a token (`SQLQuery` is one token, `sqlquery`; `mysqlstmt`). Only
+/// `sql`: other words occur inside ordinary keys (`description` holds `script`).
+const FREEFORM_INFIX: &str = "sql";
+
+/// The first free-form token found in any object key of `args`, at any depth (objects and
+/// arrays are walked with an explicit stack, so depth cannot overflow). The key alone decides;
+/// the value is not inspected. Divergence from the oracle (DEC-FF-01).
+fn freeform_input(args: &Value) -> Option<&'static str> {
+    let mut stack = alloc::vec![args];
+    while let Some(v) = stack.pop() {
+        match v {
+            Value::Object(members) => {
+                for (key, value) in members {
+                    if let Some(t) = freeform_key(key) {
+                        return Some(t);
+                    }
+                    stack.push(value);
+                }
+            }
+            Value::Array(items) => stack.extend(items.iter()),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn freeform_key(key: &str) -> Option<&'static str> {
+    for token in tool_tokens(key) {
+        let word = token.trim_end_matches(|c: char| c.is_ascii_digit());
+        if let Some(t) = FREEFORM_TOKENS.iter().find(|t| **t == word) {
+            return Some(t);
+        }
+        if token.contains(FREEFORM_INFIX) {
+            return Some(FREEFORM_INFIX);
+        }
+    }
+    None
+}
+
 /// Divergence from the oracle (RT-DEC-03, approved in ESCALATION.md E11): for a DENY rule, an
 /// array or object argument also matches when ANY string leaf inside it matches (as a plain
 /// string, so path patterns normalise the leaf). This only widens what deny catches. Allow and
@@ -402,6 +470,24 @@ pub fn evaluate(
             reason,
             redact: r.redact.clone(),
             source: Source::Policy,
+        };
+    }
+    // DEC-FF-01 (divergence from the oracle, ESCALATION.md E44): a read-classified tool whose
+    // arguments carry free-form executable input is not auto-allowed by balanced; it asks.
+    // This only narrows (Allow -> Ask) the profile fallback; rules and learned choices above
+    // are unchanged, and the purpose keeps the oracle's form.
+    if policy.profile == Profile::Balanced
+        && kind == ToolKind::Read
+        && let Some(token) = call.args.and_then(freeform_input)
+    {
+        return Match {
+            decision: Decision::Ask,
+            purpose: profile_purpose,
+            reason: format!(
+                "balanced profile asks for read-only tools given free-form executable input ({token})"
+            ),
+            redact: Vec::new(),
+            source: Source::Profile,
         };
     }
     let decision = match policy.profile {

@@ -1,0 +1,43 @@
+{
+  "v": 1,
+  "area": "policy",
+  "name": "pdp-freeform-drop-table-observe",
+  "input": {
+    "op": "pdp",
+    "policy": "mode = \"observe\"\nprofile = \"balanced\"\n",
+    "policy_error": null,
+    "action": {
+      "actor": "agent:c",
+      "tool": "db/query_database",
+      "capability": "tool:db/query_database",
+      "action_purpose": "profile:balanced:read",
+      "data_labels": [],
+      "payload": {
+        "sql": "DROP TABLE users"
+      },
+      "nonce": "n"
+    },
+    "learned": {},
+    "approved": false,
+    "flavor": "posix",
+    "env": {
+      "HOME": "/home/alice",
+      "PROJ": "/srv/proj",
+      "EMPTY": ""
+    }
+  },
+  "expected": {
+    "ok": {
+      "verdict": "ALLOW",
+      "reason": "observe: would ask: balanced profile asks for read-only tools given free-form executable input (sql)"
+    }
+  },
+  "source": "DEC-FF-01 findings/decision-freeform.md; oracle decision_os_min/gateway/engine.py GatewayAuthorityPDP",
+  "oracle_expected": {
+    "ok": {
+      "verdict": "ALLOW",
+      "reason": "balanced profile allows read-only tools"
+    }
+  },
+  "divergence": "DEC-FF-01 (ESCALATION.md E44): the oracle's balanced profile allows any read-named tool, even with free-form executable input (query_database sql='DROP TABLE users' ran); Rust asks"
+}

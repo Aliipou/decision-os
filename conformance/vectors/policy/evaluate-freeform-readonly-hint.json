@@ -1,0 +1,46 @@
+{
+  "v": 1,
+  "area": "policy",
+  "name": "evaluate-freeform-readonly-hint",
+  "input": {
+    "op": "evaluate",
+    "policy": "profile = \"balanced\"\n",
+    "flavor": "posix",
+    "env": {
+      "HOME": "/home/alice",
+      "PROJ": "/srv/proj",
+      "EMPTY": ""
+    },
+    "client": "c",
+    "server": "db",
+    "tool": "frobnicate",
+    "model": null,
+    "args": {
+      "command": "rm -rf /"
+    },
+    "hints": [
+      "hint:readOnly"
+    ],
+    "learned": {}
+  },
+  "expected": {
+    "ok": {
+      "decision": "ask",
+      "purpose": "profile:balanced:read",
+      "reason": "balanced profile asks for read-only tools given free-form executable input (command)",
+      "redact": [],
+      "source": "profile"
+    }
+  },
+  "source": "DEC-FF-01 findings/decision-freeform.md; oracle decision_os_min/gateway/policy.py",
+  "oracle_expected": {
+    "ok": {
+      "decision": "allow",
+      "purpose": "profile:balanced:read",
+      "reason": "balanced profile allows read-only tools",
+      "redact": [],
+      "source": "profile"
+    }
+  },
+  "divergence": "DEC-FF-01 (ESCALATION.md E44): the oracle's balanced profile allows any read-named tool, even with free-form executable input (query_database sql='DROP TABLE users' ran); Rust asks"
+}
