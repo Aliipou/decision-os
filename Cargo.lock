@@ -201,6 +201,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "dos-cell"
+version = "0.1.0"
+dependencies = [
+ "ed25519-dalek",
+ "getrandom",
+]
+
+[[package]]
 name = "dos-cli"
 version = "0.1.0"
 dependencies = [
