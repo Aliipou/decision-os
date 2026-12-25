@@ -609,3 +609,14 @@ decision as E10/E-A1 (production refuses a file-only anchor). Until a remote sin
 the residual risk "admin on the gate host" is not covered. Decision needed: which sink
 (object store with object lock, a second host over SSH append-only, a transparency log), and
 whether it is a release blocker for the gate deployment.
+
+### E-GU-2 decision (owner, 2026-12-25)
+
+Off-host audit copy: **AWS S3 Object Lock in COMPLIANCE mode** (not governance), in a
+**separate AWS account with a different admin** from the gate host and the cloud account.
+**Release is BLOCKED** until a test shows that the gate's admin cannot delete or overwrite
+an entry (or shorten its retention). Residual, stated: closing the whole AWS account that
+holds the bucket is still an escape. Design: `design/audit-s3-anchor.md` (an `S3Anchor` for
+`dos_audit::Anchor`, entries plus signed heads, put-only role, MinIO object-lock test in CI as
+a stand-in, real AWS as a manual owner step). Not implemented yet; condition (b) of E-GU-1
+item 5 stays OPEN until it is implemented and the release-gate test passes.

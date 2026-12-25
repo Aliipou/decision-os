@@ -218,9 +218,13 @@ was not tested.
   2. The audit log is also copied to a place the gate host's admin cannot rewrite (an
      append-only remote or WORM sink), so an admin's bypass is still visible. **OPEN:**
      `dos-audit` has only a file anchor and no remote sink today, so the gate unit has
-     nothing to enable yet (E10/E-A1: production must not rely on a file-only anchor;
-     ESCALATION E-GU-2). Until that exists, condition 2 is not met and this risk is not
-     covered.
+     nothing to enable yet (E10/E-A1: production must not rely on a file-only anchor).
+     Decided (E-GU-2): AWS S3 Object Lock in COMPLIANCE mode (not governance) in a separate
+     AWS account with a different admin; design in `design/audit-s3-anchor.md`. **Release is
+     blocked** until a test shows the gate's admin cannot delete, overwrite or shorten the
+     retention of an entry. Residual even then: closing the whole AWS account that holds the
+     bucket is still an escape. Until the sink exists, condition 2 is not met and this risk
+     is not covered.
 - Other credentials the agent still holds (environment, files, CI secrets, browser
   sessions): the gate only protects the credential it holds. Revoke the rest.
 - Network egress: the agent can still reach any service it has its own access to. Block the

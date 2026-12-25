@@ -129,3 +129,11 @@ yet.
 
 CI for round 2: not run yet. Pushes return 403 for the active account (alanpourrahim) until
 the owner adds a token; the round-2 commits are local. Run id to be added after the push.
+
+## E-GU-2 decision (2026-12-25)
+
+Off-host audit copy decided: S3 Object Lock, COMPLIANCE mode, separate AWS account with a
+different admin. Design note `design/audit-s3-anchor.md` (S3Anchor for `dos_audit::Anchor`,
+per-entry and per-head objects with explicit retention, put-only role with bucket-policy
+denies, MinIO object-lock CI stand-in, real AWS manual owner step). No code yet. Release is
+blocked until that test passes; closing the AWS account stays a stated residual.

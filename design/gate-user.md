@@ -84,7 +84,9 @@ Admin on the gate host or in the cloud account bypasses everything. The owner ac
 as a residual risk (E-GU-1, 2026-12-25) only on two conditions: (a) no agent ever holds that
 admin access; (b) the audit log is also copied to a place the gate host's admin cannot
 rewrite. (b) is OPEN: `dos-audit` has only `FileAnchor`, no remote or WORM sink (E10/E-A1,
-E-GU-2).
+E-GU-2). Decided: S3 Object Lock in COMPLIANCE mode in a separate AWS account with a
+different admin (`design/audit-s3-anchor.md`); release blocked until a test shows the gate's
+admin cannot delete or overwrite an entry; closing the whole AWS account remains an escape.
 
 The incident is not closed: revocation of the old tokens is NOT DONE (owner fills in:
 `<date, what was revoked>`); they are treated as live.
