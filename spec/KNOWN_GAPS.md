@@ -58,6 +58,10 @@ cwd shadowing (`python -P`), first-start sqlite lock, Windows notification code 
 through a tool name, ghost approvals after a killed proxy, `tools/call` without an id,
 ungated gzip responses, lost replies on half-closed stdin.
 
+| ID | Gap | Requirement | Status | Closure evidence (test or vector, CI run) |
+|---|---|---|---|---|
+| DEC-FF-01 | The balanced profile allows any tool whose NAME reads as read-only (or that has `hint:readonly`), even when its arguments carry free-form executable input: `query_database {"sql": "DROP TABLE users"}` ran and dropped a test server's table. Same in the oracle. | A read-classified tool with a free-form argument key (`findings/decision-freeform.md`) asks under balanced; explicit rules, learned choices and the other profiles unchanged. Free-form input under an unlisted key (`q`, `input`, `filter`) stays a residual gap. | fixed on unmerged branch `fix/classify-freeform` (not pushed); divergence PENDING OWNER (ESCALATION.md E44) | crates/dos-decision/tests/freeform_input.rs (9 tests, 6 fail on ad3bda0); conformance/vectors/policy/evaluate-freeform-*.json, pdp-freeform-*.json (19). No CI run yet. |
+
 ## Docs and definitions
 
 | ID | Gap | Requirement |
