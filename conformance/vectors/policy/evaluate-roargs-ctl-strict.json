@@ -1,10 +1,10 @@
 {
   "v": 1,
   "area": "policy",
-  "name": "evaluate-freeform-ctl-value-only",
+  "name": "evaluate-roargs-ctl-strict",
   "input": {
     "op": "evaluate",
-    "policy": "profile = \"balanced\"\n",
+    "policy": "profile = \"strict\"\n",
     "flavor": "posix",
     "env": {
       "HOME": "/home/alice",
@@ -13,19 +13,19 @@
     },
     "client": "c",
     "server": "db",
-    "tool": "search_files",
+    "tool": "query_database",
     "model": null,
     "args": {
-      "pattern": "DROP TABLE t"
+      "sql": "DROP TABLE users"
     },
     "hints": [],
     "learned": {}
   },
   "expected": {
     "ok": {
-      "decision": "allow",
-      "purpose": "profile:balanced:read",
-      "reason": "balanced profile allows read-only tools",
+      "decision": "ask",
+      "purpose": "profile:strict:read",
+      "reason": "strict profile asks for read-only tools",
       "redact": [],
       "source": "profile"
     }

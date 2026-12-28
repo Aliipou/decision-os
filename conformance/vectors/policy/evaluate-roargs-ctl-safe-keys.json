@@ -1,7 +1,7 @@
 {
   "v": 1,
   "area": "policy",
-  "name": "evaluate-freeform-ctl-write",
+  "name": "evaluate-roargs-ctl-safe-keys",
   "input": {
     "op": "evaluate",
     "policy": "profile = \"balanced\"\n",
@@ -13,19 +13,28 @@
     },
     "client": "c",
     "server": "db",
-    "tool": "execute_sql",
+    "tool": "read_file",
     "model": null,
     "args": {
-      "sql": "x"
+      "path": "/srv/My Docs/q.sql",
+      "encoding": "utf-8",
+      "start_line": 1,
+      "maxLines": 50,
+      "recursive": false,
+      "ids": [
+        "a",
+        2
+      ],
+      "cursor": null
     },
     "hints": [],
     "learned": {}
   },
   "expected": {
     "ok": {
-      "decision": "ask",
-      "purpose": "profile:balanced:write",
-      "reason": "balanced profile asks for state-changing tools",
+      "decision": "allow",
+      "purpose": "profile:balanced:read",
+      "reason": "balanced profile allows read-only tools",
       "redact": [],
       "source": "profile"
     }

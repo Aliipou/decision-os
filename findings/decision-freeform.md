@@ -1,93 +1,94 @@
-# Finding DEC-FF-01: balanced profile auto-allows free-form executable input through a read-named tool
+# Finding DEC-FF-01: balanced profile auto-allows any argument through a read-named tool
 
 Found by: an end-to-end attack on a test server (reported by the lead, 2026-12-25). Recorded and
-fixed on branch `fix/classify-freeform` (base `origin/rust/integrate` ad3bda0).
+fixed on branch `fix/classify-freeform` (base `origin/rust/integrate` ad3bda0). Revision 2
+(2026-12-26) follows the owner's decision on ESCALATION.md E44: an allow-list instead of the
+first version's list of dangerous keys, severity S0, and observe mode never lifting this ask.
 
 | id | sev | summary | test |
 |---|---|---|---|
-| DEC-FF-01 | S1 (fail-open; the lead may rate it S0, see below) | `classify_tool` decides read/write from the tool NAME and hints only. `query_database {"sql": "DROP TABLE users"}` has the read verb `query`, so the balanced profile (`eval.rs` `Profile::Balanced if kind == ToolKind::Read => Decision::Allow`) ALLOWs it without asking. On the test server the whole table was dropped. Same in the oracle (`policy.py` `evaluate`: `decision = "allow" if kind == "read"`), so no oracle-generated vector could catch it. | `crates/dos-decision/tests/freeform_input.rs` (6 of 9 tests fail on ad3bda0); vectors `conformance/vectors/policy/evaluate-freeform-*.json`, `pdp-freeform-*.json` |
+| DEC-FF-01 | **S0** (gate bypass, `docs/agents/REDTEAM.md` severity table; owner decision 2026-12-25) | `classify_tool` decides read/write from the tool NAME and hints only. `query_database {"sql": "DROP TABLE users"}` has the read verb `query`, so the balanced profile (`eval.rs` `Profile::Balanced if kind == ToolKind::Read => Decision::Allow`) ALLOWed it without asking, and the test server's table was dropped. The oracle does the same (`policy.py evaluate`: `"allow" if kind == "read"`), so no oracle-generated vector could catch it. The PDP's observe mode then lifted even the fixed Ask to Allow. | Permanent red-team: `crates/dos-decision/tests/rt_dec_ff_01.rs`, `crates/dos-gateway/tests/rt_dec_ff_01_gateway.rs`, vectors `conformance/vectors/policy/redteam-dec-ff-01-*.json` (5). Rule: `crates/dos-decision/tests/readonly_allowlist.rs`, vectors `evaluate-roargs-*`, `pdp-roargs-*`. |
 
 Not previously recorded: `spec/KNOWN_GAPS.md`, `findings/decision-redteam.md` (its negative result
-"tool-name classification: write verb wins over read and hints; not bypassed in reading" covers
-only name-vs-hint precedence, not arguments) and `ESCALATION.md` E11 do not mention it.
+"tool-name classification ... not bypassed in reading" covers only name-vs-hint precedence) and
+`ESCALATION.md` E11 do not mention it.
 
-Severity: S1 because it is a fail-open on an ambiguous input (a name that says "read" with an
-argument that can do anything). It is an effect without the approval a state-changing call needs
-under balanced; if the owner reads balanced's promise ("read-only tools run, everything else
-asks") as an authority guarantee, it is S0 (bypass). Owner question in ESCALATION.md E44.
+Why S0: the red-team table lists "gate bypass" as S0. Under balanced, the gate's promise is
+"read-only tools run, everything else asks"; a state-changing effect (a dropped table) ran with
+no approval because the gate trusted a name chosen by the server.
 
 ## Root cause
 
-The tool name is chosen by the MCP server and describes the tool's intent, not what a given call
-does. A tool that takes free-form executable input (SQL, a shell command, a script, an expression)
-can do anything that language can do, whatever its name says. `hint:readonly` (an MCP annotation)
-is also chosen by the server, so it cannot vouch for such input either.
+The tool name and `hint:readonly` are chosen by the MCP server and describe intent, not what a
+given call does. A tool that takes free-form input can do anything that input can say, whatever
+its name. A list of dangerous argument keys (revision 1) fails open on the next key nobody
+listed (`q`, `input`, `filter`, `pipeline`, ...).
 
-## Fix (deliberate divergence from the oracle, ESCALATION.md E44)
+## Fix (deliberate divergence from the oracle, ESCALATION.md E44, adopted by the owner)
 
 In `evaluate` (not `classify_tool`, whose oracle-facing answer and `classify` vectors stay
 unchanged), a strictly narrowing step before the profile fallback: under `balanced`, a tool
-classified `read` (by name or by `hint:readonly`) whose arguments contain a free-form key ASKS
-instead of being allowed. Reason text: `balanced profile asks for read-only tools given free-form
-executable input (<token>)`, where `<token>` is a constant from the list below (never caller text).
-Unchanged: the purpose (`profile:balanced:read`, bound into the action fingerprint), deny rules,
-allow/ask rules, learned choices, the `open` and `strict` profiles, write and unclassified tools,
-and the static check (`tools/list`, no arguments). It never turns an Ask or Deny into an Allow.
+classified `read` (by name or by `hint:readonly`) is auto-allowed only when EVERY argument is
+known to be safe. Otherwise it asks, with the constant reason `balanced profile asks for
+read-only tools unless every argument is known to be safe (<why>)`, where `<why>` is one of
+`unknown argument key`, `argument value is not of the expected kind`, `arguments are not an
+object` (never caller text). Unchanged: the purpose (`profile:balanced:read`, bound into the
+action fingerprint), deny rules, allow/ask rules, learned choices, `open` and `strict`, write and
+unclassified tools, and the static check (`tools/list`, no arguments).
 
-### Definition of "free-form"
+In `authority_verdict` (the oracle-shaped PDP), observe mode no longer lifts this Ask: it takes
+the enforce path (DEFER, or ALLOW only for an approved exact action) with the reason prefix
+`observe mode does not lift a ask: `, the same words the gateway engine uses. The gateway engine
+already never lifted an Ask or Deny in observe mode (trusted-path-1); `rt_dec_ff_01_gateway.rs`
+pins it for this call. Lifting OTHER Asks and Denies in the PDP's observe mode is pinned by
+existing tests and vectors and is escalated (E45).
 
-An argument object has free-form executable input when ANY object key at ANY depth (objects and
-arrays of objects are walked with an explicit stack; the value is not inspected) matches:
+### The allow-list
 
-1. Split the key like a tool name (`tool_tokens`: camelCase boundary, then lower case, then split
-   on everything outside `[a-z0-9]`, so `_`, `-`, `.`, spaces). Strip trailing digits from each
-   token (`query2`, `cmd1`). The key is free-form if a token equals one of:
-   `query`, `queries`, `command`, `commands`, `cmd`, `cmdline`, `script`, `scripts`,
-   `statement`, `statements`, `stmt`, `shell`, `eval`, `exec`, `code`, `expression`, `expr`,
-   `program`, `cypher`, `graphql`, `sparql`.
-2. Or a token CONTAINS `sql`, which includes the token `sql` itself (`SQLQuery` is one token
-   `sqlquery`; `mysqlstatement`, `rawsql`). `sql` is therefore not repeated in list 1 (it would
-   be an equivalent mutant there).
+A key is known-safe if its raw form uses only ASCII letters, digits, `_` and `-`, and its
+normalised form (split like a tool name: camelCase, `_`, `-`; joined with `_`, so `fileName`,
+`file-name` and `FILE_NAME` are `file_name`) is in one of three lists, each with a value kind:
 
-Why these words:
-- `sql`, `query`/`queries`, `statement(s)`/`stmt`: the argument names used by database tools
-  (the reference sqlite MCP server's `read_query {query}`, postgres-style `query {sql}`, JDBC/
-  DB-API "statement"). A read-named database tool is exactly the attack.
-- `command(s)`/`cmd`/`cmdline`, `shell`, `exec`, `eval`: shell and process execution, the most
-  common free-form argument in agent tools (`run_command {command}`, `terminal {cmd}`).
-- `script(s)`, `code`, `program`, `expression`/`expr`: interpreters (JS/Python snippets,
-  browser `evaluate`, notebook cells, jq/JSONata/CEL expressions).
-- `cypher`, `graphql`, `sparql`: query languages with write forms (`CREATE`/`DELETE`, GraphQL
-  mutations, SPARQL `UPDATE`) that read-named tools forward verbatim.
-- Token match, not whole-key match: `raw_sql`, `sqlQuery`, `shell-command`, `db.query`,
-  `python_code`, `jsExpr` all carry the same input. Infix only for `sql`: it is a rare trigram in
-  ordinary keys, while other words occur inside harmless ones (`description` holds `script`,
-  `codename` holds `code`, `transcript` holds `script`); those stay allowed and a test pins it.
-- The key alone decides (also `null`, `""`, `0`): the decision must not depend on parsing a
-  language (a SQL `SELECT` can still write through functions, `INTO`, `COPY`, `ATTACH`, stacked
-  statements), and deciding on the value would be a deny-list.
-- Nested keys and arrays: tools wrap their input (`{"params": {"query": ...}}`, batch arrays).
+| kind | keys | value allowed |
+|---|---|---|
+| identifier | `path paths file files filepath file_path file_paths filename file_name filenames dir dirs dir_path directory directories id ids name cursor encoding` | a string with no control characters, an integer, null; or an array of strings/integers |
+| number | `limit offset page page_size per_page start end line lines start_line end_line depth`, and `max_<anything>` | an integer or float, null; or an array of integers |
+| flag | `recursive` | true, false, null |
 
-Cost (accepted, narrowing only): read tools with ordinary keys that contain a listed token now
-ask under balanced, for example `search {query}`, `search_web {search_query}`,
-`get_country {country_code}`, `lookup {zip_code}`, `get_cron {cron_expression}`,
-`connect {mysql_host}`. The owner restores any of them with an explicit allow rule
-(`[[rule]] tool = "search_web" decision = "allow"`), which comes before the profile.
+Arguments that are not an object ask. An object value is never allowed, so a nested key is never
+trusted and the check needs no recursion. An empty object allows (`list_repos {}`).
+
+Why these keys: they are the arguments of the plain reads the profile is meant for (file and
+directory reads and listings, lookups by id or name, pagination, line ranges, depth and size
+bounds) in the reference MCP servers and common tools. None of them names a language, an
+expression or a filter. Why the value kinds: a read tool may treat any string as data, so the
+risk is free text where a number, flag or identifier belongs (`limit: "DROP TABLE users"`) and
+multi-line text (a script); both ask. Identifiers keep spaces (`My Documents`) because paths and
+names have them.
+
+Deliberately NOT in the list (they ask): `query`, `q`, `sql`, `command`, `cmd`, `code`, `script`,
+`statement`, `expression`, `eval`, `shell`, `input`, `filter`, `pipeline`, `pattern` (a regex or
+glob is a small language), `url`/`uri` (a GET can have side effects and reach internal hosts),
+`text`, `body`, `args`, `params`, `owner`/`repo`/`branch` (safe in practice, but kept out until
+the owner wants a wider list).
+
+Cost (accepted by the owner, narrowing only): every read tool with any other argument now asks
+under balanced (`search {query}`, `fetch {url}`, `list_issues {owner, repo}`). An explicit allow
+rule per tool restores it.
 
 ## Not covered (open)
 
-- Free-form input under a key that is not in the list: `q`, `input`, `text`, `body`, `filter`
-  (a MongoDB `$where` holds JavaScript), `args`, `params` as a plain string, `pipeline`
-  (`$out`/`$merge` write), `url` (a `javascript:` or a GET with side effects), `path` to a
-  script that the tool then runs. Also keys in a non-Latin alphabet, and positional arrays
-  (`["DROP TABLE t"]`, no key at all).
-- Tools whose effect is not visible in the arguments at all (a `get_*` that writes; a read tool
-  on an MCP server that lies). The name heuristic is a convenience, not an authority: only an
-  explicit rule or `strict` gives a guarantee.
+- A tool whose effect is not visible in its arguments (a `get_*` that writes, a lying server
+  whose `read_file {path}` executes the path). The name is still a heuristic; only an explicit
+  rule or `strict` gives a guarantee.
 - The `open` profile allows everything by design and is unchanged.
 - A learned "always allow" for such a tool keeps allowing it (a human chose it; unchanged).
-- Observe mode in `authority_verdict` (the oracle PDP path) still turns the Ask into an Allow
-  with an "observe: would ask" reason, as for every other Ask (vector
-  `pdp-freeform-drop-table-observe`); the gateway engine's observe mode does not lift it.
-- No Lean model or proof covers the profile fallback (the decision crate has tests and vectors
-  only).
+- Observe mode in `authority_verdict` still lifts every other Ask and Deny (E45, pending owner).
+- No Lean model or proof covers the profile fallback (tests, vectors and hand mutants only).
+
+## Revision 1 (superseded)
+
+Commit 698f2bc asked only when a key contained a listed dangerous token (`sql`, `query`,
+`command`, ...). The owner rejected it on 2026-12-25 because a key list fails open on the next
+unknown name. Its test file and its 19 vectors (never pushed or merged) were replaced by the
+files above; every case that still holds is carried over.

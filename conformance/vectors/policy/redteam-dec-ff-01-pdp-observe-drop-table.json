@@ -1,7 +1,7 @@
 {
   "v": 1,
   "area": "policy",
-  "name": "pdp-freeform-drop-table-observe",
+  "name": "redteam-dec-ff-01-pdp-observe-drop-table",
   "input": {
     "op": "pdp",
     "policy": "mode = \"observe\"\nprofile = \"balanced\"\n",
@@ -28,16 +28,16 @@
   },
   "expected": {
     "ok": {
-      "verdict": "ALLOW",
-      "reason": "observe: would ask: balanced profile asks for read-only tools given free-form executable input (sql)"
+      "verdict": "DEFER",
+      "reason": "observe mode does not lift a ask: balanced profile asks for read-only tools unless every argument is known to be safe (unknown argument key)"
     }
   },
-  "source": "DEC-FF-01 findings/decision-freeform.md; oracle decision_os_min/gateway/engine.py GatewayAuthorityPDP",
+  "source": "RT DEC-FF-01 (S0, permanent red-team vector) findings/decision-freeform.md; oracle decision_os_min/gateway/engine.py GatewayAuthorityPDP",
   "oracle_expected": {
     "ok": {
       "verdict": "ALLOW",
       "reason": "balanced profile allows read-only tools"
     }
   },
-  "divergence": "DEC-FF-01 (ESCALATION.md E44): the oracle's balanced profile allows any read-named tool, even with free-form executable input (query_database sql='DROP TABLE users' ran); Rust asks"
+  "divergence": "DEC-FF-01 (ESCALATION.md E44, owner decision): the oracle's balanced profile allows any read-named tool whatever its arguments (query_database sql='DROP TABLE users' ran); Rust allows a read only when every argument key is known to be safe, and observe mode does not lift that ask"
 }
