@@ -1,0 +1,25 @@
+name: rv51-probes
+
+# Independent red-team probes for PR #51 (task/gate-user), added on review/rv51 only.
+# Not part of the PR; never merged into task/gate-user or main by this workflow.
+on:
+  push:
+    branches: [review/rv51]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sshd-match-leak:
+    name: rv51_sshd_match_leak.sh (Match block EOF leak)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - name: OpenSSH server tools
+        run: |
+          command -v sshd || sudo apt-get update -q && sudo apt-get install -y -q openssh-server
+          sshd -V 2>&1 || true
+      - name: rv51_sshd_match_leak.sh
+        run: bash scripts/rv51_sshd_match_leak.sh
