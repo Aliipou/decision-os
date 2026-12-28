@@ -424,8 +424,9 @@ impl KeyStore for KernelKeys {
     }
 }
 
-/// No revocation backend exists before plan PR 2 (`SqliteRevocations`): nothing is revoked
-/// and every epoch is 0. The PEP still asks it on every call (row 21).
+/// The default revocation source of a [`TrustedPath`] until an owner gives it a live one
+/// ([`TrustedPath::with_revocations`], e.g. `dos_kernel::revocation::RevocationRegistry`):
+/// nothing is revoked and every epoch is 0. The PEP still asks it on every call (row 21).
 pub struct NoRevocationStore;
 
 impl RevocationSource for NoRevocationStore {
@@ -627,7 +628,8 @@ impl Ticket {
 pub struct TrustedPath {
     minter: Minter<EnginePolicy>,
     keys: KernelKeys,
-    revocations: NoRevocationStore,
+    /// Row 21's source for every call (and the epoch the PEP re-reads after the spend).
+    revocations: Arc<dyn RevocationSource + Send + Sync>,
     spent: BoxedSpent,
     /// The sqlite store again, for purging expired entries (`None` for another store).
     sqlite: Option<Arc<SqliteSpentStore>>,
@@ -704,6 +706,17 @@ impl TrustedPath {
         self
     }
 
+    /// Every call's PEP asks `revocations` (row 21: revoked ids, disqualified principals,
+    /// minimum epoch; and the revocation epoch before row 21 and after the spend) instead
+    /// of [`NoRevocationStore`]. Any error it returns refuses (`revocation_unavailable`).
+    pub fn with_revocations(
+        mut self,
+        revocations: Arc<dyn RevocationSource + Send + Sync>,
+    ) -> Self {
+        self.revocations = revocations;
+        self
+    }
+
     /// Deletes spent entries that expired more than [`PURGE_MARGIN_MS`] ago; never an
     /// unexpired one. Housekeeping only: an error is logged, nothing is refused.
     pub fn purge_expired(&self) {
@@ -746,7 +759,7 @@ impl TrustedPath {
         TrustedPath {
             minter,
             keys,
-            revocations: NoRevocationStore,
+            revocations: Arc::new(NoRevocationStore),
             spent: BoxedSpent(spent),
             sqlite: None,
             proposals: AtomicU64::new(0),
@@ -896,7 +909,10 @@ impl TrustedPath {
         hints: &[String],
         effect: &mut Forward<'_>,
     ) -> Result<Value, MediationRefusal> {
-        let pep = Pep::new(&self.keys, &self.revocations, &self.spent, &self.audit);
+        // Through `&dyn`, whose `RevocationSource` impl forwards every method (the epoch and
+        // the disqualification feed included, never the trait defaults).
+        let revocations: &(dyn RevocationSource + Send + Sync) = &*self.revocations;
+        let pep = Pep::new(&self.keys, &revocations, &self.spent, &self.audit);
         let req = Request {
             decision: &t.decision,
             signature: &t.signature,
