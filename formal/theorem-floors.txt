@@ -17,3 +17,5 @@ formal/mediation/Bypass.lean 19
 formal/stack/Closed.lean 481
 formal/cell/Cell.lean 31
 formal/cell/Principles.lean 193
+formal/links/Links.lean 489
+formal/links/Stack.lean 492

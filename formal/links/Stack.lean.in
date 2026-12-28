@@ -1,0 +1,103 @@
+/-! # F1 re-derived from per-layer theorems + link theorems (formal/links/Stack.lean)
+
+Everything above this point in the generated `formal/links/Stack.lean` is the generated
+`formal/links/Links.lean`, byte for byte (assemble.py): the F1 stack model, the per-layer models
+and their discharge theorems (Discharge, Closed) and the link theorems (Links.lean.in).
+
+## The theorem
+
+`links_f1`: every reachable configuration of the composed stack (`StackClosed.closedImpl`)
+satisfies `Stack.NoUnauthorizedEffect`: Executed(e) => Legitimate ∧ Authorized ∧ SpentOnce ∧
+(Audited ∨ Alarm). Its proof uses only:
+
+  per-layer theorems (each a MODEL proof; no layer below has a refinement proof on this branch):
+    StackDischarge.fdk_core_oblig        FDK legitimacy (CoreV2)
+    StackDischarge.auth_dos_oblig        authority chain (Authority)
+    StackDischarge.pep_oblig             PEP + durable clock (Pep, PepDurable)
+    StackDischarge.persist_model         store persistence (PepDurable)
+    StackDischarge.failclosed_model      fail-closed
+    StackDischarge.audit_oblig           audit sink (Audit)
+    StackDischarge.journal_chain_anchor  journal anchor (Audit)
+    StackClosed.kernel_closed            kernel = `mint` (Kernel::decide_in_context)
+    StackClosed.exec_closed              executor check = check.rs rows 11-13 (link L7)
+    StackClosed.canon_closed             canonical fingerprint (Canon)
+    StackClosed.mediation_closed         mediation from the eleven Bypass facts
+  the composition: Stack.no_unauthorized_effect via StackClosed.closed_no_unauthorized_effect
+  link theorems: Links.link_pep_clock_check (L5), Links.link_check_store (L6),
+    Links.link_pep_audit (L8) state at each PEP-internal call site exactly the argument mapping
+    that pep_oblig / audit_oblig use inside the composition; `links_boundaries` below packages
+    them for the same instance so that a change to that mapping breaks this file.
+
+## Every remaining assumption, by name (explicit hypotheses of `links_f1`)
+
+  H_EUF        Ed25519 unforgeable (symbolic): kSign injective, disjoint from adversary keys.
+  H_ORDER      the payload arrives with its members in some order (Canon.SameM).
+  H_DEPLOY     the deployment satisfies the eleven Bypass facts (`Bypass.Holds`, `Bypass.Fresh`).
+  per run      FpNoCollision, JNoCollision (no SHA-256 collision), TokNoRepeat (no repeated
+               128-bit token).
+  outside Lean H_FORWARD (from_canon + forward send the permit's payload; TESTED), and every
+               refinement R-* below.
+
+## What this theorem does NOT say (each is an OPEN row of proofs/LINKS.toml)
+
+  R-PEP, R-AUTH, R-AUDIT, R-STORE, R-FDK, R-KERNEL, R-CANON: no layer's Rust code is proved to
+  implement its model on this branch (refine/pep, refine/authority, refine/audit,
+  refine/trace-spentstore are unmerged; kernel and canon have table tests only).
+  G-AUTH-LIVE: the live gateway path does not instantiate this model. Its authority input at the
+  PEP is the minted POLICY verdict replayed (no chain check, no revocation state, no PEP clock),
+  and its legitimacy role is the same policy verdict (dos-decision `evaluate`, not CoreV2).
+  `live_authority_mapping_breaks_f1` proves the property fails on a reachable trace under that
+  mapping.
+-/
+
+namespace LinksStack
+
+open Stack StackDischarge StackClosed Links
+
+section
+variable (db : CoreV2.DB) (env : Authority.Env) (rightOf : Nat → Authority.Right)
+  {Hash : Type} (M : Audit.Model (Nat × Nat) Hash) (Sig : Type) [DecidableEq Sig]
+  (kSign aSign : Body → Sig)
+  {N : Type} (F : Canon.NumFmt N) (hash : Canon.Str → Nat) (enc : CoreV2.Action → Canon.View N)
+  (arrived : CoreV2.Action → Canon.Ms N)
+  {P : Type} (setP : P → CoreV2.Action → CoreV2.Action)
+  {Proc Obj Cred Cfg' Req Op : Type} (D : Bypass.Sys Proc Obj Cred Cfg' Req Op)
+  (d0 : Bypass.St Proc Obj Cred Cfg' Req Op) (act : Op → CoreV2.Action)
+
+theorem links_f1
+    (H_EUF : (∀ b b', kSign b = kSign b' → b = b') ∧ ∀ b b', kSign b ≠ aSign b')
+    (H_ORDER : ∀ a, Canon.SameM (enc a).payload (arrived a))
+    (H_DEPLOY : (∀ f, Bypass.Holds D d0 f) ∧ Bypass.Fresh d0) :
+    ∀ c, Reach (closedImpl db env rightOf M Sig kSign aSign F hash enc arrived setP D d0 act) c →
+      FpNoCollision (closedImpl db env rightOf M Sig kSign aSign F hash enc arrived setP D d0 act) c.tr →
+      JNoCollision (closedImpl db env rightOf M Sig kSign aSign F hash enc arrived setP D d0 act) c.tr →
+      TokNoRepeat c.tr →
+      NoUnauthorizedEffect
+        (closedImpl db env rightOf M Sig kSign aSign F hash enc arrived setP D d0 act) c :=
+  closed_no_unauthorized_effect db env rightOf M Sig kSign aSign F hash enc arrived setP D d0 act
+    H_EUF H_ORDER H_DEPLOY.1 H_DEPLOY.2
+
+/-- The PEP-internal boundaries of the same instance: its spend is `pepSpend kSign` and its
+    clock is `PepDurable.now`, so L5, L6, L8 apply to it verbatim. -/
+theorem links_boundaries :
+    (closedImpl db env rightOf M Sig kSign aSign F hash enc arrived setP D d0 act).pSpend
+        = pepSpend kSign ∧
+      (closedImpl db env rightOf M Sig kSign aSign F hash enc arrived setP D d0 act).pNow
+        = PepDurable.now ∧
+      (closedImpl db env rightOf M Sig kSign aSign F hash enc arrived setP D d0 act).lWrite
+        = auditWrite M ∧
+      (∀ (st : PepDurable.State) (te : Int) (d : Decision Sig) (av : Bool) (fa : Nat),
+        (pepSpend kSign st te d av fa .none).2 = true →
+        te < d.body.exp ∧ st.mark < d.body.exp) :=
+  ⟨rfl, rfl, rfl, fun st te d av fa h =>
+    let r := link_check_store kSign st te d av fa h
+    ⟨r.2.2.2.2.1, r.2.2.2.2.2.1⟩⟩
+end
+
+/-- G-AUTH-LIVE: with the live path's authority mapping (the minted verdict replayed at the
+    PEP), the F1 property fails on a reachable trace (`Links.link_ticket_pep_gap`). -/
+theorem live_authority_mapping_breaks_f1 :
+    ∃ c, Reach replayI c ∧ ¬ NoUnauthorizedEffect replayI c :=
+  link_ticket_pep_gap.2.2
+
+end LinksStack
