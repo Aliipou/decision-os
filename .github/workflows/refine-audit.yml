@@ -8,6 +8,15 @@
 #   aeneas - Charon/Aeneas extraction of the real chain.rs; Refinement.lean (extraction == walk);
 #            #print axioms; leanchecker (toolchain); every mutant must make the refinement fail
 #   verus  - Verus on the real crate (specs in chain.rs, cfg(verus_keep_ghost)); every mutant must fail
+#            (counted only if the unmutated crate verified in the same run). Round 2: also the
+#            sink's tail head, append preservation, no-reorder, anchor/truncation, rollback poison.
+#   link   - formal/refine/audit/AuditRefine.lean (assembled verbatim, assemble.py --check): the
+#            code contract against F1 (audit_verify_sound, audit_append_ensures, audit_oblig_code),
+#            the repo axiom gate on it, and its planted mutants (mutants.py)
+#   kani   - bounded checks of one entry's bytes (crates/dos-audit/src/kani_proofs.rs)
+# The aeneas job is NON-GATING since round 2: Aeneas aborts on check_chain's loop ("Found an
+# already registered mapping", run 51837678010) and Refinement.lean was written against a mock;
+# the Verus proof is the gating refinement (design/refine-audit.md, status OPEN for Aeneas).
 # NO SKIPS: every step after checkout runs (`if: always()`), whatever failed before it. Only the
 # probe is non-gating. A failed gating step fails the job; the summary says which.
 name: refine-audit
@@ -19,6 +28,8 @@ on:
     paths:
       - crates/dos-audit/**
       - formal/audit/**
+      - formal/refine/audit/**
+      - formal/stack/Stack.lean
       - verif/audit-refine/**
       - .github/workflows/refine-audit.yml
   workflow_dispatch:
@@ -113,6 +124,8 @@ jobs:
   aeneas:
     runs-on: ubuntu-latest
     timeout-minutes: 300
+    # NON-GATING (round 2): see the header. A red aeneas job does not fail the workflow.
+    continue-on-error: true
     steps:
       - name: Free disk space
         run: |
@@ -377,6 +390,7 @@ jobs:
           set -o pipefail
           bash verif/audit-refine/verus/verus_real.sh 2>&1 | tee "$RUNNER_TEMP/verus.log"
           grep -E "verification results:: [0-9]+ verified, 0 errors" "$RUNNER_TEMP/verus.log" | tee -a "$GITHUB_STEP_SUMMARY"
+          touch "$RUNNER_TEMP/verus.base-ok"   # mutants are counted only after this
       - name: Trusted-base audit (no external_body, assume_specification, admit or assume in chain.rs)
         if: always()
         run: |
@@ -387,6 +401,7 @@ jobs:
         if: always()
         run: |
           set -o pipefail   # a failing command before `| tee/tail/grep` must fail the step
+          test -f "$RUNNER_TEMP/verus.base-ok" || { echo "base proof failed in this run: no mutant counted" | tee -a "$GITHUB_STEP_SUMMARY"; exit 1; }
           set +e   # a mutant makes verus exit 1 (that is the kill); never abort the loop on it
           killed=0; n=0
           for m in $(python3 verif/audit-refine/mutate.py --list); do
@@ -408,3 +423,49 @@ jobs:
         with:
           name: refine-audit-verus
           path: ${{ runner.temp }}/*.log
+
+  link:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Lean
+        if: always()
+        run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+            | sh -s -- -y --default-toolchain "leanprover/lean4:v${LEAN_VERSION}"
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: AuditRefine.lean is the verbatim assembly of its sources
+        if: always()
+        run: python3 formal/refine/audit/assemble.py --check
+      - name: Axiom gate on AuditRefine.lean (standard axioms only, kernel re-check, theorem floor)
+        if: always()
+        run: |
+          lean --version | grep -q "version ${LEAN_VERSION}"
+          floor=$(awk '$1=="formal/refine/audit/AuditRefine.lean"{print $2}' formal/theorem-floors.txt)
+          bash scripts/proof-gates/lean-axiom-gate.sh --floor "$floor" --allowlist formal/axiom-allowlist.txt \
+            formal/refine/audit/AuditRefine.lean | tail -3 | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Every Lean link mutant must break the file (counted only after a clean base)
+        if: always()
+        run: python3 formal/refine/audit/mutants.py lean | tee -a "$GITHUB_STEP_SUMMARY"
+
+  kani:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      KANI_VERSION: "0.68.0"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Kani
+        run: |
+          cargo install --locked kani-verifier --version "${KANI_VERSION}"
+          cargo kani setup
+      - name: Kani harnesses in dos-audit (seq encoding, tail parser, entry JCS round trip)
+        run: cargo kani -p dos-audit --output-format terse 2>&1 | tee "$RUNNER_TEMP/kani.log"
+      - name: Every harness ran and verified
+        run: |
+          n=$(grep -c "^#\[kani::proof\]" crates/dos-audit/src/kani_proofs.rs)
+          ok=$(grep -cE "VERIFICATION:- SUCCESSFUL" "$RUNNER_TEMP/kani.log" || true)
+          echo "kani: $ok/$n harnesses verified" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$n" -gt 0 && test "$ok" = "$n"

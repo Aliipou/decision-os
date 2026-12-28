@@ -35,6 +35,20 @@ MUTANTS = {
     "walk_starts_at_one": [("    let mut i: usize = 0;\n    let mut stopped = false;",
                             "    let mut i: usize = 1;\n    let mut stopped = false;")],
     "walk_skips_last": [("    while i < lines.len() && !stopped {", "    while i + 1 < lines.len() && !stopped {")],
+    # --- round 2: append, tail head and rollback poisoning (Verus; chain.rs tail_head etc.) ---
+    # ignore rollback failure: a failed rollback no longer poisons the sink
+    "ignore_rollback_failure": [("    poisoned || !rolled_back\n}", "    poisoned\n}")],
+    # the poison flag is not checked: a poisoned sink appends again
+    "poison_not_checked": [("    !poisoned\n}", "    true\n}")],
+    # accept a seq gap in the tail: the last line may skip seqs after the one before it
+    "tail_accepts_seq_gap": [("p.seq == u64::MAX || p.seq + 1 != t.seq ||", "p.seq == u64::MAX || p.seq + 1 > t.seq ||")],
+    # skip the prev-hash check in the tail: a spliced last line is continued
+    "tail_skips_prev_check": [(" || !p.hash.same(&t.prev) {", " {")],
+    # off-by-one next seq: the append reuses the last seq
+    "next_seq_off_by_one": [("                Ok((t.seq + 1, &t.hash))", "                Ok((t.seq, &t.hash))")],
+    # off-by-one in the truncation/anchor check: the anchored entry is checked one line late
+    "anchor_off_by_one": [("            if a.seq == i {\n                if a.hash.same(stored) {",
+                           "            if i > 0 && a.seq == i - 1 {\n                if a.hash.same(stored) {")],
 }
 
 

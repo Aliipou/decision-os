@@ -15,6 +15,8 @@ mod chain;
 mod chain_equiv;
 pub mod cli;
 mod entry;
+#[cfg(kani)]
+mod kani_proofs;
 mod sink;
 mod verify;
 

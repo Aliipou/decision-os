@@ -11,6 +11,7 @@ use dos_core::sign::{Domain, SigningKey, hex_encode};
 use dos_core::store::{AuditReceipt, AuditSink, KeyStore, StoreError};
 
 use crate::anchor::{Anchor, FileAnchor, Head};
+use crate::chain::{Tail, TailError, may_append, poisoned_after_failure, tail_head};
 use crate::entry::{
     GENESIS, RESERVED, field, hash_of, legacy_hash_of, seq_field, seq_value, signing_bytes,
     str_field,
@@ -150,28 +151,24 @@ impl FileSink {
     }
 }
 
-/// Finds the head of the log bytes. Fails closed on anything but a clean tail.
+/// Finds the head of the log bytes. Fails closed on anything but a clean tail. The decision
+/// (first line on genesis, last line chained to the one before, next seq) is `chain::tail_head`,
+/// the proved core; this function only splits and parses the last two lines.
 fn scan_tail(bytes: &[u8]) -> Result<State, StoreError> {
+    let genesis = GENESIS.to_string();
     if bytes.is_empty() {
-        return Ok(State {
-            next_seq: 0,
-            last_hash: GENESIS.into(),
-        });
+        return head_state(&genesis, &None, &None);
     }
     let body = bytes.strip_suffix(b"\n").ok_or(StoreError::Unavailable)?;
     let split = body.iter().rposition(|b| *b == b'\n');
     let line = body
         .get(split.map_or(0, |i| i + 1)..)
         .ok_or(StoreError::Unavailable)?;
-    let (seq, prev_hash, hash) = parse_tail_line(line)?;
+    let last = Some(parse_tail_line(line)?);
     // The line before the last one must be the one the last one chains to: this refuses
     // a duplicated or spliced tail that a lone last-line check would accept.
-    match split {
-        None => {
-            if seq != 0 || prev_hash != GENESIS {
-                return Err(StoreError::Unavailable);
-            }
-        }
+    let before = match split {
+        None => None,
         Some(i) => {
             let before = body.get(..i).ok_or(StoreError::Unavailable)?;
             let pstart = before
@@ -179,20 +176,29 @@ fn scan_tail(bytes: &[u8]) -> Result<State, StoreError> {
                 .rposition(|b| *b == b'\n')
                 .map_or(0, |j| j + 1);
             let pline = before.get(pstart..).ok_or(StoreError::Unavailable)?;
-            let (pseq, _, phash) = parse_tail_line(pline)?;
-            if pseq.checked_add(1) != Some(seq) || phash != prev_hash {
-                return Err(StoreError::Unavailable);
-            }
+            Some(parse_tail_line(pline)?)
         }
-    }
+    };
+    head_state(&genesis, &last, &before)
+}
+
+/// `chain::tail_head`, as the sink's `State`.
+fn head_state(
+    genesis: &String,
+    last: &Option<Tail<String>>,
+    before: &Option<Tail<String>>,
+) -> Result<State, StoreError> {
+    let (next_seq, last_hash) = tail_head(genesis, last, before).map_err(|e| match e {
+        TailError::Broken | TailError::Full => StoreError::Unavailable,
+    })?;
     Ok(State {
-        next_seq: seq.checked_add(1).ok_or(StoreError::Unavailable)?,
-        last_hash: hash,
+        next_seq,
+        last_hash: last_hash.clone(),
     })
 }
 
 /// `(seq, prev_hash, entry_hash)` of one log line, after checking its own hash.
-fn parse_tail_line(line: &[u8]) -> Result<(u64, String, String), StoreError> {
+pub(crate) fn parse_tail_line(line: &[u8]) -> Result<Tail<String>, StoreError> {
     let Value::Object(m) = canon::parse_strict(line).map_err(|_| StoreError::Unavailable)? else {
         return Err(StoreError::Unavailable);
     };
@@ -205,7 +211,11 @@ fn parse_tail_line(line: &[u8]) -> Result<(u64, String, String), StoreError> {
     if !jcs_ok && legacy_hash_of(&m).as_deref() != Some(hash) {
         return Err(StoreError::Unavailable);
     }
-    Ok((seq, prev.to_string(), hash.to_string()))
+    Ok(Tail {
+        seq,
+        prev: prev.to_string(),
+        hash: hash.to_string(),
+    })
 }
 
 impl FileSink {
@@ -312,7 +322,8 @@ impl FileSink {
         }
         self.locked(|| {
             use std::io::{Seek as _, SeekFrom};
-            if self.is_poisoned() {
+            // `chain::may_append`: a poisoned sink refuses (A-ROLLBACK).
+            if !may_append(self.is_poisoned()) {
                 return Err(StoreError::Unavailable);
             }
             // Not opened in append mode: a failed append is rolled back with `set_len`.
@@ -349,7 +360,8 @@ impl FileSink {
             if let Err(e) = written {
                 // Err must mean "no entry": take back what was written. If that fails the
                 // entry may stay in the log, so refuse every later append (fail closed).
-                if rollback(&f, len).is_err() {
+                // `chain::poisoned_after_failure`; the flag is only ever set, never cleared.
+                if poisoned_after_failure(self.is_poisoned(), rollback(&f, len).is_ok()) {
                     self.poisoned.store(true, Ordering::SeqCst);
                 }
                 return Err(e);

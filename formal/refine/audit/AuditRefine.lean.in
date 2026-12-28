@@ -1,0 +1,433 @@
+/-! # F3-AUDIT link: the audit code's contract, stated against the F1 stack model
+
+Everything above this point in the generated `AuditRefine.lean` is copied verbatim by
+`formal/refine/audit/assemble.py` from formal/stack/Stack.lean, formal/audit/Audit.lean and
+verif/audit-refine/AuditLines.lean (its `import Audit` line dropped). Nothing there is restated.
+
+What this file adds, for the Composition links (LAYER_PLAN.md, "Composition"):
+
+  audit_verify_sound     the verifier's walk (`runM` = `chain::check_chain`) accepts a strict log
+                         only if the entries it carries form an `Audit.Valid` chain of that length
+  audit_verify_complete  and it accepts every such chain (no false alarm)
+  audit_verify_anchor    against an anchor (k, a): the log has more than k entries and entry k has
+                         hash a (truncation and rewriting before the anchor are refused)
+  audit_append_ensures   the line the sink appends to an accepted log (seq = length, prev_hash =
+                         head, entry_hash = hash of its fields) gives an accepted log whose entries
+                         are the old ones plus exactly `Audit.mk` (F1's `auditAppend`)
+  sink_*                 the sink's write as a state machine with the rollback poison flag
+                         (`chain::may_append`, `chain::poisoned_after_failure`)
+  audit_oblig_code       F1's `Stack.AuditOblig` holds for the code's sink under A-ROLLBACK
+                         (every rollback of a failed append succeeds), on unpoisoned states
+  audit_oblig_needs_rollback   without A-ROLLBACK the fourth conjunct of `AuditOblig` fails, and
+                         `sink_write_err` is what holds instead (Err leaves the log unchanged, or
+                         poisons the sink, which then refuses every later append)
+
+## Which code each definition stands for (the trusted transcription step)
+
+`AuditLines.linkM/stepM/runM` and `tailM`, `mayAppend`, `poisonedAfterFailure` below are
+transcriptions of the Verus specs in crates/dos-audit/src/chain.rs (`link_spec`, `step_spec`,
+`run_spec`, `tail_spec`, and the `ensures` of `may_append` / `poisoned_after_failure`). Verus
+proves the shipped functions meet those specs; the match between a Verus spec and its Lean
+transcription is checked by reading, not by a tool (the Aeneas route, which would close it, is
+OPEN: design/refine-audit.md). The transcription is one-to-one, case by case.
+
+## The hash: the model's is coarser than the code's (exact mapping)
+
+Code (`entry::hash_of`): entry_hash = SHA-256( JCS( every member except `entry_hash` ) ), i.e. of
+`seq`, `prev_hash`, `kid`, `sig` and every body member (`chain::hashed`, proved by Verus to drop
+exactly `entry_hash`). `sig` = Ed25519_sk( JCS( members except `entry_hash`, `sig` ) ), which is
+deterministic (RFC 8032), so for a fixed key the hash is a FUNCTION of (seq, prev_hash, body) only:
+
+    realH_sk (s, p, b) = SHA-256( JCS( b ∪ {seq: s, prev_hash: p, kid: kid_sk,
+                                         sig: Ed25519_sk( JCS( b ∪ {seq: s, prev_hash: p, kid: kid_sk} ) )} ) )
+
+`Audit.Model.h` is that function: `HashOK M ls bs` (each line's computed hash is `M.h seq prev
+body`) is the statement that the code computes `realH_sk` (SHA-256 and JCS are not modelled).
+
+F1 (`Stack.Impl.lEntries`, ledger A-LOGSHAPE) sees only OUTCOME entries, as `(tok, fp) : Nat × Nat`,
+and its model log `StackDischarge.AuditLog` chains those pairs with a hash `M.h : Nat → Hash →
+Nat × Nat → Hash` of (position among outcome entries, previous outcome hash, pair). That is
+coarser in two ways: (1) the real chain also holds every other entry kind, and positions and
+previous hashes are those of the WHOLE log; (2) the real hash also covers `kid`, `sig` and every
+body member, not only (tok, fp). The exact mapping used here: real bodies `RB` with an encoding
+`enc : Nat × Nat → RB` of an outcome and a decoding `dec : RB → Option (Nat × Nat)` with
+`dec (enc e) = some e`; F1's view of a real log is `lEntriesOf dec` = the decoded outcome entries,
+in log order. Integrity (no rewrite, insert, delete, reorder, truncation past the anchor) is a
+property of the REAL chain (`audit_verify_sound`, `audit_verify_anchor`, `accepted_fork_free`),
+under the per-log `Audit.NoCollision` of the REAL hash; F1's chain over outcome pairs is never
+computed by the code.
+-/
+
+namespace AuditRefine
+
+open Audit AuditLines
+
+variable {H Body : Type}
+
+/-! ## Verification: what an accepted log is -/
+
+/-- SOUND: a strict log the walk accepts carries an `Audit.Valid` chain with one entry per line. -/
+theorem audit_verify_sound [DecidableEq H] (M : Model Body H) (ls : List (LineM H))
+    (bs : List Body) (hst : Strict ls) (hh : HashOK M ls bs) (n : Nat)
+    (hr : runM none M.genesis 0 false ls = .ok n) :
+    ∃ es, absL ls bs = some es ∧ Valid M es ∧ es.length = n := by
+  obtain ⟨⟨es, habs, hv⟩, hn⟩ := (accepts_iff_valid M ls bs hst hh n).mp hr
+  exact ⟨es, habs, hv, by rw [absL_length habs, hn]⟩
+
+/-- COMPLETE: every strict log whose lines carry a valid chain is accepted. -/
+theorem audit_verify_complete [DecidableEq H] (M : Model Body H) (ls : List (LineM H))
+    (bs : List Body) (hst : Strict ls) (hh : HashOK M ls bs) (es : List (Entry Body H))
+    (habs : absL ls bs = some es) (hv : Valid M es) :
+    runM none M.genesis 0 false ls = .ok ls.length :=
+  (accepts_iff_valid M ls bs hst hh ls.length).mpr ⟨⟨es, habs, hv⟩, rfl⟩
+
+/-- ANCHOR: a strict log accepted against the anchor `(k, a)` is valid, has more than `k`
+    entries, and its entry `k` has hash `a`. So a log truncated to `k` entries or fewer, or
+    rewritten at or before `k`, is refused (`truncation_visible`, `accepted_anchor_binds`). -/
+theorem audit_verify_anchor [DecidableEq H] (M : Model Body H) (ls : List (LineM H))
+    (bs : List Body) (hst : Strict ls) (hh : HashOK M ls bs) (k : Nat) (a : H) (n : Nat)
+    (hr : runM (some (k, a)) M.genesis 0 false ls = .ok n) :
+    ∃ es, absL ls bs = some es ∧ Valid M es ∧ k < es.length ∧ head M (es.take (k + 1)) = a := by
+  obtain ⟨es, habs, hv, hm⟩ := accepted_anchor_matches M ls bs hst hh k a n hr
+  refine ⟨es, habs, hv, ?_, hm.2⟩
+  have h1 := hm.1
+  simp only [List.length_take] at h1
+  omega
+
+/-- A truncated log never matches the anchor of a longer one (re-export, for the links). -/
+theorem audit_truncation_refused (M : Model Body H) {es : List (Entry Body H)} {k : Nat} {a : H}
+    (hshort : es.length < k + 1) : ¬ Matches M (k + 1) a es :=
+  truncation_visible M hshort
+
+/-! ## Append: the entry the sink writes -/
+
+/-- The line the sink appends after the entries `es` for body `b` (strict mode): seq = length,
+    prev_hash = head, entry_hash = the hash of its fields (`FileSink::build_line`, with the head
+    from `chain::tail_head`; Verus `lemma_tail_is_head` shows that head is the verifier's). -/
+def appendedLine (M : Model Body H) (es : List (Entry Body H)) (b : Body) : LineM H :=
+  ⟨some es.length, some (head M es), some (M.h es.length (head M es) b),
+    some (M.h es.length (head M es) b), false⟩
+
+theorem strict_append {ls : List (LineM H)} {l : LineM H} (hs : Strict ls) (hl : l.legacyOk = false) :
+    Strict (ls ++ [l]) := by
+  intro x hx
+  rcases List.mem_append.mp hx with h | h
+  · exact hs x h
+  · simp at h; subst h; exact hl
+
+theorem hashOK_append (M : Model Body H) :
+    ∀ (ls : List (LineM H)) (bs : List Body) (l : LineM H) (b : Body),
+      HashOK M ls bs →
+      (∀ s p, l.seq = some s → l.prev = some p → l.computed = some (M.h s p b)) →
+      HashOK M (ls ++ [l]) (bs ++ [b])
+  | [], [], l, b, _, hl => ⟨hl, trivial⟩
+  | x :: ls, y :: bs, l, b, h, hl => by
+    simp only [HashOK, List.cons_append] at h ⊢
+    exact ⟨h.1, hashOK_append M ls bs l b h.2 hl⟩
+  | [], _ :: _, _, _, h, _ => by simp [HashOK] at h
+  | _ :: _, [], _, _, h, _ => by simp [HashOK] at h
+
+theorem absL_append :
+    ∀ (ls : List (LineM H)) (bs : List Body) (es : List (Entry Body H)) (l : LineM H) (b : Body)
+      (s : Nat) (p h : H),
+      absL ls bs = some es → l.seq = some s → l.prev = some p → l.stored = some h →
+      absL (ls ++ [l]) (bs ++ [b]) = some (es ++ [⟨s, p, b, h⟩])
+  | [], [], es, l, b, s, p, h, habs, hs, hp, hh => by
+    simp [absL] at habs; subst habs; simp [absL, hs, hp, hh]
+  | x :: ls, y :: bs, es, l, b, s, p, h, habs, hs, hp, hh => by
+    simp only [absL] at habs
+    split at habs
+    · rename_i s0 p0 h0 es0 hx1 hx2 hx3 hrest
+      cases habs
+      have ih := absL_append ls bs es0 l b s p h hrest hs hp hh
+      simp only [List.cons_append, absL, hx1, hx2, hx3, ih, List.cons_append]
+    · cases habs
+  | [], _ :: _, _, _, _, _, _, _, habs, _, _, _ => by simp [absL] at habs
+  | _ :: _, [], _, _, _, _, _, _, habs, _, _, _ => by simp [absL] at habs
+
+/-- APPEND ENSURES: appending the sink's line to an accepted strict log gives an accepted log of
+    one more entry, whose entries are the old ones plus exactly `Audit.mk M es b`, still valid.
+    This is F1's `StackDischarge.auditAppend` on the code's log. -/
+theorem audit_append_ensures [DecidableEq H] (M : Model Body H) (ls : List (LineM H))
+    (bs : List Body) (es : List (Entry Body H)) (b : Body) (n : Nat)
+    (hst : Strict ls) (hh : HashOK M ls bs) (habs : absL ls bs = some es)
+    (hr : runM none M.genesis 0 false ls = .ok n) :
+    runM none M.genesis 0 false (ls ++ [appendedLine M es b]) = .ok (n + 1) ∧
+      absL (ls ++ [appendedLine M es b]) (bs ++ [b]) = some (es ++ [mk M es b]) ∧
+      Valid M (es ++ [mk M es b]) := by
+  obtain ⟨⟨es', habs', hv⟩, hn⟩ := (accepts_iff_valid M ls bs hst hh n).mp hr
+  rw [habs] at habs'; cases habs'
+  have hst' := strict_append hst (l := appendedLine M es b) rfl
+  have hh' := hashOK_append M ls bs (appendedLine M es b) b hh (by
+    intro s p hs hp
+    simp only [appendedLine, Option.some.injEq] at hs hp ⊢
+    rw [← hs, ← hp])
+  have habs2 := absL_append ls bs es (appendedLine M es b) b es.length (head M es)
+    (M.h es.length (head M es) b) habs rfl rfl rfl
+  have hmk : (⟨es.length, head M es, b, M.h es.length (head M es) b⟩ : Entry Body H) = mk M es b := rfl
+  rw [hmk] at habs2
+  have hv2 := append_valid M hv b
+  refine ⟨?_, habs2, hv2⟩
+  have := (accepts_iff_valid M (ls ++ [appendedLine M es b]) (bs ++ [b]) hst' hh' (n + 1)).mpr
+    ⟨⟨_, habs2, hv2⟩, by simp [hn]⟩
+  exact this
+
+/-! ## The tail head (`chain::tail_head`) -/
+
+/-- `chain::tail_spec`: the head the sink appends after, from the last line `(seq, prev, hash)`
+    and the line before it. `none`: refused (broken tail, or no next seq below 2^64). -/
+def tailM [DecidableEq H] (genesis : H) (last before : Option (Nat × H × H)) : Option (Nat × H) :=
+  match last with
+  | none => some (0, genesis)
+  | some (s, p, h) =>
+    let chained := match before with
+      | none => decide (s = 0 ∧ p = genesis)
+      | some (ps, _, ph) => decide (ps + 1 = s ∧ ph = p)
+    if chained = false then none
+    else if s = 2 ^ 64 - 1 then none
+    else some (s + 1, h)
+
+/-- On an accepted chain the sink's head is the chain's: next seq = length, last hash = head. -/
+theorem audit_tail_is_head [DecidableEq H] (M : Model Body H) (es : List (Entry Body H))
+    (hv : Valid M es) (hlen : es.length < 2 ^ 64 - 1) :
+    tailM M.genesis
+        ((es.getLast?).map (fun e => (e.seq, e.prev, e.hash)))
+        ((es.dropLast.getLast?).map (fun e => (e.seq, e.prev, e.hash)))
+      = some (es.length, head M es) := by
+  cases hv with
+  | nil => rfl
+  | snoc l e hl hs hp hh =>
+    simp only [List.getLast?_append, List.getLast?_singleton, Option.some_or,
+      Option.map_some, List.dropLast_concat, List.length_append, List.length_singleton]
+    rw [head_snoc]
+    simp only [List.length_append, List.length_singleton] at hlen
+    cases hl with
+    | nil =>
+      simp only [List.length_nil] at hs
+      simp [tailM, hs, hp, head]
+    | snoc l2 e2 hl2 hs2 hp2 hh2 =>
+      simp only [List.getLast?_append, List.getLast?_singleton, Option.some_or, Option.map_some]
+      simp only [List.length_append, List.length_singleton] at hs hlen
+      have hpe : e.prev = e2.hash := by rw [hp, head_snoc]
+      have hne : ¬ l2.length = 18446744073709551614 := by
+        have : (2 : Nat) ^ 64 = 18446744073709551616 := by decide
+        omega
+      simp [tailM, hs, hs2, hpe, hne]
+
+/-! ## The sink as a state machine, with the rollback poison flag -/
+
+/-- The sink's state: the entries in the file (a valid chain) and the poison flag. -/
+structure Sink (M : Model Body H) where
+  entries : List (Entry Body H)
+  valid : Valid M entries
+  poisoned : Bool
+
+/-- The I/O outcome of one append the sink attempts (chain.rs `Io`). -/
+inductive Io | written | failedRolledBack | failedNotRolledBack
+  deriving DecidableEq, Repr
+
+/-- `chain::may_append`. -/
+def mayAppend (p : Bool) : Bool := !p
+
+/-- `chain::poisoned_after_failure`. -/
+def poisonedAfterFailure (p rolledBack : Bool) : Bool := p || !rolledBack
+
+/-- One append (`FileSink::append_locked`): refused when poisoned; otherwise written (Ok), or
+    failed and rolled back (Err, no entry), or failed with a failed rollback (Err, the entry stays
+    in the worst case, and the sink is poisoned). -/
+def write (M : Model Body H) (s : Sink M) (b : Body) : Io → Sink M × Bool
+  | io =>
+    if mayAppend s.poisoned then
+      match io with
+      | .written => (⟨s.entries ++ [mk M s.entries b], append_valid M s.valid b, s.poisoned⟩, true)
+      | .failedRolledBack => (⟨s.entries, s.valid, poisonedAfterFailure s.poisoned true⟩, false)
+      | .failedNotRolledBack =>
+        (⟨s.entries ++ [mk M s.entries b], append_valid M s.valid b,
+          poisonedAfterFailure s.poisoned false⟩, false)
+    else (s, false)
+
+theorem sink_write_ok (M : Model Body H) (s : Sink M) (b : Body) (io : Io)
+    (h : (write M s b io).2 = true) :
+    (write M s b io).1.entries = s.entries ++ [mk M s.entries b] ∧
+      (write M s b io).1.poisoned = s.poisoned := by
+  cases hp : s.poisoned <;> cases io <;> simp_all [write, mayAppend]
+
+/-- "Err means no entry", or the sink is poisoned. -/
+theorem sink_write_err (M : Model Body H) (s : Sink M) (b : Body) (io : Io)
+    (h : (write M s b io).2 = false) :
+    (write M s b io).1.entries = s.entries ∨
+      ((write M s b io).1.entries = s.entries ++ [mk M s.entries b] ∧
+        (write M s b io).1.poisoned = true) := by
+  cases hp : s.poisoned <;> cases io <;> simp_all [write, mayAppend, poisonedAfterFailure]
+
+/-- A poisoned sink refuses every append and changes nothing, whatever the I/O does. -/
+theorem sink_poisoned_refuses (M : Model Body H) (s : Sink M) (b : Body) (io : Io)
+    (hp : s.poisoned = true) : write M s b io = (s, false) := by
+  simp [write, mayAppend, hp]
+
+/-- A failed rollback poisons the sink. -/
+theorem sink_failed_rollback_poisons (M : Model Body H) (s : Sink M) (b : Body) :
+    (write M s b .failedNotRolledBack).1.poisoned = true := by
+  cases hp : s.poisoned <;> simp [write, mayAppend, poisonedAfterFailure, hp]
+
+/-- The flag is never cleared. -/
+theorem sink_poison_sticky (M : Model Body H) (s : Sink M) (b : Body) (io : Io)
+    (hp : s.poisoned = true) : (write M s b io).1.poisoned = true := by
+  rw [sink_poisoned_refuses M s b io hp]; exact hp
+
+/-- A run of appends: the final state and how many reported Ok. -/
+def writes (M : Model Body H) : Sink M → List (Body × Io) → Sink M × Nat
+  | s, [] => (s, 0)
+  | s, (b, io) :: rest =>
+    let r := write M s b io
+    let t := writes M r.1 rest
+    (t.1, (if r.2 then 1 else 0) + t.2)
+
+theorem writes_poisoned (M : Model Body H) :
+    ∀ (s : Sink M) (xs : List (Body × Io)), s.poisoned = true → writes M s xs = (s, 0)
+  | s, [], _ => rfl
+  | s, (b, io) :: rest, hp => by
+    simp only [writes, sink_poisoned_refuses M s b io hp]
+    rw [writes_poisoned M s rest hp]
+    simp
+
+/-- AT MOST ONE ORPHAN, exactly: from an unpoisoned sink, the log grows by the appends reported
+    Ok, plus ONE entry if and only if the sink ended poisoned (the append whose rollback failed;
+    every later append was refused). -/
+theorem sink_at_most_one_orphan (M : Model Body H) :
+    ∀ (s : Sink M) (xs : List (Body × Io)), s.poisoned = false →
+      (writes M s xs).1.entries.length =
+        s.entries.length + (writes M s xs).2 + (writes M s xs).1.poisoned.toNat
+  | s, [], hp => by simp [writes, hp]
+  | s, (b, io) :: rest, hp => by
+    cases io with
+    | written =>
+      have hp' : (write M s b .written).1.poisoned = false := by simp [write, mayAppend, hp]
+      have ih := sink_at_most_one_orphan M (write M s b .written).1 rest hp'
+      have hw : (write M s b .written).2 = true := by simp [write, mayAppend, hp]
+      have he : (write M s b .written).1.entries.length = s.entries.length + 1 := by
+        simp [write, mayAppend, hp]
+      have hx : writes M s ((b, .written) :: rest) =
+          ((writes M (write M s b .written).1 rest).1, 1 + (writes M (write M s b .written).1 rest).2) := by
+        simp [writes, hw]
+      rw [hx]; dsimp only; rw [ih, he]; omega
+    | failedRolledBack =>
+      have hp' : (write M s b .failedRolledBack).1.poisoned = false := by
+        simp [write, mayAppend, poisonedAfterFailure, hp]
+      have ih := sink_at_most_one_orphan M (write M s b .failedRolledBack).1 rest hp'
+      have hw : (write M s b .failedRolledBack).2 = false := by simp [write, mayAppend, hp]
+      have he : (write M s b .failedRolledBack).1.entries = s.entries := by
+        simp [write, mayAppend, hp]
+      have hx : writes M s ((b, .failedRolledBack) :: rest) =
+          ((writes M (write M s b .failedRolledBack).1 rest).1,
+            (writes M (write M s b .failedRolledBack).1 rest).2) := by
+        simp [writes, hw]
+      rw [hx]; dsimp only; rw [ih, he]
+    | failedNotRolledBack =>
+      have hp' : (write M s b .failedNotRolledBack).1.poisoned = true :=
+        sink_failed_rollback_poisons M s b
+      have hrest := writes_poisoned M (write M s b .failedNotRolledBack).1 rest hp'
+      have hw : (write M s b .failedNotRolledBack).2 = false := by simp [write, mayAppend, hp]
+      have he : (write M s b .failedNotRolledBack).1.entries.length = s.entries.length + 1 := by
+        simp [write, mayAppend, hp]
+      have hx : writes M s ((b, .failedNotRolledBack) :: rest) =
+          ((write M s b .failedNotRolledBack).1, 0) := by
+        simp [writes, hw, hrest]
+      rw [hx]; dsimp only; rw [he, hp']; rfl
+
+/-! ## F1: `Stack.AuditOblig` for the code's sink -/
+
+/-- `Stack.AuditOblig`, on the three log fields of an `Impl` (so a composition can build its
+    `Impl` from the code's sink and get the obligation by `auditOblig_iff`). -/
+def AuditObligFns {L : Type} (lInit : L) (lWrite : L → Nat × Nat → Stack.Fault → L × Bool)
+    (lEntries : L → List (Nat × Nat)) : Prop :=
+  lEntries lInit = [] ∧
+  (∀ l e f, (lWrite l e f).2 = true → lEntries (lWrite l e f).1 = lEntries l ++ [e]) ∧
+  (∀ l e, (lWrite l e .none).2 = true) ∧
+  (∀ l e f, (lWrite l e f).2 = false → lEntries (lWrite l e f).1 = lEntries l)
+
+theorem auditOblig_iff {S : Stack.Spec} (I : Stack.Impl S) :
+    Stack.AuditOblig I ↔ AuditObligFns I.lInit I.lWrite I.lEntries := Iff.rfl
+
+/-- F1's view of a real log: its outcome entries, decoded, in log order (A-LOGSHAPE). -/
+def lEntriesOf {M : Model Body H} (dec : Body → Option (Nat × Nat)) (s : Sink M) :
+    List (Nat × Nat) :=
+  s.entries.filterMap (fun e => dec e.body)
+
+/-- A-ROLLBACK as a hypothesis on the I/O: a fault-free append is written, and every fault fails
+    the append with a rollback that succeeds. -/
+def NoRollbackFailure (io : Stack.Fault → Io) : Prop :=
+  io .none = .written ∧ ∀ f, f ≠ .none → io f = .failedRolledBack
+
+/-- The sink states reachable without a failed rollback: unpoisoned. -/
+def CodeL (M : Model Body H) : Type := { s : Sink M // s.poisoned = false }
+
+def codeInit (M : Model Body H) : CodeL M := ⟨⟨[], Valid.nil, false⟩, rfl⟩
+
+/-- The code's write under A-ROLLBACK, on unpoisoned states (it never poisons there). -/
+def codeWrite (M : Model Body H) (enc : Nat × Nat → Body) (io : Stack.Fault → Io)
+    (hio : NoRollbackFailure io) (l : CodeL M) (e : Nat × Nat) (f : Stack.Fault) : CodeL M × Bool :=
+  ((⟨(write M l.1 (enc e) (io f)).1, by
+      by_cases hf : f = .none
+      · subst hf; simp [write, mayAppend, l.2, hio.1]
+      · simp [write, mayAppend, poisonedAfterFailure, l.2, hio.2 f hf]⟩ : CodeL M),
+    (write M l.1 (enc e) (io f)).2)
+
+theorem filterMap_mk (M : Model Body H) (dec : Body → Option (Nat × Nat)) (es : List (Entry Body H))
+    (b : Body) (e : Nat × Nat) (hd : dec b = some e) :
+    (es ++ [mk M es b]).filterMap (fun x => dec x.body) = es.filterMap (fun x => dec x.body) ++ [e] := by
+  simp [List.filterMap_append, mk, hd]
+
+/-- DISCHARGE: under A-ROLLBACK, the code's sink satisfies F1's `AuditOblig` (with F1's entries
+    = the decoded outcome entries of the real log). -/
+theorem audit_oblig_code (M : Model Body H) (enc : Nat × Nat → Body) (dec : Body → Option (Nat × Nat))
+    (hdec : ∀ e, dec (enc e) = some e) (io : Stack.Fault → Io) (hio : NoRollbackFailure io) :
+    AuditObligFns (codeInit M) (codeWrite M enc io hio) (fun l => lEntriesOf dec l.1) := by
+  refine ⟨rfl, ?_, ?_, ?_⟩
+  · intro l e f h
+    have h' : (write M l.1 (enc e) (io f)).2 = true := h
+    obtain ⟨he, _⟩ := sink_write_ok M l.1 (enc e) (io f) h'
+    show lEntriesOf dec (write M l.1 (enc e) (io f)).1 = lEntriesOf dec l.1 ++ [e]
+    unfold lEntriesOf; rw [he]; exact filterMap_mk M dec l.1.entries (enc e) e (hdec e)
+  · intro l e
+    show (write M l.1 (enc e) (io .none)).2 = true
+    simp [write, mayAppend, l.2, hio.1]
+  · intro l e f h
+    have h' : (write M l.1 (enc e) (io f)).2 = false := h
+    show lEntriesOf dec (write M l.1 (enc e) (io f)).1 = lEntriesOf dec l.1
+    by_cases hf : f = .none
+    · subst hf; simp [write, mayAppend, l.2, hio.1] at h'
+    · simp [lEntriesOf, write, mayAppend, l.2, hio.2 f hf]
+
+/-- Without A-ROLLBACK the fourth conjunct of `AuditOblig` fails on the code's sink: a failed
+    append whose rollback failed reports Err and leaves its entry (what `sink_write_err` allows,
+    and why the sink is poisoned). Also the non-vacuity of `NoRollbackFailure`. -/
+theorem audit_oblig_needs_rollback (M : Model Body H) (s : Sink M) (b : Body)
+    (dec : Body → Option (Nat × Nat)) (e : Nat × Nat) (hd : dec b = some e) (hp : s.poisoned = false) :
+    (write M s b .failedNotRolledBack).2 = false ∧
+      lEntriesOf dec (write M s b .failedNotRolledBack).1 ≠ lEntriesOf dec s := by
+  refine ⟨by simp [write, mayAppend, hp], ?_⟩
+  simp only [lEntriesOf, write, mayAppend, hp, Bool.not_false, ite_true]
+  rw [filterMap_mk M dec s.entries b e hd]
+  intro h
+  have := congrArg List.length h
+  simp at this
+
+/-! ## Non-vacuity -/
+
+/-- A concrete sink: two good appends, then a failed rollback, then a refused append. The log
+    holds three entries: two reported Ok plus the one orphan; the sink ends poisoned. -/
+theorem witness_orphan :
+    let s0 : Sink Mw := ⟨[], Valid.nil, false⟩
+    let r := writes Mw s0 [(1, .written), (2, .written), (3, .failedNotRolledBack), (4, .written)]
+    r.2 = 2 ∧ r.1.entries.length = 3 ∧ r.1.poisoned = true := by
+  decide
+
+theorem witness_no_rollback_failure : NoRollbackFailure (fun f => if f = .none then .written else .failedRolledBack) :=
+  ⟨rfl, fun f hf => by simp [hf]⟩
+
+theorem witness_tail : tailM (0 : Nat) (some (1, 7, 9)) (some (0, 0, 7)) = some (2, 9) := by decide
+
+theorem witness_tail_broken : tailM (0 : Nat) (some (1, 8, 9)) (some (0, 0, 7)) = none := by decide
+
+end AuditRefine
