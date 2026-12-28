@@ -36,8 +36,11 @@ jobs:
           done
       - name: Build
         run: cargo test -p dos-exec --locked --no-run
-      - name: Unit tests of the boundary
-        run: cargo test -p dos-exec --locked --lib boundary -- --nocapture
+      - name: Unit tests of the boundary, and its JSON configuration
+        run: |
+          set -e
+          cargo test -p dos-exec --locked --lib boundary -- --nocapture
+          cargo test -p dos-exec --locked --test os_boundary_config -- --nocapture
       - name: Refusals, unprivileged (no tool process may run)
         if: ${{ !cancelled() }}
         run: cargo test -p dos-exec --locked --test os_boundary_refuse -- --nocapture
@@ -100,3 +103,11 @@ jobs:
       - name: Red-team RT37b-5 (stderr sanitiser, Cf/bidi/tag characters), unchanged
         if: ${{ !cancelled() }}
         run: cargo test -p dos-exec --locked --test rt37b_stderr_bidi_alm -- --nocapture
+      - name: Agent mode, as root (the agent itself confined; owner's attack list with unconfined controls)
+        if: ${{ !cancelled() }}
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo -E
+        run: cargo test -p dos-exec --locked --test agent_confine_linux -- --ignored --test-threads=1 --nocapture
+      - name: CLI wiring (mcp-proxy / proxy --os-boundary, confine-agent, launcher shipped), unprivileged
+        if: ${{ !cancelled() }}
+        run: cargo test -p dos-cli --locked --test os_boundary_cli -- --nocapture

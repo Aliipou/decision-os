@@ -22,35 +22,38 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-/// File name of the trusted launcher (src/bin/dos-confine-launch.rs).
+/// File names of the trusted launcher, in lookup order: dos-exec's `dos-confine-launch` and
+/// the copy shipped with the `decision-os` binary (dos-cli), `decision-os-confine-launch`.
+/// Both are `dos_exec::confine_launch::main_entry` and nothing else.
 const LAUNCHER: &str = "dos-confine-launch";
+const LAUNCHER_CLI: &str = "decision-os-confine-launch";
 
 /// Read-only system roots, used when they exist. Secrets must not live here.
-const SYSTEM_READ: &[&str] = &["/usr", "/lib", "/lib64", "/lib32", "/bin", "/sbin", "/etc"];
+pub(super) const SYSTEM_READ: &[&str] = &["/usr", "/lib", "/lib64", "/lib32", "/bin", "/sbin", "/etc"];
 /// Device files: read-write, then read-only.
-const DEV_RW: &[&str] = &["/dev/null"];
-const DEV_R: &[&str] = &["/dev/zero", "/dev/urandom", "/dev/random"];
+pub(super) const DEV_RW: &[&str] = &["/dev/null"];
+pub(super) const DEV_R: &[&str] = &["/dev/zero", "/dev/urandom", "/dev/random"];
 /// ELF loaders the kernel opens for execution of a dynamic binary.
-const LOADERS: &[&str] = &["/lib64/ld-linux-x86-64.so.2"];
+pub(super) const LOADERS: &[&str] = &["/lib64/ld-linux-x86-64.so.2"];
 /// The newest Landlock ABI this crate version knows; handled best effort.
-const LATEST: ABI = ABI::V10;
+pub(super) const LATEST: ABI = ABI::V10;
 /// Required: every filesystem right of ABI 3 (incl. `Refer` and `Truncate`).
-const REQUIRED: ABI = ABI::V3;
+pub(super) const REQUIRED: ABI = ABI::V3;
 
 /// O_CLOEXEC in `/proc/self/fdinfo/<fd>` "flags:" (octal).
 const O_CLOEXEC_OCTAL: u32 = 0o2_000_000;
 
-fn cfg_err(m: impl Into<String>) -> BoundaryError {
+pub(super) fn cfg_err(m: impl Into<String>) -> BoundaryError {
     BoundaryError::Config(m.into())
 }
 
-fn canon(p: &Path) -> Result<PathBuf, BoundaryError> {
+pub(super) fn canon(p: &Path) -> Result<PathBuf, BoundaryError> {
     std::fs::canonicalize(p).map_err(|e| cfg_err(format!("{}: {e}", p.display())))
 }
 
 /// Canonical form of a path that may not exist yet: the longest existing ancestor,
 /// canonicalised, plus the rest.
-fn canon_lenient(p: &Path) -> Result<PathBuf, BoundaryError> {
+pub(super) fn canon_lenient(p: &Path) -> Result<PathBuf, BoundaryError> {
     let mut tail = Vec::new();
     let mut cur = p;
     loop {
@@ -184,7 +187,7 @@ pub(super) fn plan(b: &OsBoundary, prog: &Path) -> Result<Plan, BoundaryError> {
 /// Finds, opens and checks the trusted launcher. The opened file is what runs (by descriptor),
 /// so the checks hold for the executed bytes: a regular file, owned by root or by the owner
 /// of the gateway executable, executable by others (the tool uid), writable by nobody else.
-fn open_launcher(explicit: Option<&Path>) -> Result<(PathBuf, File), BoundaryError> {
+pub(super) fn open_launcher(explicit: Option<&Path>) -> Result<(PathBuf, File), BoundaryError> {
     let lerr = |m: String| cfg_err(format!("launcher {LAUNCHER}: {m}"));
     let exe = std::env::current_exe().map_err(|e| lerr(format!("no current executable: {e}")))?;
     let exe_owner = std::fs::metadata(&exe)
@@ -196,12 +199,13 @@ fn open_launcher(explicit: Option<&Path>) -> Result<(PathBuf, File), BoundaryErr
             let dir = exe
                 .parent()
                 .ok_or_else(|| lerr("the gateway executable has no directory".into()))?;
-            let mut v = vec![dir.join(LAUNCHER)];
+            let mut v = vec![dir.join(LAUNCHER), dir.join(LAUNCHER_CLI)];
             // cargo puts test binaries in target/<profile>/deps, binaries one level up.
             if dir.file_name().is_some_and(|n| n == "deps")
                 && let Some(up) = dir.parent()
             {
                 v.push(up.join(LAUNCHER));
+                v.push(up.join(LAUNCHER_CLI));
             }
             v
         }
@@ -432,7 +436,11 @@ fn busy_uids() -> Result<BTreeSet<u32>, BoundaryError> {
 /// A uid from the configured range that owns no process, or refuses. Call with
 /// `SPAWN_LOCK` held.
 fn pick_uid(b: &OsBoundary) -> Result<u32, BoundaryError> {
-    let (lo, hi) = b.uids;
+    pick_uid_in(b.uids.0, b.uids.1)
+}
+
+/// As [`pick_uid`], for an explicit range. Call with `SPAWN_LOCK` held.
+pub(super) fn pick_uid_in(lo: u32, hi: u32) -> Result<u32, BoundaryError> {
     if let Some(u) = free_uid(lo, hi, &busy_uids()?) {
         return Ok(u);
     }
@@ -459,7 +467,7 @@ fn pick_uid(b: &OsBoundary) -> Result<u32, BoundaryError> {
 /// writable descriptor would bypass Landlock, which checks at open time. Defence in depth
 /// only: it is a snapshot, and a descriptor another thread opens after it (RT37b-1) is closed
 /// by the launcher in the child, after the fork, before the tool runs.
-fn check_fds() -> Result<(), BoundaryError> {
+pub(super) fn check_fds() -> Result<(), BoundaryError> {
     let dir = std::fs::read_dir("/proc/self/fd")
         .map_err(|e| BoundaryError::InheritableFd(format!("cannot list /proc/self/fd: {e}")))?;
     for ent in dir {
@@ -494,7 +502,7 @@ fn check_fds() -> Result<(), BoundaryError> {
     Ok(())
 }
 
-fn ll(e: impl std::fmt::Display) -> BoundaryError {
+pub(super) fn ll(e: impl std::fmt::Display) -> BoundaryError {
     BoundaryError::Landlock(e.to_string())
 }
 
@@ -650,9 +658,14 @@ pub(super) fn spawn(
     let c = t
         .join()
         .map_err(|_| BoundaryError::Spawn("the confinement thread failed".into()))??;
-    // Recorded so its uid can be reclaimed once it has ended. Without a readable start time
-    // it is not recorded: its uid is then never reclaimed (fail closed), never wrongly so.
-    let pid = c.child.id();
+    record_tool(uid, c.child.id(), gid, launcher);
+    Ok(c)
+}
+
+/// Records a started tool (or agent) so its uid can be reclaimed once it has ended. Without
+/// a readable start time it is not recorded: its uid is then never reclaimed (fail closed),
+/// never wrongly so.
+pub(super) fn record_tool(uid: u32, pid: u32, gid: u32, launcher: Arc<File>) {
     if let Some((start, _)) = proc_stat(pid) {
         TOOLS.lock().unwrap_or_else(PoisonError::into_inner).insert(
             uid,
@@ -664,7 +677,6 @@ pub(super) fn spawn(
             },
         );
     }
-    Ok(c)
 }
 
 #[cfg(test)]

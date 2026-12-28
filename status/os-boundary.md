@@ -309,3 +309,37 @@ fd 142, which the fd check refused first).
   only layer against pathname sockets, DAC the second.
 - Earlier uncommitted Windows low-integrity attempt found in the worktree was preserved on
   local branch `wip/os-boundary-win-2026-12-17` (66c7414), not reviewed, not part of this PR.
+
+## Round 4 (2026-12-26): agent mode, CLI wiring, shipped launcher
+
+Branch brought up to date: merge commit `022a69c` (`origin/rust/integrate` at `ad3bda0`; one
+conflict, `docs/PROJECT.md`, both entries kept; Boundary.lean theorem count corrected to 21).
+
+**Red-team findings**: every finding on `origin/rt/os-boundary-37` (RT37-1) and
+`origin/rt/os-boundary-37b` (RT37b-1..5) was already fixed in rounds 2-3; their tests are in
+this branch sha256-equal to the red-team branches (checked 2026-12-25: `rt37_unix_socket.rs`
+1e3d6fc1..., `rt37_unix_socket_v2.rs` f308dbc3..., `rt37b_fd_check_toctou.rs` fe723b4a...,
+`rt37b_gid_supplementary.rs` 645a7237..., `rt37b_socketpair_and_proc_probe.rs` c4e4a928...,
+`rt37b_stderr_bidi_alm.rs` 8cb17944..., `rt37b_stderr_unbounded_line.rs` 5d318339...,
+`rt37b_uid_lockout.rs` 92f6afc7...). No newer red-team branch exists on origin (no `rt/*os-boundary*`
+ref after 2026-12-22). Nothing new to fix.
+
+**New** (design: "Agent mode and CLI" in `design/os-boundary.md`, with the per-platform table):
+- `dos_exec::boundary::AgentBoundary` (Linux x86_64: `linux_agent.rs`; Windows:
+  `windows_agent.rs`; elsewhere `Unsupported`), `EgressTarget`, `AgentRun`.
+- Agent seccomp allowlist (`seccomp::agent_allowlist`): tool allowlist + socket I/O, `socket`
+  only `AF_INET/6` x `SOCK_STREAM/DGRAM`, `socketpair(AF_UNIX)`, `ioctl` except
+  `TIOCSTI`/`TIOCLINUX`, inotify, `memfd_create`, `pidfd_open/send_signal`.
+- Netlink `RTM_NEWLINK` brings up `lo` in the agent's namespace (safe Rust via `nix` `socket`
+  and `net` features; adds `memoffset` 0.9.1 to Cargo.lock); the gate binds the egress
+  listeners there and relays from its own namespace (at most 64 relayed connections).
+- `boundary::config`: JSON for the tool and agent boundaries; unknown keys refuse.
+- CLI: `mcp-proxy --os-boundary` / `<home>/os-boundary.json`, `proxy --os-boundary`,
+  `confine-agent`.
+- Launcher moved to `dos_exec::confine_launch` (unchanged logic); binaries
+  `dos-confine-launch` (dos-exec) and `decision-os-confine-launch` (dos-cli, installed beside
+  `decision-os` by `cargo install`); the boundary looks for both names.
+- Probe fixture: `raw`, `euid`, `tcpecho`; off Linux `read`, `tcp`, `sleep`, `exec`.
+- Tests (new files only): `agent_confine_linux.rs` (root, CI), `agent_confine_windows.rs`,
+  `os_boundary_config.rs`, `boundary/agent_unit_tests.rs`, `crates/dos-cli/tests/os_boundary_cli.rs`.
+- Workflow `os-boundary.yml`: config tests, the agent attack suite as root, the CLI suite.

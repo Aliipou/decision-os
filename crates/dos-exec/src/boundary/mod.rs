@@ -19,6 +19,8 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Child;
 
+pub mod config;
+
 /// Why the boundary refused to start a tool. No tool process exists after any of these.
 #[derive(Debug)]
 pub enum BoundaryError {
@@ -181,6 +183,221 @@ impl OsBoundary {
     }
 }
 
+/// Where a confined agent's connection to `127.0.0.1:<port>` (inside its own network
+/// namespace) is relayed by the gate: a TCP address or a UNIX socket path in the gate's
+/// namespace. Normally one of the gate's own listeners (`decision-os model-proxy`, the SSH
+/// ForceCommand gate); nothing else is reachable from inside.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EgressTarget {
+    Tcp(std::net::SocketAddr),
+    Unix(PathBuf),
+}
+
+impl EgressTarget {
+    /// `host:port` (an IP address, not a name) or `unix:/abs/path`.
+    pub fn parse(s: &str) -> Result<Self, String> {
+        if let Some(p) = s.strip_prefix("unix:") {
+            let p = PathBuf::from(p);
+            // has_root: `/run/x.sock` counts on every host (Windows refuses egress anyway).
+            if !p.has_root() {
+                return Err(format!("egress target {s}: the socket path must be absolute"));
+            }
+            return Ok(Self::Unix(p));
+        }
+        s.parse()
+            .map(Self::Tcp)
+            .map_err(|_| format!("egress target {s}: expected ip:port or unix:/path"))
+    }
+}
+
+impl fmt::Display for EgressTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Tcp(a) => write!(f, "{a}"),
+            Self::Unix(p) => write!(f, "unix:{}", p.display()),
+        }
+    }
+}
+
+/// Agent mode (design/os-boundary.md, "Agent mode"): the agent process itself, and
+/// everything it starts, runs confined. On Linux x86_64: a new network namespace with only a
+/// loopback interface on which the gate listens (each [`AgentBoundary::egress`] port, relayed
+/// to the gate's own sockets: nothing else is reachable), Landlock (ABI >= 3; read and
+/// execute on the system roots, read-write on the workdir and the extra write roots; the
+/// protected paths and everything else unreachable; TCP connect only to the egress ports
+/// where the kernel has Landlock ABI >= 4), a seccomp allowlist (only `AF_INET`/`AF_INET6`
+/// stream and datagram sockets, which reach only that loopback, and anonymous `AF_UNIX`
+/// pairs: no raw, packet, netlink or addressable `AF_UNIX` socket; no ptrace,
+/// `process_vm_*`, mount, namespaces, bpf, io_uring, keyctl; no `TIOCSTI`/`TIOCLINUX`
+/// terminal injection), `no_new_privs` (a setuid binary runs without its privileges), a
+/// separate uid and gid with no supplementary groups, and a cleared environment.
+///
+/// On Windows: the agent runs at Low integrity (a copy of its executable labelled Low;
+/// children inherit it): it cannot write objects at Medium or above (the gate's home, policy,
+/// keys, audit log, the user's profile) nor open the gate's process for memory access or
+/// termination. Windows does **not** stop it from reading files the user can read or from
+/// using the network (see the design's per-platform table). Elsewhere it refuses.
+#[derive(Clone, Debug)]
+pub struct AgentBoundary {
+    pub(crate) workdir: PathBuf,
+    pub(crate) write: Vec<PathBuf>,
+    pub(crate) read: Vec<PathBuf>,
+    pub(crate) exec: Vec<PathBuf>,
+    pub(crate) protected: Vec<PathBuf>,
+    pub(crate) uid: u32,
+    pub(crate) gid: u32,
+    pub(crate) env: Vec<(String, String)>,
+    pub(crate) egress: Vec<(u16, EgressTarget)>,
+    pub(crate) launcher: Option<PathBuf>,
+    pub(crate) piped: bool,
+}
+
+/// A running confined agent.
+pub struct AgentRun {
+    pub child: Child,
+    /// Linux: the Landlock ABI the kernel enforced. Windows: 0.
+    pub landlock_abi: i32,
+    /// What this platform enforces, one line (printed by the CLI).
+    pub enforced: String,
+    /// Windows: the directory holding the Low-labelled executable copy, removed by
+    /// [`AgentRun::wait`].
+    pub(crate) scratch: Option<PathBuf>,
+}
+
+impl AgentRun {
+    /// Waits for the agent, then kills whatever it left running under its uid (Linux) and
+    /// removes the Low-labelled copy (Windows). The agent's exit code; 1 if killed by a signal.
+    pub fn wait(mut self) -> std::io::Result<i32> {
+        let st = self.child.wait();
+        reap_ended_tools();
+        if let Some(d) = self.scratch.take() {
+            let _ = std::fs::remove_dir_all(d);
+        }
+        Ok(st?.code().unwrap_or(1))
+    }
+}
+
+impl AgentRun {
+    /// As [`AgentRun::wait`], collecting the piped output (see [`AgentBoundary::piped_stdio`]).
+    pub fn wait_with_output(mut self) -> std::io::Result<std::process::Output> {
+        let scratch = self.scratch.take();
+        let out = self.child.wait_with_output();
+        reap_ended_tools();
+        if let Some(d) = scratch {
+            let _ = std::fs::remove_dir_all(d);
+        }
+        out
+    }
+}
+
+impl AgentBoundary {
+    /// An agent confined to `workdir` (read, write, execute) running as `uid`/`gid` on Linux
+    /// (both ignored on Windows, where the user's own account runs at Low integrity).
+    pub fn new(workdir: impl Into<PathBuf>, uid: u32, gid: u32) -> Self {
+        Self {
+            workdir: workdir.into(),
+            write: Vec::new(),
+            read: Vec::new(),
+            exec: Vec::new(),
+            protected: Vec::new(),
+            uid,
+            gid,
+            env: Vec::new(),
+            egress: Vec::new(),
+            launcher: None,
+            piped: false,
+        }
+    }
+
+    /// Replaces the workdir.
+    pub fn workdir(mut self, p: impl Into<PathBuf>) -> Self {
+        self.workdir = p.into();
+        self
+    }
+
+    /// Replaces the agent uid (Linux).
+    pub fn uid(mut self, uid: u32) -> Self {
+        self.uid = uid;
+        self
+    }
+
+    /// Replaces the agent gid (Linux).
+    pub fn gid(mut self, gid: u32) -> Self {
+        self.gid = gid;
+        self
+    }
+
+    /// Another read-write root (the agent's own state, e.g. its config directory).
+    pub fn allow_write(mut self, p: impl Into<PathBuf>) -> Self {
+        self.write.push(p.into());
+        self
+    }
+
+    /// Another read-only root.
+    pub fn allow_read(mut self, p: impl Into<PathBuf>) -> Self {
+        self.read.push(p.into());
+        self
+    }
+
+    /// Another root the agent may read and execute (e.g. where the agent is installed).
+    pub fn allow_exec(mut self, p: impl Into<PathBuf>) -> Self {
+        self.exec.push(p.into());
+        self
+    }
+
+    /// A path no allowed root may contain or lie within (the gate's home, token files).
+    pub fn protect(mut self, p: impl Into<PathBuf>) -> Self {
+        self.protected.push(p.into());
+        self
+    }
+
+    /// An environment variable for the agent (the caller's environment is not passed).
+    pub fn env(mut self, k: impl Into<String>, v: impl Into<String>) -> Self {
+        self.env.push((k.into(), v.into()));
+        self
+    }
+
+    /// Relay the agent's connections to `127.0.0.1:<port>` (inside its namespace) to `to`.
+    pub fn egress(mut self, port: u16, to: EgressTarget) -> Self {
+        self.egress.push((port, to));
+        self
+    }
+
+    /// The trusted launcher (Linux); default beside the gate executable.
+    pub fn launcher(mut self, p: impl Into<PathBuf>) -> Self {
+        self.launcher = Some(p.into());
+        self
+    }
+
+    /// Pipe the agent's stdin, stdout and stderr instead of inheriting them (tests, embedding).
+    pub fn piped_stdio(mut self) -> Self {
+        self.piped = true;
+        self
+    }
+
+    /// Starts `prog` (an absolute path) confined, or refuses. On `Err` no agent process exists.
+    pub fn launch(&self, prog: &Path, args: &[String]) -> Result<AgentRun, BoundaryError> {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        {
+            linux_agent::launch(self, prog, args)
+        }
+        #[cfg(windows)]
+        {
+            windows_agent::launch(self, prog, args)
+        }
+        #[cfg(not(any(all(target_os = "linux", target_arch = "x86_64"), windows)))]
+        {
+            let _ = (prog, args);
+            Err(BoundaryError::Unsupported(format!(
+                "agent confinement needs Linux on x86_64 or Windows (this is {} {}); \
+                 the agent is not started",
+                std::env::consts::OS,
+                std::env::consts::ARCH
+            )))
+        }
+    }
+}
+
 /// Kills what ended tools left behind (RT37b-4): for every tool this gateway started whose
 /// own process has ended, every process still owning its uid is killed (the uid is exclusive
 /// to that tool), and the uid is released. The proxy calls this when its tool ends; `spawn`
@@ -199,7 +416,13 @@ pub fn reap_ended_tools() {
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod linux;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod linux_agent;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod seccomp;
+#[cfg(windows)]
+mod windows_agent;
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+mod agent_unit_tests;
 
 #[cfg(test)]
 mod tests {

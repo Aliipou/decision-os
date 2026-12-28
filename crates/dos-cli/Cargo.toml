@@ -14,6 +14,15 @@ workspace = true
 name = "decision-os"
 path = "src/main.rs"
 
+# The trusted launcher of the OS boundary, installed beside `decision-os` (where the
+# boundary looks for it by default). Same code as dos-exec's `dos-confine-launch`; a
+# different file name so a workspace build has no output-name collision.
+[[bin]]
+name = "decision-os-confine-launch"
+path = "src/bin/decision-os-confine-launch.rs"
+test = false
+doc = false
+
 [lib]
 path = "src/lib.rs"
 

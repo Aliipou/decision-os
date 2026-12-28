@@ -3,7 +3,12 @@
 //! ```text
 //! decision-os install | uninstall | status [--client <id>]... [--project <dir>] [--home <dir>]
 //!                                          [--dry-run] [--force-jsonc]
-//! decision-os mcp-proxy --home <dir> --client <id> --server <name> -- <server command...>
+//! decision-os mcp-proxy --home <dir> --client <id> --server <name> [--os-boundary <json>]
+//!                       -- <server command...>
+//! decision-os confine-agent [--config <json>] [--uid <n>] [--gid <n>] [--workdir <dir>]
+//!                           [--write <dir>]... [--read <p>]... [--exec <p>]... [--protect <p>]...
+//!                           [--egress <port>=<ip:port|unix:/path>]... [--env K=V]...
+//!                           [--launcher <p>] [--home <gate home>] -- <agent command...>
 //! decision-os proxy --key-file <f> [--policy <toml>] [--audit <log>] [--client <name>]
 //!                   [--server-name <name>] -- <server command...>
 //! decision-os keygen <key-file>
@@ -21,6 +26,15 @@
 //! `locks/audit.lock`, the layout the Python gateway uses); `proxy` takes explicit paths.
 //! `Ask` is refused (there is no interactive approval in this binary yet). Exit codes: the
 //! server's for the proxies; 0, 1 or 2 (usage) otherwise.
+//!
+//! OS boundary (design/os-boundary.md, "Agent mode and CLI"): `mcp-proxy` runs the server
+//! inside the Linux tool boundary when `--os-boundary <file>` is given or
+//! `<home>/os-boundary.json` exists (mandatory then: a refusal exits 126 and the server never
+//! starts; a bad file exits 2); `proxy` takes `--os-boundary <file>`. `confine-agent` starts
+//! the agent itself confined (Linux: own uid, network namespace whose only reachable sockets
+//! are the gate's `--egress` relays, Landlock, seccomp, no_new_privs; Windows: Low
+//! integrity) and exits with the agent's code, or 126 if the confinement refuses. The gate
+//! home is always protected.
 
 mod install_cmd;
 mod ui_cmd;
@@ -34,6 +48,7 @@ use dos_core::sign::SigningKey;
 use dos_decision::GatewayPolicy;
 use dos_gateway::{GatePath, GatewaySettings, build_model_proxy, build_proxy_with, load_policy};
 
+use dos_exec::boundary::{AgentBoundary, OsBoundary, config as boundary_config};
 use dos_install::Action;
 
 pub use dos_gateway::{PolicyEngine, to_py};
@@ -42,7 +57,7 @@ use home::{Home, create_new_file, default_home, ensure_key, new_secret_hex, read
 
 pub(crate) fn usage() -> ExitCode {
     eprintln!(
-        "usage:\n  decision-os install|uninstall|status [--client <id>]... [--project <dir>] [--home <dir>] [--dry-run] [--force-jsonc]\n  decision-os mcp-proxy --home <dir> --client <id> --server <name> [--path legacy|trusted] -- <server command...>\n  decision-os model-proxy --upstream http://<host:port>[/base] [--home <dir>] [--client <id>] [--port <n>]\n  decision-os proxy --key-file <f> [--policy <toml>] [--audit <log>] [--client <name>] [--server-name <name>] -- <server command...>\n  decision-os keygen <key-file>\n  decision-os approvals [--home <dir>] | approve|deny <id> [--always] [--home <dir>]\n  decision-os ui [--home <dir>] [--port <n>]\n  decision-os audit verify <log> --key <pubkey-hex>... [--anchor-file <p>] [--python-compat] [--no-anchor]"
+        "usage:\n  decision-os install|uninstall|status [--client <id>]... [--project <dir>] [--home <dir>] [--dry-run] [--force-jsonc]\n  decision-os mcp-proxy --home <dir> --client <id> --server <name> [--path legacy|trusted] [--os-boundary <json>] -- <server command...>\n  decision-os confine-agent [--config <json>] [--uid <n>] [--gid <n>] [--workdir <dir>] [--write <dir>]... [--read <p>]... [--exec <p>]... [--protect <p>]... [--egress <port>=<ip:port|unix:/path>]... [--env K=V]... [--launcher <p>] [--home <dir>] -- <agent command...>\n  decision-os model-proxy --upstream http://<host:port>[/base] [--home <dir>] [--client <id>] [--port <n>]\n  decision-os proxy --key-file <f> [--policy <toml>] [--audit <log>] [--client <name>] [--server-name <name>] [--os-boundary <json>] -- <server command...>\n  decision-os keygen <key-file>\n  decision-os approvals [--home <dir>] | approve|deny <id> [--always] [--home <dir>]\n  decision-os ui [--home <dir>] [--port <n>]\n  decision-os audit verify <log> --key <pubkey-hex>... [--anchor-file <p>] [--python-compat] [--no-anchor]"
     );
     ExitCode::from(2)
 }
@@ -61,6 +76,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> ExitCode {
         Some("proxy") => proxy(args),
         Some("mcp-proxy") => mcp_proxy(args),
         Some("model-proxy") => model_proxy(args),
+        Some("confine-agent") => confine_agent(args),
         Some("approvals") => approvals_cmd(None, args),
         Some("approve") => approvals_cmd(Some(true), args),
         Some("deny") => approvals_cmd(Some(false), args),
@@ -114,9 +130,18 @@ fn gate_path(flags: &[(String, String)]) -> Option<GatePath> {
 }
 
 /// Starts the gateway proxy over this process's stdin and stdout; the exit code is the server's.
-fn serve(s: GatewaySettings, path: GatePath, server: &[String]) -> ExitCode {
+fn serve(
+    s: GatewaySettings,
+    path: GatePath,
+    server: &[String],
+    boundary: Option<OsBoundary>,
+) -> ExitCode {
     match build_proxy_with(s, path) {
         Ok(proxy) => {
+            let proxy = match boundary {
+                Some(b) => proxy.with_os_boundary(b),
+                None => proxy,
+            };
             let code = proxy.run_stdio(server);
             u8::try_from(code).map_or(ExitCode::from(1), ExitCode::from)
         }
@@ -163,6 +188,7 @@ fn proxy(args: impl Iterator<Item = String>) -> ExitCode {
             "--client",
             "--server-name",
             "--path",
+            "--os-boundary",
         ],
     ) else {
         return usage();
@@ -203,11 +229,29 @@ fn proxy(args: impl Iterator<Item = String>) -> ExitCode {
                 })
                 .unwrap_or_default()
         });
+    let audit = PathBuf::from(flag(&flags, "--audit").unwrap_or("decision-os-audit.jsonl"));
+    let boundary = match flag(&flags, "--os-boundary") {
+        None => None,
+        Some(f) => match load_tool_boundary(Path::new(f)) {
+            // The key, the log and the policy are never reachable by the server.
+            Ok(b) => {
+                let b = b.protect(key_file).protect(&audit);
+                Some(match flag(&flags, "--policy") {
+                    Some(p) => b.protect(p),
+                    None => b,
+                })
+            }
+            Err(e) => {
+                eprintln!("decision-os: {e}");
+                return ExitCode::from(2);
+            }
+        },
+    };
     serve(
         GatewaySettings {
             secret,
             policy: Ok(policy),
-            audit: PathBuf::from(flag(&flags, "--audit").unwrap_or("decision-os-audit.jsonl")),
+            audit,
             lock: None,
             approvals: flag(&flags, "--approvals-dir").map(PathBuf::from),
             learned: flag(&flags, "--learned-file").map(PathBuf::from),
@@ -216,13 +260,16 @@ fn proxy(args: impl Iterator<Item = String>) -> ExitCode {
         },
         path,
         &server,
+        boundary,
     )
 }
 
 /// The entry `install` writes: everything comes from the gateway home.
 fn mcp_proxy(args: impl Iterator<Item = String>) -> ExitCode {
-    let Some((flags, server)) = parse_flags(args, &["--home", "--client", "--server", "--path"])
-    else {
+    let Some((flags, server)) = parse_flags(
+        args,
+        &["--home", "--client", "--server", "--path", "--os-boundary"],
+    ) else {
         return usage();
     };
     let (false, Some(path)) = (server.is_empty(), gate_path(&flags)) else {
@@ -235,6 +282,21 @@ fn mcp_proxy(args: impl Iterator<Item = String>) -> ExitCode {
     else {
         eprintln!("decision-os: no home directory (set HOME or pass --home)");
         return ExitCode::from(2);
+    };
+    // The OS boundary: `--os-boundary <file>`, else `<home>/os-boundary.json` if it exists.
+    // Once configured it is mandatory: a file that cannot be read or parsed refuses (exit 2).
+    let cfg = flag(&flags, "--os-boundary")
+        .map(PathBuf::from)
+        .or_else(|| Some(home.0.join(OS_BOUNDARY_FILE)).filter(|p| p.exists()));
+    let boundary = match cfg {
+        None => None,
+        Some(f) => match load_tool_boundary(&f) {
+            Ok(b) => Some(b.protect(&home.0)),
+            Err(e) => {
+                eprintln!("decision-os: {e}");
+                return ExitCode::from(2);
+            }
+        },
     };
     let secret = match ensure_key(&home) {
         Ok(s) => s,
@@ -263,6 +325,7 @@ fn mcp_proxy(args: impl Iterator<Item = String>) -> ExitCode {
         },
         path,
         &server,
+        boundary,
     )
 }
 
@@ -310,6 +373,142 @@ fn model_proxy(args: impl Iterator<Item = String>) -> ExitCode {
     }
     proxy.serve(listener);
     ExitCode::SUCCESS
+}
+
+/// The tool boundary file `mcp-proxy` reads from the gateway home when present.
+pub const OS_BOUNDARY_FILE: &str = "os-boundary.json";
+
+fn load_tool_boundary(p: &Path) -> Result<OsBoundary, String> {
+    let text = std::fs::read_to_string(p)
+        .map_err(|e| format!("cannot read the OS boundary file {}: {e}", p.display()))?;
+    boundary_config::tool_boundary_from_json(&text).map_err(|e| format!("{}: {e}", p.display()))
+}
+
+fn flags_all<'a>(flags: &'a [(String, String)], name: &'a str) -> impl Iterator<Item = &'a str> {
+    flags
+        .iter()
+        .filter(move |(k, _)| k == name)
+        .map(|(_, v)| v.as_str())
+}
+
+/// `decision-os confine-agent`: starts the agent itself inside the OS boundary (agent mode)
+/// and waits for it. The gate home (`--home`, or the default) is always protected. Exit code:
+/// the agent's; 126 if the confinement refuses (no agent process ran); 2 on a usage or
+/// configuration error.
+fn confine_agent(args: impl Iterator<Item = String>) -> ExitCode {
+    let Some((flags, cmd)) = parse_flags(
+        args,
+        &[
+            "--config",
+            "--uid",
+            "--gid",
+            "--workdir",
+            "--write",
+            "--read",
+            "--exec",
+            "--protect",
+            "--egress",
+            "--env",
+            "--launcher",
+            "--home",
+        ],
+    ) else {
+        return usage();
+    };
+    if cmd.is_empty() {
+        return usage();
+    }
+    let fail = |e: String| {
+        eprintln!("decision-os: {e}");
+        ExitCode::from(2)
+    };
+    let num = |k: &str| -> Result<Option<u32>, String> {
+        flag(&flags, k)
+            .map(|v| v.parse().map_err(|_| format!("{k} {v}: not a number")))
+            .transpose()
+    };
+    let (uid, gid) = match (num("--uid"), num("--gid")) {
+        (Ok(u), Ok(g)) => (u, g),
+        (Err(e), _) | (_, Err(e)) => return fail(e),
+    };
+    let mut b = match flag(&flags, "--config") {
+        Some(f) => match std::fs::read_to_string(f)
+            .map_err(|e| format!("cannot read {f}: {e}"))
+            .and_then(|t| boundary_config::agent_boundary_from_json(&t).map_err(|e| format!("{f}: {e}")))
+        {
+            Ok(b) => b,
+            Err(e) => return fail(e),
+        },
+        None => match flag(&flags, "--workdir") {
+            Some(w) => AgentBoundary::new(w, 0, 0),
+            None => return fail("--workdir (or --config) is required".into()),
+        },
+    };
+    if flag(&flags, "--config").is_some()
+        && let Some(w) = flag(&flags, "--workdir")
+    {
+        b = b.workdir(w);
+    }
+    if let Some(u) = uid {
+        b = b.uid(u);
+    }
+    if let Some(g) = gid {
+        b = b.gid(g);
+    }
+    for p in flags_all(&flags, "--write") {
+        b = b.allow_write(p);
+    }
+    for p in flags_all(&flags, "--read") {
+        b = b.allow_read(p);
+    }
+    for p in flags_all(&flags, "--exec") {
+        b = b.allow_exec(p);
+    }
+    for p in flags_all(&flags, "--protect") {
+        b = b.protect(p);
+    }
+    for e in flags_all(&flags, "--egress") {
+        match boundary_config::parse_egress(e) {
+            Ok((port, to)) => b = b.egress(port, to),
+            Err(e) => return fail(e),
+        }
+    }
+    for kv in flags_all(&flags, "--env") {
+        match kv.split_once('=') {
+            Some((k, v)) if !k.is_empty() => b = b.env(k, v),
+            _ => return fail(format!("--env {kv}: expected K=V")),
+        }
+    }
+    if let Some(l) = flag(&flags, "--launcher") {
+        b = b.launcher(l);
+    }
+    match flag(&flags, "--home").map(PathBuf::from).or_else(default_home) {
+        Some(h) => b = b.protect(h),
+        None => return fail("no gate home to protect (set HOME or pass --home)".into()),
+    }
+    let argv = match dos_exec::resolve_argv(&cmd) {
+        Ok(a) => a,
+        Err(e) => return fail(e),
+    };
+    let Some((prog, rest)) = argv.split_first() else {
+        return usage();
+    };
+    match b.launch(Path::new(prog), rest) {
+        Ok(run) => {
+            eprintln!("decision-os: agent confined: {}", run.enforced);
+            match run.wait() {
+                Ok(code) => u8::try_from(code).map_or(ExitCode::from(1), ExitCode::from),
+                Err(e) => {
+                    eprintln!("decision-os: waiting for the agent failed: {e}");
+                    ExitCode::from(1)
+                }
+            }
+        }
+        Err(e) => {
+            eprintln!("decision-os: refusing to start the agent {argv:?}: {e}");
+            ExitCode::from(126)
+        }
+    }
 }
 
 /// `decision-os approvals` lists pending approvals; `approve <id>` and `deny <id>` resolve one.

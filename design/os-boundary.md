@@ -314,3 +314,97 @@ Rust std's `Command` (fork, setgroups, setgid, setuid, execve); the launcher
 - Windows host, macOS: no enforcement (refuse). Kernel bugs, side channels (timing, cache,
   `/proc` metadata of other processes beyond read roots), and denial of service (CPU,
   memory) are not covered.
+
+## Agent mode and CLI (round 4, 2026-12-26)
+
+Owner goal: the **agent process itself**, not only the tool processes it reaches through the
+gate, cannot reach credentials or the network except through the gate.
+
+### CLI
+
+- `decision-os mcp-proxy ... --os-boundary <file.json>`; without the flag, `<home>/os-boundary.json`
+  if it exists. Once configured the boundary is mandatory: a refusal is audited
+  (`<server>/os-boundary`, DENY) and exits 126 without starting the server; a file that cannot
+  be read or parsed exits 2. The gateway home is always added as a protected path. Because the
+  home file turns it on, servers wrapped by `decision-os install` are confined without any
+  change to the clients' configs.
+- `decision-os proxy ... --os-boundary <file.json>`: the key file, the audit log and the policy
+  are added as protected paths.
+- `decision-os confine-agent [--config <file.json>] [--uid N --gid N] [--workdir D] [--write D]...
+  [--read P]... [--exec P]... [--protect P]... [--egress PORT=ip:port|unix:/path]... [--env K=V]...
+  [--launcher P] [--home <gate home>] -- <agent command...>`: starts the agent confined, prints
+  what this platform enforces, waits, kills what the agent left running under its uid, and exits
+  with the agent's code (126 if the confinement refused; no agent process ran).
+- JSON schema (`crates/dos-exec/src/boundary/config.rs`): unknown keys, wrong types and missing
+  required keys refuse.
+- Shipping: `dos-cli` builds `decision-os-confine-launch` (the same `dos_exec::confine_launch`
+  code as dos-exec's `dos-confine-launch`; a different file name avoids a workspace output-name
+  collision), so `cargo install --path crates/dos-cli` puts it beside `decision-os`, where the
+  boundary looks first (then `dos-confine-launch`). The same ownership/mode checks apply to both.
+
+Typical Linux use (the gate runs as root; the model proxy holds the API key, see limits):
+
+```
+sudo decision-os confine-agent --home /home/u/.decision-os --uid 61500 --gid 61500 \
+     --workdir /home/u/project --write /home/u/.agent-state \
+     --egress 8788=127.0.0.1:8788 --env ANTHROPIC_BASE_URL=http://127.0.0.1:8788 \
+     -- /usr/local/bin/agent
+```
+
+### What each platform enforces
+
+| Property | Linux x86_64 (`confine-agent`) | Windows (`confine-agent`) | macOS, Linux aarch64 |
+|---|---|---|---|
+| Read the gate's token/key files | **refused**: Landlock (only system roots, `/proc`, workdir, extra roots readable; protected paths may not overlap any) + separate uid | **NOT enforced**: a Low integrity process reads what the user can read | refuses to start |
+| Write the policy file / gate home | **refused**: Landlock + uid | **refused**: no-write-up (Medium objects) | refuses to start |
+| Network | **refused** except the gate: own network namespace; only `127.0.0.1:<egress port>` is listened on, by the gate, relayed to the gate's own socket; seccomp allows only `AF_INET/6` stream/dgram sockets (no raw, packet, netlink, `AF_UNIX` socket); Landlock TCP connect only to the egress ports (ABI >= 4) | **NOT enforced**: Low has full network access; an `--egress` configuration refuses so nobody believes otherwise | refuses to start |
+| Pathname/abstract UNIX sockets (D-Bus, docker.sock, gate sockets) | **refused**: no `socket(AF_UNIX)` (only anonymous `socketpair`) | not enforced (named pipes, AF_UNIX reachable by DAC) | refuses to start |
+| setuid binaries | **no gain**: `no_new_privs` | n/a (UAC elevation still prompts the user) | refuses to start |
+| ptrace / memory of the gate | **refused**: seccomp (no ptrace, `process_vm_*`), uid, Landlock scoping, Yama | **refused**: process objects are no-read-up/no-write-up for Low | refuses to start |
+| Terminate/signal the gate | **refused**: uid; Landlock signal scope (ABI >= 6) | **refused** (no-write-up on the process) | refuses to start |
+| Terminal injection into the user's shell | **refused**: seccomp refuses `ioctl(TIOCSTI)` and `TIOCLINUX` | not enforced | refuses to start |
+| Environment secrets | cleared (only `TERM`, `COLORTERM`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ` pass, plus `--env`) | cleared except a fixed list of non-secret system variables, plus `--env` | refuses to start |
+| Kernel attack surface | seccomp allowlist (io_uring, bpf, userfaultfd, keyctl, mount, namespaces refused) | not reduced | refuses to start |
+
+Windows mechanism (no `unsafe`, no Win32 bindings): a process starts at the lower of its
+parent's integrity level and its executable's mandatory label, so the gate copies the agent
+`.exe` into a fresh directory, labels it Low with the in-box `icacls.exe`, checks the label and
+runs the copy; children inherit Low. The workdir and `--write` roots are labelled Low
+(inheritable) so the agent can work there; a protected path that already carries a Low label
+refuses. AppContainer and restricted tokens (which would also confine reads and network) need
+`CreateProcess` with security attributes, i.e. Win32 FFI and `unsafe`, which the workspace
+forbids: not done.
+
+### Agent-mode limits (stated, not hidden)
+
+- **Tools that need the network cannot run confined yet** (tool mode): the tool profile has no
+  socket at all and no egress relay; there is no PEP-mediated egress proxy for tools.
+- **The agent's own network** is only what `--egress` maps. The relay is a plain TCP/UNIX
+  byte relay to a gate socket the operator names; it does not inspect traffic. Pointing an
+  egress port at an arbitrary internet address defeats the purpose; point it at the gate's
+  own listeners (`decision-os model-proxy`, the SSH ForceCommand gate). No DNS inside: the agent
+  must use the gate's URL (e.g. `ANTHROPIC_BASE_URL`, `HTTPS_PROXY`).
+- **The model API key**: if the agent needs it in `--env`, the agent holds it. Keeping it out of
+  the agent needs the model proxy to inject it (Wave 2 item, not done here).
+- **MCP servers the agent starts** run inside the agent's confinement as the agent's uid. A
+  `decision-os mcp-proxy` started there cannot read the gate home (protected): the gate must run
+  outside and be reached through an egress port (the T2 SSH ForceCommand mode). Not wired here.
+- **No TCP bind** for the agent where Landlock ABI >= 4 (local dev servers inside the agent
+  fail); UDP and binds on older kernels stay inside the empty namespace.
+- `inotify` is allowed for the agent (file watchers): it reveals events only on files it can
+  read. `/proc` is readable: other processes' command lines and metadata are visible (not their
+  memory, environment or descriptors).
+- Read roots (`/usr`, `/lib*`, `/bin`, `/sbin`, `/etc`) are readable and executable; secrets must
+  not live there. The workdir is writable and executable (agents run scripts); every program
+  started stays confined.
+- One agent uid per agent: a uid already owning a process refuses. The gate kills everything
+  left under the uid when the agent ends.
+- Needs root (or `CAP_SYS_ADMIN`, `CAP_SETUID`, `CAP_SETGID`) for the gate: `sudo decision-os
+  confine-agent`. The gate process (root) is trusted, as is the relay code.
+- Windows: reads and network are not confined (table above); only `.exe` agents (a copy runs,
+  so an agent needing DLLs beside its exe may fail to start: refuse is not guaranteed then, a
+  load failure is); Low labels persist on the workdir after the run.
+- Kernel bugs, side channels, denial of service (no cgroup limits), Landlock ABI 9 pathname
+  socket scoping not used (seccomp refuses `AF_UNIX` sockets instead).
+- **Not proved**: the Lean model (`formal/os-boundary/Boundary.lean`) covers the tool profile
+  only; agent mode is TESTED (CI attack tests), not modelled.

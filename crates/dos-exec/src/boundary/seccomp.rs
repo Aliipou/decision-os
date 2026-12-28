@@ -281,8 +281,110 @@ pub(super) fn allowlist() -> Result<BTreeMap<i64, Vec<SeccompRule>>, String> {
     Ok(m)
 }
 
+/// Agent mode (design/os-boundary.md, "Agent mode"): calls an agent runtime (node, a shell,
+/// git) needs on top of the tool allowlist. The socket calls are safe to allow because
+/// `socket` itself is restricted below: the only addressable sockets an agent can create are
+/// `AF_INET`/`AF_INET6`, and its network namespace holds nothing but the gate's listeners on
+/// loopback. `inotify_*` is allowed (file watchers); it reveals only events on files the
+/// agent can read anyway (Landlock refuses the protected paths at open, and a watch needs read
+/// permission by DAC). `memfd_create` gives anonymous memory; executing it is refused by
+/// Landlock (not beneath an execute rule). `pidfd_open` is allowed; using a pidfd to signal
+/// or to take a descriptor is still checked by uid and ptrace rules (`pidfd_getfd` stays
+/// refused).
+const AGENT_EXTRA: &[libc::c_long] = &[
+    libc::SYS_connect,
+    libc::SYS_bind,
+    libc::SYS_listen,
+    libc::SYS_accept,
+    libc::SYS_accept4,
+    libc::SYS_sendto,
+    libc::SYS_sendmsg,
+    libc::SYS_sendmmsg,
+    libc::SYS_recvmsg,
+    libc::SYS_recvmmsg,
+    libc::SYS_shutdown,
+    libc::SYS_getsockopt,
+    libc::SYS_setsockopt,
+    libc::SYS_getsockname,
+    libc::SYS_getpeername,
+    libc::SYS_inotify_init,
+    libc::SYS_inotify_init1,
+    libc::SYS_inotify_add_watch,
+    libc::SYS_inotify_rm_watch,
+    libc::SYS_memfd_create,
+    libc::SYS_pidfd_open,
+    libc::SYS_pidfd_send_signal,
+];
+
+/// `TIOCSTI` (push a byte into the terminal's input queue) and `TIOCLINUX` (console
+/// selection, can also inject): an agent that inherits the user's terminal could type
+/// commands into the shell that started it, outside the sandbox, once it exits.
+const TTY_INJECT: [u64; 2] = [libc::TIOCSTI, libc::TIOCLINUX];
+
+/// The agent allowlist: the tool allowlist, [`AGENT_EXTRA`], `socket` only for
+/// `AF_INET`/`AF_INET6` with `SOCK_STREAM` or `SOCK_DGRAM` (no `SOCK_RAW`, no `AF_UNIX`,
+/// `AF_NETLINK`, `AF_PACKET` or any other family), `socketpair` for `AF_UNIX` of any type
+/// (anonymous: libuv uses stream pairs for child stdio), and `ioctl` with any request but
+/// [`TTY_INJECT`].
+pub(super) fn agent_allowlist() -> Result<BTreeMap<i64, Vec<SeccompRule>>, String> {
+    let mut m = allowlist()?;
+    for s in AGENT_EXTRA {
+        m.insert(*s, vec![]);
+    }
+    let arg = |i: u8, op: SeccompCmpOp, v: u64| {
+        SeccompCondition::new(i, SeccompCmpArgLen::Dword, op, v).map_err(err)
+    };
+    let mut socket = Vec::new();
+    for fam in [libc::AF_INET, libc::AF_INET6] {
+        for ty in [libc::SOCK_STREAM, libc::SOCK_DGRAM] {
+            socket.push(
+                SeccompRule::new(vec![
+                    arg(0, SeccompCmpOp::Eq, fam as u64)?,
+                    arg(1, SeccompCmpOp::MaskedEq(SOCK_TYPE_MASK), ty as u64)?,
+                ])
+                .map_err(err)?,
+            );
+        }
+    }
+    m.insert(libc::SYS_socket, socket);
+    m.insert(
+        libc::SYS_socketpair,
+        vec![SeccompRule::new(vec![arg(0, SeccompCmpOp::Eq, libc::AF_UNIX as u64)?]).map_err(err)?],
+    );
+    // The request number is an `unsigned int` in the kernel: comparing the low 32 bits is
+    // exactly what the kernel acts on.
+    m.insert(
+        libc::SYS_ioctl,
+        vec![
+            SeccompRule::new(vec![
+                arg(1, SeccompCmpOp::Ne, TTY_INJECT[0])?,
+                arg(1, SeccompCmpOp::Ne, TTY_INJECT[1])?,
+            ])
+            .map_err(err)?,
+        ],
+    );
+    Ok(m)
+}
+
+/// The agent filters, in installation order: `clone3` -> ENOSYS, then the agent allowlist.
+pub(super) fn agent_filters() -> Result<[BpfProgram; 2], String> {
+    build(agent_allowlist()?)
+}
+
+/// Installs the agent filters on the calling thread.
+pub(super) fn install_agent() -> Result<(), String> {
+    for f in agent_filters()? {
+        seccompiler::apply_filter(&f).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 /// Both filters, in installation order.
 pub(super) fn filters() -> Result<[BpfProgram; 2], String> {
+    build(allowlist()?)
+}
+
+fn build(allow: BTreeMap<i64, Vec<SeccompRule>>) -> Result<[BpfProgram; 2], String> {
     let arch = TargetArch::x86_64;
     let clone3: BTreeMap<i64, Vec<SeccompRule>> = [(libc::SYS_clone3, vec![])].into();
     let f1 = SeccompFilter::new(
@@ -293,7 +395,7 @@ pub(super) fn filters() -> Result<[BpfProgram; 2], String> {
     )
     .map_err(err)?;
     let f2 = SeccompFilter::new(
-        allowlist()?,
+        allow,
         SeccompAction::Errno(libc::EPERM as u32),
         SeccompAction::Allow,
         arch,

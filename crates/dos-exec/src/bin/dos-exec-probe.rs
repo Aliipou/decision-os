@@ -5,7 +5,9 @@
 //! Actions: `write P`, `read P`, `open P`, `truncate P`, `env NAME`, `tcp ADDR`,
 //! `abstract NAME`, `exec PROG [ARGS..]`, `copyexec SRC DST`, `ptrace PID`, `symlink TARGET LINK`,
 //! `hardlink SRC DST`, `rename SRC DST`, `ids`, `unixconnect P`, `unixbind P`, `unixpair`,
-//! `udp`, `inotify`, `fanotify`, `sleep SECS`, `kill PID`.
+//! `udp`, `inotify`, `fanotify`, `sleep SECS`, `kill PID`; agent mode: `raw` (a raw ICMP
+//! socket), `euid` (`OK euid=N`), `tcpecho ADDR` (connect, send `ping`, print the reply line).
+//! Off Linux: `write P`, `read P`, `tcp ADDR`, `sleep SECS`, `exec PROG [ARGS..]`.
 
 #[cfg(target_os = "linux")]
 mod imp {
@@ -160,6 +162,37 @@ mod imp {
                 },
                 Err(_) => "ERR -1".into(),
             },
+            "raw" => {
+                use nix::sys::socket::{AddressFamily, SockFlag, SockProtocol, SockType, socket};
+                match socket(
+                    AddressFamily::Inet,
+                    SockType::Raw,
+                    SockFlag::SOCK_CLOEXEC,
+                    SockProtocol::Icmp,
+                ) {
+                    Ok(_) => "OK".into(),
+                    Err(e) => nix_err(e),
+                }
+            }
+            "euid" => format!("OK euid={}", nix::unistd::geteuid()),
+            "tcpecho" => match a(1).parse() {
+                Ok(addr) => {
+                    use std::io::{BufRead, BufReader};
+                    let r = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(3))
+                        .and_then(|mut s| {
+                            s.set_read_timeout(Some(Duration::from_secs(5)))?;
+                            s.write_all(b"ping\n")?;
+                            let mut line = String::new();
+                            BufReader::new(s).read_line(&mut line)?;
+                            Ok(line)
+                        });
+                    match r {
+                        Ok(l) => format!("OK {}", l.trim()),
+                        Err(e) => err(&e),
+                    }
+                }
+                Err(_) => "ERR -1".into(),
+            },
             "ids" => {
                 let groups = nix::unistd::getgroups()
                     .map(|g| {
@@ -186,12 +219,43 @@ fn main() {
     #[cfg(target_os = "linux")]
     let line = imp::run(&args);
     #[cfg(not(target_os = "linux"))]
-    let line = match (args.first().map(String::as_str), args.get(1)) {
-        (Some("write"), Some(p)) => match std::fs::write(p, b"probe\n") {
-            Ok(()) => "OK".to_owned(),
-            Err(e) => format!("ERR {}", e.raw_os_error().unwrap_or(-1)),
-        },
-        _ => "ERR -1 unsupported action".to_owned(),
+    let line = {
+        let e = |e: std::io::Error| format!("ERR {}", e.raw_os_error().unwrap_or(-1));
+        match (args.first().map(String::as_str), args.get(1)) {
+            (Some("write"), Some(p)) => std::fs::write(p, b"probe\n")
+                .map(|()| "OK".to_owned())
+                .unwrap_or_else(e),
+            (Some("read"), Some(p)) => std::fs::read(p)
+                .map(|_| "OK".to_owned())
+                .unwrap_or_else(e),
+            (Some("tcp"), Some(a)) => match a.parse() {
+                Ok(addr) => std::net::TcpStream::connect_timeout(
+                    &addr,
+                    std::time::Duration::from_secs(3),
+                )
+                .map(|_| "OK".to_owned())
+                .unwrap_or_else(e),
+                Err(_) => "ERR -1".to_owned(),
+            },
+            (Some("sleep"), Some(n)) => {
+                std::thread::sleep(std::time::Duration::from_secs(n.parse().unwrap_or(1)));
+                "OK".to_owned()
+            }
+            (Some("exec"), Some(p)) => {
+                match std::process::Command::new(p)
+                    .args(args.get(2..).unwrap_or(&[]))
+                    .output()
+                {
+                    Ok(o) => format!(
+                        "OK {} {}",
+                        o.status.code().unwrap_or(-1),
+                        String::from_utf8_lossy(&o.stdout).trim()
+                    ),
+                    Err(x) => e(x),
+                }
+            }
+            _ => "ERR -1 unsupported action".to_owned(),
+        }
     };
     println!("{line}");
 }
