@@ -122,7 +122,7 @@ Clippy (gate flags, `-D warnings`) on dos-kernel, dos-exec, dos-gateway, dos-cli
   one through TCP).
 - `Kernel::decide` is still `pub` (its committed proptests call it); the gateway reaches the
   kernel only through the `Minter`.
-- No red-team or verifier round yet.
+- Red-team round 1 done (section below); verifier round 1 asked for changes (round 2 below).
 
 ## Open risks
 
@@ -193,7 +193,7 @@ publish leaves a non-empty log with no anchor, which `FileSink` refuses by desig
 `task/e10-audit` (write-ahead `<log>.pending`); the same test passes on later runs of the same
 base.
 
-Still open: no verifier round on these fixes yet; approval records are unsigned files, so
+Still open after round 1: approval records are unsigned files, so
 anyone who can write `<home>/approvals` can approve (same trust as the legacy path).
 
 ### The approval-timing flake (open risk above), fixed
@@ -207,3 +207,124 @@ rename that fails with a sharing error for up to 2 s and uses one temp name per 
 waiter stops on a missing record only when the file is really gone (`NotFound`) and otherwise
 keeps polling until the deadline (only `approved` ever releases a call). After the fix, 12
 sequential runs of the test binary: 12 `ok`. Full suites and clippy as above: all `ok`, clean.
+
+## Verifier round 1 CHANGES, round-2 fixes (2026-12-22)
+
+Worktree `D:\dos-wt\tp17`, base head 086533d, Windows gnu 1.96.0.
+
+- **S1-1 (security).** `origin/rust/integrate` (consent v2, #35) merged in (cfe3efe;
+  conflicts in `crates/dos-gateway/src/lib.rs` and `ESCALATION.md`, both appended, integrate
+  first). The merged `build` gave the minter the bare `PolicyEngine`. Fix (separate commit):
+  on `GatePath::Trusted` and in the model proxy the minter asks `ConsentEngine(policy)`; the
+  MCP proxy's pre-check on that path asks the policy alone, so the use is spent once, at the
+  minter. New API: `build_proxy_with_consent_on`, `build_model_proxy_with_consent`.
+  Red first (tests committed with the PR's wiring):
+  ```
+  test tp_consent_01_a_model_tool_call_needing_consent_is_not_signed_without_a_consent_record ... FAILED
+  test tp_consent_02_the_same_call_is_signed_once_with_a_valid_consent ... FAILED
+  test tp_consent_03_mcp_trusted_path_without_consent_never_forwards_or_signs ... ok
+  test tp_consent_04_mcp_trusted_path_spends_a_one_use_consent_exactly_once ... ok
+  test result: FAILED. 2 passed; 2 failed
+  ```
+  After the fix: `tp_consent` 4 passed (01 refused with no signed intent; 02 signed with a
+  valid consent, and the one-use consent refuses the second call).
+- **S3-2 (a) kernel.key ACL.** Windows: created with an owner-only DACL wherever the home
+  is (temp file; new protected DACL with one full-control entry for the current user via
+  PowerShell `SetAccessControl`; read back with `icacls /save`, must be exactly
+  `D:P..(A;;FA;;;<SID>)`; then the seed, then hard link); no DACL, no key. At every load the
+  DACL is re-checked and a key that is not owner-only is refused. Doc corrected
+  (`design/trusted-path-1.md`). The first version (`icacls /inheritance:r /grant:r`) passed
+  locally but failed on CI, which is why it was replaced:
+  ```
+  test (windows-latest), run 51049894983:
+  tp_key_acl_01_the_kernel_key_is_owner_only_and_not_inherited ... FAILED
+  ["NT AUTHORITY\SYSTEM:(F)", "BUILTIN\Administrators:(F)", "runnervm8z2it\runneradmin:(F)"]
+  ```
+  (where nothing is inheritable, a new file gets SYSTEM and Administrators from the creator's
+  default DACL as explicit entries, which `/inheritance:r` does not remove). Tests:
+  `tp_key_acl_01`, `tp_key_acl_r2_01` (SDDL check, all platforms), `tp_key_acl_r2_02` (the
+  CI condition reproduced: parent with nothing inheritable), `tp_key_acl_r2_03` (a widened
+  key is refused at load; the untouched key loads).
+  A second CI run (51093121587, windows-latest) then refused every new key:
+  ```
+  ... kernel.key.2468.acl.tmp is not owner-only after restricting it (D:PAI(A;;FA;;;LA))
+  test model_proxy_end_to_end_removes_a_denied_tool_call ... FAILED
+  ```
+  The runner's user is the local built-in Administrator, which SDDL writes as the alias `LA`.
+  `owner_only_sddl` now accepts `LA` only for a `S-1-5-21-x-y-z-500` SID
+  (`tp_key_acl_r3_01`, 2 accepted and 9 rejected cases). Residual: the alias hides the
+  machine part, so a domain RID-500 account would accept an `LA` entry (the local
+  Administrator). The key code never writes such an entry; only tampering could.
+  A third CI run (51101816479) passed the key assertions but failed `tp_key_acl_01`'s own
+  non-vacuity premise ("a plain file in the same dir has inherited `(I)` entries"): on the
+  runner nothing is inheritable, so a plain file gets explicit SYSTEM and Administrators.
+  That check, in a test added this round (1cc154e), now asserts what holds in both places: a
+  plain file is not owner-only (caaf501). The key assertions are unchanged.
+- **(b)** The stale "No red-team or verifier round yet" line is corrected.
+- **(c)** No Kani harness for mint exists; `design/trusted-path.md` now names the proptest
+  `never_signs_a_non_permitting_result` and says the harness is open work.
+- **(d) Context binding.** Decisions sign `context_digest` over the hints
+  (`dos_core::fingerprint::context_digest`, absent when there are none, so no existing
+  decision bytes or vector change: `no_hints_signs_the_same_bytes_as_decide`). The PEP
+  refuses other hints with `context_mismatch` (row 14a, before the spend). Tests:
+  `tp_context_01`, `tp_context_02`, `dos-kernel/tests/context.rs` (3, one proptest over hint
+  multisets). No conformance vector was edited.
+- **S3-1 (rt_tp1_03).** Left unchanged. The owner accepted the test as changed (same assertion,
+  approval step documented) on 2026-12-22.
+
+Gates on the merged result (b6a348b, before this doc commit):
+```
+cargo test -p dos-kernel -p dos-pep -p dos-core -p dos-gateway --no-fail-fast   TEST EXIT: 0
+cargo clippy (same crates) --all-targets -- -D warnings                          CLIPPY EXIT: 0
+cargo fmt --all --check                                                          FMT EXIT: 0
+pytest tests/docs   (27 passed)                                                  PYTEST EXIT: 0
+scripts/check-protected.sh   (protected paths: unchanged)                        PROTECTED EXIT: 0
+```
+
+### NOT covered (round 2)
+
+- The Windows DACL check needs `powershell.exe`, `icacls.exe` and `whoami.exe` in
+  `%SystemRoot%\System32` (fails closed without them) and runs them at every key load. An
+  owner-only DACL does not stop an administrator or a process of the same user (mode A).
+  The Windows tests run only on Windows (`cfg(windows)`).
+- The MCP proxy pre-check on the trusted path does not run the consent gate, so its own
+  `ALLOW` entry can precede a minter refusal for missing consent (the call is refused and
+  audited as `refused`). A consent-required call whose policy answer is Ask still prompts a
+  human before the minter refuses it for missing consent.
+- A consent use is spent at the minter's decide, before the PEP runs: if the PEP then refuses
+  (store or audit failure), the consent is burned (the fail-closed order of `design/consent.md`).
+- No Kani harness for mint (proptest only).
+- `context_digest` binds hints only; purpose and labels are bound by the fingerprint, and the
+  gateway still proposes with an empty purpose and no labels.
+
+## Verifier round 2 (rt/tp17-r2, 6583ceb): CHANGES on S3 only, fixes (2026-12-23)
+
+S1-1, the context digest and the scope checks were clean. The verifier's probes were added
+unchanged (cherry-pick of 6583ceb; sha256 `C3BDA9C6E56F8D69F01B8553EE326E9AF9CC8D098FBAB11E4F1125A71FB6256A`)
+and failed first:
+```
+test rv17_r2_01_well_known_service_account_aliases_are_the_owner ... FAILED
+  D:PAI(A;;FA;;;SY) is owner-only for S-1-5-18 but was refused
+test rv17_r2_02_concurrent_loads_of_an_owner_only_key_all_succeed ... FAILED
+  concurrent loads failed: ["cannot read the saved ACL: ... (os error 2)", ... 7 of 8]
+test result: FAILED. 0 passed; 2 failed
+```
+- R2-1 (aliases): the key check no longer reads SDDL. It reads the descriptor as full SIDs
+  (owner, protected flag, every entry) and compares SIDs (`owner_only_report`). The SDDL
+  helper kept for diagnostics resolves every fixed well-known alias to its SID and `LA`/`LG`
+  to `<this machine's SID>-500/-501` (machine SID from the OS's own `LA` resolution);
+  domain-relative or unknown aliases match nothing (`sddl_sid`, `owner_only_sddl_in`).
+- R2-2 (concurrency, TOCTOU): no temporary file in the check (stdout only); the creation temp
+  file has a random name and is created exclusively.
+- Hardening: the key's owner must be the current user (set at creation when it differs);
+  `LA` compares the machine prefix; `SystemRoot` must be absolute and is documented as
+  trusted (no `GetSystemDirectoryW` without `unsafe`).
+- My own round-2 test `tp_key_acl_r3_01` was rewritten: it asserted that `LA` matches any
+  `-500` SID, the weakness the verifier named; it now checks the machine prefix. New:
+  `tp_key_acl_r4_01..03` (report check with 15 refused cases, alias table, owner of a created
+  key; a plain file fails the same check).
+After: `rv17_r2_acl` 2 passed; `tp_key_acl*` 8 passed.
+
+NOT covered: the check costs one PowerShell start (about 0.5 s) per key load; it trusts
+`SystemRoot`; owner-only does not stop an administrator or another process of the same user
+(mode A).

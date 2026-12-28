@@ -1,0 +1,82 @@
+name: formal-stack
+
+# The stack-wide Lean model of No Unauthorized Effect (formal/stack, design/f1-stack.md):
+#   - assemble.py --check: the generated Discharge.lean / Regressions.lean match their sources;
+#   - every file it depends on builds with the pinned Lean (4.36.0, as formal.yml);
+#   - axiom gate (scripts/proof-gates/lean-axiom-gate.sh): every declaration Lean reports for each
+#     file depends only on propext, Classical.choice, Quot.sound (sorryAx fails), every
+#     declaration is replayed by the kernel (leanchecker), and each file has at least its committed
+#     theorem count (formal/theorem-floors.txt; set to the exact count, so a dropped theorem fails);
+#   - no sorry/admit in the source;
+#   - the 15 weakened-hypothesis mutants of Stack.no_unauthorized_effect must all fail to prove,
+#     counted only against a base proof that built cleanly in this run (base_proof_ok marker);
+#   - self-test: the same gate rejects Stack.lean with one proof replaced by sorry, and with one
+#     theorem dropped (formal/stack/selftest.sh).
+# NOT run here: the Sluicegate bridge (assemble.py --sg, SgBridge.lean.in). It needs a sluicegate
+# checkout at 87b219a and Lean 4.14; it is checked locally (status/f1-stack.md) and stays out of
+# this workflow until sluicegate is reachable from decision-os CI.
+on:
+  push:
+    branches: [main]
+    paths: ["formal/**", ".github/workflows/formal-stack.yml", "scripts/proof-gates/**"]
+  pull_request:
+    paths: ["formal/**", ".github/workflows/formal-stack.yml", "scripts/proof-gates/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  LEAN_VERSION: "4.36.0"
+
+defaults:
+  run:
+    shell: bash -eo pipefail {0}
+
+jobs:
+  stack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Lean
+        run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+            | sh -s -- -y --default-toolchain "leanprover/lean4:v${LEAN_VERSION}"
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Lean version is the pinned one
+        run: lean --version | tee /dev/stderr | grep -q "version ${LEAN_VERSION}"
+      - name: Generated files are up to date (assemble.py --check)
+        run: python3 formal/stack/assemble.py --check
+      - name: No sorry or admit
+        run: |
+          if grep -rnE '\b(sorry|admit)\b' --include='*.lean' formal; then
+            echo "formal/ contains sorry or admit" >&2
+            exit 1
+          fi
+      - name: Build every file
+        run: |
+          for f in formal/audit/Audit.lean formal/stack/Stack.lean formal/pep/PepDurable.lean \
+                   formal/stack/Discharge.lean formal/stack/Regressions.lean; do
+            echo "== $f"
+            lean "$f" > "$RUNNER_TEMP/build.log" 2>&1 || { cat "$RUNNER_TEMP/build.log"; echo "$f does not build" >&2; exit 1; }
+            if grep -E ': error|sorryAx' "$RUNNER_TEMP/build.log"; then echo "$f: error or sorryAx" >&2; exit 1; fi
+            grep -E "depends on axioms|does not depend" "$RUNNER_TEMP/build.log" || true
+          done
+      - name: Axiom gate with expected theorem counts (writes base_proof_ok if clean)
+        run: |
+          rm -f "$RUNNER_TEMP/base_proof_ok"
+          bash scripts/proof-gates/lean-axiom-gate.sh --floors formal/theorem-floors.txt \
+            --allowlist formal/axiom-allowlist.txt \
+            formal/audit/Audit.lean formal/stack/Stack.lean formal/pep/PepDurable.lean \
+            formal/stack/Discharge.lean formal/stack/Regressions.lean | tee "$RUNNER_TEMP/gate.log"
+          grep -q 'PROOF-GATE files=5 .* result=pass' "$RUNNER_TEMP/gate.log"
+          echo ok > "$RUNNER_TEMP/gate_ok"
+      - name: Mutant base proof (writes base_proof_ok only if it builds cleanly and the gate passed)
+        run: |
+          test -f "$RUNNER_TEMP/gate_ok" || { echo "axiom gate did not pass: no base_proof_ok" >&2; exit 1; }
+          python3 formal/stack/mutants.py base formal/stack/Stack.lean "$RUNNER_TEMP/mut"
+      - name: Weakened-hypothesis mutants (all 15 must fail to prove)
+        run: python3 formal/stack/mutants.py run formal/stack/Stack.lean "$RUNNER_TEMP/mut"
+      - name: Gate self-test (rejects a sorry'd theorem and a dropped theorem)
+        run: bash formal/stack/selftest.sh

@@ -49,7 +49,7 @@ Domain `audit-head` is reused for entry signatures (payloads are structurally di
 
 ## After red team 2
 
-- Append checks the log against the anchor (`Anchor::latest`) under the lock: equal head passes; a longer log must verify in full (strict, own key, anchored entry in place); anything else is refused. A non-empty log with no anchor is refused unless `adopt_unanchored(true)`.
+- Append checks the log against the anchor (`Anchor::latest`) under the lock: equal head passes; a longer log must verify in full (strict, own key, anchored entry in place); anything else is refused. A non-empty log with no anchor is refused unless `adopt_unanchored(true)`, with one exception: a log of exactly one entry that verifies strictly under the sink's own key, the state a crash between the first entry's write and its anchor's publish leaves (FLAKE-01, `tests/crash_points.rs`). It gives an attacker nothing new: one who can delete the anchor can also empty the log, and an empty log with no anchor is continued anyway (E-A1).
 - The tail check reads the last two lines and chains them; the tail read is capped at 4 MiB. Appends are written without append mode and rolled back with `set_len` if any later step (including the anchor publish) fails.
 - Entries with U+2028, U+2029 or U+0085 are refused (Python `splitlines`). Default lock file: log path with extension `lock`.
 - Verification: with an anchor demanded, a missing anchor is `anchor_missing`; unsigned entries after the anchored head are refused even in compat mode. CLI: `<log>.anchor` is used automatically.

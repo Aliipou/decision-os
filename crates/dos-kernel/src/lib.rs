@@ -240,13 +240,42 @@ impl Kernel {
         token: &[u8; 16],
         reason: &str,
     ) -> Result<Decided, KernelError> {
-        self.decide_bound(action, authority, evaluators, now_ms, token, reason, None)
+        self.decide_full::<&str>(
+            action,
+            authority,
+            evaluators,
+            now_ms,
+            token,
+            reason,
+            &[],
+            None,
+        )
+    }
+
+    /// As [`Kernel::decide`], also signing `context_digest` over the policy context the
+    /// verdict was reached under (`hints`; see `dos_core::fingerprint::context_digest`). The
+    /// PEP refuses the decision for a call with other hints (`context_mismatch`). With no
+    /// hints the member is absent and the bytes equal those of [`Kernel::decide`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn decide_in_context<S: AsRef<str>>(
+        &self,
+        action: &ActionBytes,
+        authority: Verdict,
+        evaluators: &[Verdict],
+        now_ms: i64,
+        token: &[u8; 16],
+        reason: &str,
+        hints: &[S],
+    ) -> Result<Decided, KernelError> {
+        self.decide_full(
+            action, authority, evaluators, now_ms, token, reason, hints, None,
+        )
     }
 
     /// As [`Kernel::decide`]; with `bound`, the decision also signs the capability ids and
     /// principal kids it was granted under, so the PEP re-checks revocation and
     /// disqualification of exactly those at use (a minted but unspent decision dies with
-    /// its capability).
+    /// its capability). No policy context is signed (see [`Kernel::decide_full`]).
     #[allow(clippy::too_many_arguments)]
     pub fn decide_bound(
         &self,
@@ -258,6 +287,34 @@ impl Kernel {
         reason: &str,
         bound: Option<&AuthorityBinding>,
     ) -> Result<Decided, KernelError> {
+        self.decide_full::<&str>(
+            action,
+            authority,
+            evaluators,
+            now_ms,
+            token,
+            reason,
+            &[],
+            bound,
+        )
+    }
+
+    /// The one signing path: signs `context_digest` over `hints` (absent for no hints, as
+    /// [`Kernel::decide_in_context`]) and, with `bound`, the capability ids and principals
+    /// (as [`Kernel::decide_bound`]). Every other `decide*` forwards here.
+    #[allow(clippy::too_many_arguments)]
+    pub fn decide_full<S: AsRef<str>>(
+        &self,
+        action: &ActionBytes,
+        authority: Verdict,
+        evaluators: &[Verdict],
+        now_ms: i64,
+        token: &[u8; 16],
+        reason: &str,
+        hints: &[S],
+        bound: Option<&AuthorityBinding>,
+    ) -> Result<Decided, KernelError> {
+        let context = fingerprint::context_digest(hints).map_err(|_| KernelError::Malformed)?;
         let expires = now_ms
             .checked_add(TOKEN_LIFETIME_MS)
             .ok_or(KernelError::BadTime)?;
@@ -287,6 +344,9 @@ impl Kernel {
             let list = |xs: &[String]| Value::Array(xs.iter().map(|x| string(x)).collect());
             decision.push(("capability_ids".into(), list(&b.capability_ids)));
             decision.push(("principals".into(), list(&b.principals)));
+        }
+        if let Some(c) = context {
+            decision.push(("context_digest".into(), string(&c)));
         }
         let decision = to_jcs(&Value::Object(decision)).map_err(|_| KernelError::Malformed)?;
         let signature = self.key.sign(Domain::Decision, &decision).to_hex();
