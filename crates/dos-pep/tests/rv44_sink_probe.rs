@@ -39,8 +39,7 @@ fn log_path(name: &str) -> PathBuf {
     d.join("audit.log")
 }
 
-fn req<'a>(env: &Env, case: &'a Case, bytes: &'a [u8], sig: &'a mut String) -> Request<'a> {
-    *sig = env.sign(&case.dec);
+fn req<'a>(case: &'a Case, bytes: &'a [u8], sig: &'a str) -> Request<'a> {
     Request {
         decision: bytes,
         signature: sig,
@@ -60,23 +59,24 @@ fn every_entry_kind_the_pep_writes_is_accepted_and_the_log_verifies() {
     let pep = Pep::new(&env.keys, &env.rev, &env.spent, &sink);
     let case = Case::new();
     let bytes = case.dec.json().into_bytes();
-    let mut s = String::new();
-    let r = req(&env, &case, &bytes, &mut s);
+    let sig = env.sign(&case.dec);
+    let r = req(&case, &bytes, &sig);
     // intent + outcome ok
     let ran = pep.execute(&r, |_| Ok::<(), ()>(())).unwrap();
     assert!(ran.outcome.is_ok());
     // intent + outcome not_run with a code (replay)
-    let replay = pep.execute(&r, |_| -> Result<(), ()> { panic!("must not run") });
-    let replay = replay.unwrap_err();
+    let replay = pep
+        .execute(&r, |_| -> Result<(), ()> { panic!("must not run") })
+        .unwrap_err();
     assert_eq!(replay.code, Code::AlreadySpent);
     assert!(replay.audit.is_ok());
     // refused
-    let mut bad = req(&env, &case, &bytes, &mut String::new()).decision.to_vec();
+    let mut bad = bytes.clone();
     bad.push(b'x');
-    let mut s2 = String::new();
-    let r2 = req(&env, &case, &bad, &mut s2);
     let refused = pep
-        .execute(&r2, |_| -> Result<(), ()> { panic!("must not run") })
+        .execute(&req(&case, &bad, &sig), |_| -> Result<(), ()> {
+            panic!("must not run")
+        })
         .unwrap_err();
     assert!(refused.audit.is_ok());
 
@@ -115,12 +115,12 @@ fn a_signed_tool_name_with_a_line_separator_still_leaves_an_audit_entry() {
     );
     case.dec = case
         .dec
+        .clone()
         .set("capability", r#""tool:se\u2028nd""#)
         .set("action_binding", &format!("\"{b}\""));
     let bytes = case.dec.json().into_bytes();
-    let mut s = String::new();
-    let r = req(&env, &case, &bytes, &mut s);
-    let outcome = pep.execute(&r, |_| Ok::<(), ()>(()));
+    let sig = env.sign(&case.dec);
+    let outcome = pep.execute(&req(&case, &bytes, &sig), |_| Ok::<(), ()>(()));
     let described = match &outcome {
         Ok(_) => "ran".to_owned(),
         Err(e) => format!("refused {:?}, audit {:?}", e.code, e.audit),
