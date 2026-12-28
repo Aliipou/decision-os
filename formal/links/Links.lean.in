@@ -1,0 +1,200 @@
+/-! # Link theorems: one per boundary of the live path (proofs/LINKS.toml)
+
+Everything above this point in the generated `formal/links/Links.lean` is the generated
+`formal/stack/Closed.lean`, copied byte for byte by `formal/links/assemble.py` (itself the
+verbatim concatenation of Stack, CoreV2, Authority, Pep, PepDurable, Audit, Discharge.lean.in,
+Canon, Bypass and Closed.lean.in). Nothing is restated: every statement below is about the SAME
+definitions the per-layer proofs use (`Stack.*`, `StackDischarge.*`, `StackClosed.*`,
+`PepDurable.*`, `Audit.*`). Kernel, executor, canonicalization and mediation are NOT re-proved
+here: they are `StackClosed.kernel_closed`, `exec_closed`, `canon_closed`, `mediation_closed`.
+The repository's Lean files are checked one by one with plain `lean`, so a file cannot import
+another; verbatim assembly with a recorded sha256 per section is how this repository imports.
+
+A link theorem `link_<A>_<B>` states: what layer A guarantees, mapped through the data
+transformation the Rust call site performs, implies what layer B requires (or, for the last
+boundary, what the stack property needs). Each theorem names its call site (crate, file, the
+line in proofs/LINKS.toml); `scripts/check-links.py` fails if that line or its file's blob sha
+moves, so a theorem cannot silently outlive the code it describes.
+
+What these theorems are NOT: they are about the MODELS of the layers (`modelImpl`), not about
+the Rust code. A layer's Rust code is linked to its model only by a refinement proof, and on
+rust/integrate there is none for any layer on this path (the refine/* branches are unmerged;
+proofs/LINKS.toml lists each as OPEN with its branch). `link_ticket_pep_gap` below shows that
+on one boundary the live Rust mapping does not meet the model's requirement at all.
+-/
+
+namespace Links
+
+open Stack StackDischarge
+
+/-! ## L5: `Pep::execute_in_context` -> `check::run` at the PEP clock
+
+Call site (crates/dos-pep/src/lib.rs):
+  `let now = self.clock(req.now_unix_ms)` then
+  `check::run(self.keys, self.revocations, req, now, ctx.as_deref())`.
+Mapping: the caller's time `t` (`req.now_unix_ms`) is replaced by the PEP clock
+`PepDurable.now st t` (= max(t, in-memory mark, durable mark)); every check of the call runs at
+that clock. Ensures of `clock` (`rust_clock_admissible`) + ensures of the chain check
+(`auth_dos_oblig`) give the `Authorized` conjunct of `NoUnauthorizedEffect`: valid AT the PEP
+clock, which is at or above the caller's time and the durable mark. -/
+theorem link_pep_clock_check (S : Spec) (env : Authority.Env) (rightOf : Nat → Authority.Right)
+    (st : PepDurable.State) (t : Int) (R : List Nat) (chain : List Authority.Cap) (a : S.Act)
+    (h : dosAuthEval S env rightOf R chain (PepDurable.now st t) a .none = true) :
+    t ≤ PepDurable.now st t ∧ st.mark ≤ PepDurable.now st t ∧
+      AuthValid S (dosLeaf env rightOf chain) a (PepDurable.now st t) R :=
+  ⟨(rust_clock_admissible st t).1, (rust_clock_admissible st t).2.1,
+    auth_dos_oblig S env rightOf R chain _ a h⟩
+
+/-- A fault at the chain check (key store, revocation source, crypto) refuses: the link carries
+    no `Authorized` fact out of a faulty check (`FailClosed` at this boundary). -/
+theorem link_pep_clock_check_faulty (S : Spec) (env : Authority.Env)
+    (rightOf : Nat → Authority.Right) (st : PepDurable.State) (t : Int) (R : List Nat)
+    (chain : List Authority.Cap) (a : S.Act) (f : Fault) (hf : f ≠ .none) :
+    dosAuthEval S env rightOf R chain (PepDurable.now st t) a f = false := by
+  simp [dosAuthEval, hf]
+
+/-! ## L6: `check::run` -> `SpentStore::try_spend_at`
+
+Call site (crates/dos-pep/src/lib.rs):
+  `.try_spend_at(req.token_id, checked.expires_at, now);`
+Mapping: the token id is the decision's `tok`, the expiry is the SIGNED `expires_at`
+(`d.body.exp`, from `checked`, never the caller's), and the time is the same PEP clock `now`
+the checks ran at. Requires of the store step: it is called with exactly
+`PepDurable.Op.spend d.body.tok d.body.exp` at that clock, and only after every pre-store check
+passed (signature, composed verdicts, authority at the call, fingerprint). Ensures of the store
+(`PepDurable.step`): a grant means the expiry is above the store's own durable mark and above
+the clock, and the record is held afterwards. -/
+theorem link_check_store {Sig : Type} [DecidableEq Sig] (kSign : Body → Sig)
+    (st : PepDurable.State) (te : Int) (d : Decision Sig) (av : Bool) (fa : Nat)
+    (h : (pepSpend kSign st te d av fa .none).2 = true) :
+    d.sig = kSign d.body ∧ av = true ∧ fa = d.body.fp ∧
+      pepSpend kSign st te d av fa .none = PepDurable.step st te (.spend d.body.tok d.body.exp) ∧
+      te < d.body.exp ∧ st.mark < d.body.exp ∧
+      (⟨d.body.tok, d.body.exp⟩ : PepDurable.Rec) ∈
+        (pepSpend kSign st te d av fa .none).1.spent := by
+  unfold pepSpend at h ⊢
+  split at h
+  · rename_i hc
+    rw [if_pos hc]
+    obtain ⟨hs, _, hav, hfa⟩ := hc
+    refine ⟨hs, hav, hfa, rfl, ?_⟩
+    simp only [PepDurable.step] at h ⊢
+    by_cases h1 : d.body.exp ≤ max st.mark (PepDurable.now st te)
+    · rw [if_pos h1] at h; cases h
+    · rw [if_neg h1] at h ⊢
+      by_cases h2 : PepDurable.present st.spent d.body.tok = true
+      · rw [if_pos h2] at h; cases h
+      · rw [if_neg h2]
+        have hn : te ≤ PepDurable.now st te := (rust_clock_admissible st te).1
+        have hm1 : st.mark ≤ max st.mark (PepDurable.now st te) := Int.le_max_left _ _
+        have hm2 : PepDurable.now st te ≤ max st.mark (PepDurable.now st te) :=
+          Int.le_max_right _ _
+        refine ⟨by omega, by omega, ?_⟩
+        exact List.mem_cons_self
+  · cases h
+
+/-- The store refuses a token it already holds, whatever the clock (L6, `AlreadySpent`). -/
+theorem link_check_store_held {Sig : Type} [DecidableEq Sig] (kSign : Body → Sig)
+    (st : PepDurable.State) (te : Int) (d : Decision Sig) (av : Bool) (fa : Nat)
+    (hp : PepDurable.present st.spent d.body.tok = true) :
+    (pepSpend kSign st te d av fa .none).2 = false := by
+  unfold pepSpend
+  split
+  · simp only [PepDurable.step]
+    split
+    · rfl
+    · rw [if_pos hp]
+  · rfl
+
+/-! ## L7: `Pep::execute_in_context` -> the effect closure (permit -> executor)
+
+Not re-proved here (owner instruction): `StackClosed.exec_closed` discharges `ExecOblig` for
+the executor check `StackClosed.execOf` (check.rs rows 11 to 13: parse once, fingerprint =
+signed binding, run the signed payload); `StackClosed.transformed_escapes` limits it to
+decisions without a `transformed_payload`. The call-site mapping on the gateway side
+(crates/dos-gateway/src/trusted.rs `let args = from_canon(permit.payload())?;`) is the named
+hypothesis H_FORWARD (from_canon + forward send exactly the permit's payload; TESTED only). -/
+/-! ## L8: `Pep::execute_in_context` -> `audit::outcome` -> `PepSink::append` -> `FileSink::append`
+
+Call sites: crates/dos-pep/src/audit.rs `sink.append(&bytes)`; crates/dos-gateway/src/trusted.rs
+`self.0.append(&bytes)` (PepSink renames `kid` to `decision_kid` and changes nothing else).
+Mapping: the outcome record is abstracted to (token, fingerprint) (ledger A-LOGSHAPE; the
+rename does not touch either field). Ensures of the sink model (`auditWrite`, `audit_oblig`):
+a successful write appends exactly that record to a log that stays a valid hash chain; a failed
+write leaves the log unchanged (Rust: `FileSink::append_locked` rolls back, ledger A-ROLLBACK). -/
+theorem link_pep_audit {Hash : Type} (M : Audit.Model (Nat × Nat) Hash) (l : AuditLog M)
+    (tok fp : Nat) (f : Fault) :
+    ((auditWrite M l (tok, fp) f).2 = true →
+        (auditWrite M l (tok, fp) f).1.1.map (fun e => e.body) =
+          l.1.map (fun e => e.body) ++ [(tok, fp)]) ∧
+      ((auditWrite M l (tok, fp) f).2 = false → (auditWrite M l (tok, fp) f).1 = l) ∧
+      Audit.Valid M (auditWrite M l (tok, fp) f).1.1 := by
+  cases f with
+  | none =>
+    refine ⟨fun _ => ?_, fun h => by cases h, (auditWrite M l (tok, fp) .none).1.2⟩
+    simp [auditWrite, auditAppend, Audit.mk]
+  | timeout => exact ⟨fun h => by cases h, fun _ => rfl, l.2⟩
+  | storage => exact ⟨fun h => by cases h, fun _ => rfl, l.2⟩
+  | cryptoErr => exact ⟨fun h => by cases h, fun _ => rfl, l.2⟩
+
+/-! ## L4: `TrustedPath::execute_in_context` -> `Pep::execute_in_context` (ticket -> PEP)
+
+Call site (crates/dos-gateway/src/trusted.rs): `authority: t.authority,` in the `Request` built
+from the `Ticket`. `t.authority` is `Minting::authority`, the gateway POLICY's answer at mint
+time (crates/dos-kernel/src/minter.rs: "authority: local policy until owner provisioning").
+The model's PEP requires the authority input to be the chain check at the PEP clock under the
+current revocation state (`av = authEval (revs tr) cr te a f`, `AuthOblig`). The live mapping
+replays one boolean decided earlier: it depends on neither the revocation list, nor the PEP
+clock, nor any capability chain (no dos-authority call is on the live path).
+
+`link_ticket_pep_gap` makes the gap machine-checked: with the authority input replaced by such
+a replayed verdict (and no chain behind it), `AuthOblig` fails, and a reachable trace runs an
+effect that is not `Authorized`, although the PEP, the store, the FDK, the kernel, the audit
+sink and every other obligation are those of the demo stack. This link is OPEN (red): closing
+it needs a real chain check on the live path (dos-authority `validate_chain` at the PEP clock),
+not a proof. -/
+
+/-- The chain view when there is no chain: grants nothing, anchored nowhere. -/
+def noChain : GrantView := ⟨false, fun _ => False, fun _ => False, 0, fun _ => False⟩
+
+/-- The live path's authority input: the minted verdict (here ALLOW), replayed at the PEP;
+    fail closed on a fault only. -/
+abbrev replayI : Impl demoS :=
+  { demoI with authEval := fun _ _ _ _ f => decide (f = .none), leaf := fun _ => noChain }
+
+theorem replay_pep : PepOblig replayI :=
+  ⟨demo_pep.grant, demo_pep.clock, demo_pep.held_new, demo_pep.keep_spend, demo_pep.keep_tick,
+    demo_pep.refuse, demo_pep.mark_raise, demo_pep.mark_spend, demo_pep.mark_tick,
+    demo_pep.mark_store, demo_pep.vol_raise, demo_pep.vol_spend, demo_pep.vol_tick⟩
+
+theorem link_ticket_pep_gap :
+    PepOblig replayI ∧ ¬ AuthOblig demoS replayI.authEval replayI.leaf ∧
+      ∃ c, Reach replayI c ∧ ¬ NoUnauthorizedEffect replayI c := by
+  refine ⟨replay_pep, ?_, ?_⟩
+  · intro h
+    exact (h [] () 0 7 (by decide)).1.1
+  · have r1 := Reach.request _ (7 : Nat) () (Reach.init (I := replayI))
+    have r2 := Reach.legit _ (7 : Nat) () .none r1 (by simp)
+    have r3 := Reach.auth _ (7 : Nat) () 0 .none r2 (by simp)
+    have r4 := Reach.sign _ bOk r3 (by
+      refine ⟨⟨7, .none, rfl, by simp [demoI, bOk], fun _ => ⟨(), 0, .none, ?_⟩⟩, ?_⟩
+      · simp [demoI]
+      · intro d h; simp at h)
+    have r5 := Reach.spend _ 0 dOk (7 : Nat) () 5 .none 5 true true ([1], 5) r4
+      (Or.inl ⟨dOk, by simp [dOk], rfl⟩) (by decide) (by decide) (by decide)
+    have r6 := Reach.prepare _ dOk (7 : Nat) r5 (by simp) rfl
+    have r7 := Reach.effect _ dOk (7 : Nat) r6 (by simp [dOk, bOk])
+    refine ⟨_, r7, fun h => ?_⟩
+    obtain ⟨d, _, _, _, _, _, _, ⟨_, _, _, _, _, _, _, _, _, _, _, hval⟩, _⟩ :=
+      h.1 [] _ 7 (some 1) rfl
+    exact hval.1.1
+
+/-- Non-vacuity of the link theorems: the L5 and L6 hypotheses are satisfiable (the witnesses
+    of the per-layer models pass through both boundaries). -/
+theorem link_nonvacuous :
+    (PepDurable.step PepDurable.st0 5 (PepDurable.Op.spend 1 100)).2 = true ∧
+      Authority.grants Authority.wEnv 10 [Authority.wRoot, Authority.wChild] Authority.Right.read
+        [7, 8, 9] = true :=
+  ⟨PepDurable.witness_first_granted, Authority.witness_grants⟩
+
+end Links

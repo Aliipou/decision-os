@@ -1,0 +1,484 @@
+# proofs/LINKS.toml: one row per boundary on the live path of Decision OS, tied to the code.
+#
+# Checked by scripts/check-links.py (CI: .github/workflows/proof-links.yml). A row fails the check
+# when its caller or callee file changes (git blob sha), when its call-site line moves, or when
+# its link theorem is missing / uses sorry / a non-standard axiom. Any use of a proved entry point
+# ([[guard]]) outside its crate that is not a row's call site or a [[side_path]] fails the check.
+#
+# Status words (AGENT-PREAMBLE rule 4), per row = the weakest link in the chain
+#   caller ensures -> (call-site mapping) -> callee requires -> callee code:
+#   PROVED      the link theorem and both sides are machine-checked ON THE SHIPPED CODE
+#   REFINED     as PROVED, the code side by a refinement proof whose target sha = shipped sha
+#   MODEL-ONLY  the link theorem is proved over the layer MODELS; no refinement of the Rust code
+#   TESTED      only tests tie the code to the model
+#   ASSUMED     a named hypothesis
+#   OPEN        no proof of this boundary or of one of its sides (the row still exists)
+# No row is PROVED or REFINED: on this branch no layer's Rust code is proved to implement its
+# model (status/proof-matrix.md). check-links fails a PROVED/REFINED claim whose proof target
+# blob differs from the shipped blob.
+#
+# Live path (gateway trusted path, crates/dos-gateway/src/lib.rs `proxy.with_mediator`):
+#   dos-exec Proxy::release -> TrustedPath::mediate_approved -> submit -> propose
+#     -> Minter::mint -> PolicySource::decide (EnginePolicy) -> DecisionEngine::decide
+#        (PolicyEngine) -> dos_decision::evaluate              [legitimacy + authority role]
+#     -> Kernel::decide_in_context                               [sign]
+#   -> TrustedPath::execute_in_context -> Pep::execute_in_context
+#     -> Pep::clock -> check::run -> audit::intent -> SpentStore::try_spend_at (BoxedSpent ->
+#        SqliteSpentStore) -> effect closure (from_canon -> Proxy::forward) -> audit::outcome
+#        -> AuditSink::append (PepSink -> FileSink)
+# dos-authority (validate_chain) is NOT on the live path: the PEP's authority input is the minted
+# policy verdict (row ticket_pep, gap G-AUTH-LIVE, Links.link_ticket_pep_gap). There is no
+# dos-broker crate on this branch (refine/broker, PR #50, unmerged): the effect is Proxy::forward.
+# Sluicegate (CallGate -> engine.verify -> dag.validate_chain) lives in another repository and is
+# out of scope of this file.
+
+[meta]
+base = "proof/links on proof/closed-discharge eff2b66 (origin/rust/integrate ad3bda0)"
+composed_file = "formal/links/Stack.lean"
+composed_theorem = "LinksStack.links_f1"
+
+# ------------------------------------------------------------------------------ layers
+# A layer's own proof. proof_target lists the files the layer's REFINEMENT proof ran on (blob in
+# the proof's commit); check-links compares them with the shipped files.
+
+[[layer]]
+name = "gateway"
+code = ["crates/dos-gateway/src/trusted.rs", "crates/dos-exec/src/proxy.rs"]
+model_theorem = ""
+refinement_status = "OPEN"  # gateway
+note = "no Lean model of the gateway or proxy; TESTED (vectors, tests)"
+
+[[layer]]
+name = "policy (dos-decision evaluate)"
+code = ["crates/dos-decision/src/eval.rs", "crates/dos-gateway/src/engine.rs"]
+model_theorem = ""
+refinement_status = "OPEN"  # policy
+note = "no model of dos_decision::evaluate (proof-matrix 'what is left' 4). On the live path it plays BOTH the FDK (legitimacy) and the authority role; StackDischarge.fdk_core_oblig is about CoreV2, which is not this code"
+
+[[layer]]
+name = "kernel (mint)"
+code = ["crates/dos-kernel/src/minter.rs", "crates/dos-kernel/src/lib.rs"]
+model_theorem = "StackClosed.mint_spec, StackClosed.kernel_closed (formal/stack/Closed.lean)"
+refinement_status = "TESTED"  # kernel
+note = "crates/dos-kernel/tests/lean_mint.rs: 5425-row table equal to the Lean mint; no extraction"
+
+[[layer]]
+name = "pep"
+code = ["crates/dos-pep/src/lib.rs", "crates/dos-pep/src/check.rs"]
+model_theorem = "StackDischarge.pep_oblig, StackDischarge.rust_clock_admissible (formal/stack/Discharge.lean)"
+refinement_status = "OPEN"  # pep
+refinement_proof = "branch refine/pep 51f09989 verif/pep-refine/Refinement.lean (Aeneas) + Verus; no green Aeneas CI recorded; unmerged"
+proof_target = [{ file = "crates/dos-pep/src/gate.rs", blob = "9f1ff8b75a9395576ef8588ad126250116eb281a" }]
+note = "the refinement targets gate.rs, which does not exist in the shipped tree"
+
+[[layer]]
+name = "authority chain"
+code = ["crates/dos-authority/src/chain.rs"]
+model_theorem = "StackDischarge.auth_dos_oblig (formal/stack/Discharge.lean)"
+refinement_status = "OPEN"  # authority
+refinement_proof = "branch refine/authority 96f78ed (Aeneas + Verus), unmerged; chain.rs differs there"
+note = "not on the live path at all (G-AUTH-LIVE)"
+
+[[layer]]
+name = "spent store"
+code = ["crates/dos-store/src/sqlite.rs"]
+model_theorem = "StackDischarge.pep_oblig (store part: PepDurable.step), StackDischarge.persist_model"
+refinement_status = "TESTED"  # store
+refinement_proof = "branch refine/trace-spentstore 4fa808b: TLA+ trace validation of observed runs; unmerged"
+
+[[layer]]
+name = "audit sink"
+code = ["crates/dos-audit/src/sink.rs"]
+model_theorem = "StackDischarge.audit_oblig, StackDischarge.journal_chain_anchor"
+refinement_status = "OPEN"  # audit
+refinement_proof = "branch refine/audit 726a125 verif/audit-refine (Aeneas + Verus), CI never run; unmerged"
+
+[[layer]]
+name = "canonicalization"
+code = ["crates/dos-core/src/canon.rs"]
+model_theorem = "StackClosed.canon_closed, Canon.jcs_eq_iff (formal/canon/Canon.lean)"
+refinement_status = "TESTED"  # canon
+note = "crates/dos-core/tests/lean_canon.rs tables; A-NUM open"
+
+[[layer]]
+name = "mediation"
+code = []
+model_theorem = "StackClosed.mediation_closed (formal/mediation/Bypass.lean)"
+refinement_status = "ASSUMED"  # mediation
+note = "eleven Bypass facts about the deployment (H_DEPLOY)"
+
+# ------------------------------------------------------------------------------ links
+
+[[link]]
+id = "proxy_mediator"
+caller_fn = "dos_exec::proxy::Proxy::release"
+caller_file = "crates/dos-exec/src/proxy.rs"
+caller_blob = "9667c909e423024489a34ddaaea68c429ad48ba6"
+call_site = "return m.mediate_approved(req, approval, &mut fwd).map_err(|r| {"
+callee_fn = "dos_gateway::trusted::TrustedPath::mediate_approved"
+callee_file = "crates/dos-gateway/src/trusted.rs"
+callee_blob = "a1affb59c611ed033ca08ac4a0a13048cda9b7cd"
+caller_ensures = "none (no model of the proxy)"
+callee_requires = "none (no model of the trusted path)"
+link_theorem = ""
+link_file = ""
+status = "OPEN"
+note = "only when a mediator is configured; without one the proxy forwards with no PEP (side path legacy_forward)"
+
+[[link]]
+id = "mediate_submit"
+caller_fn = "dos_gateway::trusted::TrustedPath::mediate_approved"
+caller_file = "crates/dos-gateway/src/trusted.rs"
+caller_blob = "a1affb59c611ed033ca08ac4a0a13048cda9b7cd"
+call_site = "self.submit(target, &req.arguments, &req.hints, approval, forward)"
+callee_fn = "dos_gateway::trusted::TrustedPath::submit (propose then execute_in_context)"
+callee_file = "crates/dos-gateway/src/trusted.rs"
+callee_blob = "a1affb59c611ed033ca08ac4a0a13048cda9b7cd"
+caller_ensures = "none"
+callee_requires = "none"
+link_theorem = ""
+link_file = ""
+status = "OPEN"
+
+[[link]]
+id = "propose_mint"
+caller_fn = "dos_gateway::trusted::TrustedPath::propose"
+caller_file = "crates/dos-gateway/src/trusted.rs"
+caller_blob = "a1affb59c611ed033ca08ac4a0a13048cda9b7cd"
+call_site = ".mint(&proposal, hints, approval, &[], &nonce, &token, now_ms())"
+callee_fn = "dos_kernel::minter::Minter::mint"
+callee_file = "crates/dos-kernel/src/minter.rs"
+callee_blob = "86be5cdc2b56c7e803be141a82609da3f38bdf67"
+caller_ensures = "none (the payload is to_canon(args); no model)"
+callee_requires = "StackClosed.minter: an action whose legitimacy and authority checks are in the trace (formal/stack/Closed.lean)"
+link_theorem = ""
+link_file = ""
+status = "OPEN"
+note = "extra = &[] and the token is 16 random bytes (TokNoRepeat). Nothing proves that the minter's policy answer is a legitimacy (FDK) check: see mint_policy"
+
+[[link]]
+id = "mint_policy"
+caller_fn = "dos_kernel::minter::Minter::mint"
+caller_file = "crates/dos-kernel/src/minter.rs"
+caller_blob = "86be5cdc2b56c7e803be141a82609da3f38bdf67"
+call_site = ".decide(proposal, hints, approval)"
+callee_fn = "dos_gateway::trusted::EnginePolicy::decide (PolicySource)"
+callee_file = "crates/dos-gateway/src/trusted.rs"
+callee_blob = "a1affb59c611ed033ca08ac4a0a13048cda9b7cd"
+caller_ensures = "StackClosed.mint_spec: signs only if the authority verdict is ALLOW"
+callee_requires = "Stack.FdkOblig + Stack.AuthOblig for this verdict: NOT PROVED for the policy"
+link_theorem = ""
+link_file = ""
+status = "OPEN"
+note = "G-LEGIT: Rust evaluators = [authority] + extra; the model's mint takes a separate legitimacy verdict (authority :: legit :: extra). On the live path both roles are the one policy verdict"
+
+[[link]]
+id = "policy_engine"
+caller_fn = "dos_gateway::trusted::EnginePolicy::decide"
+caller_file = "crates/dos-gateway/src/trusted.rs"
+caller_blob = "a1affb59c611ed033ca08ac4a0a13048cda9b7cd"
+call_site = "let plain = verdict_of(self.engine.decide(&req, None))?;"
+also_sites = ["verdict_of(self.engine.decide(&req, Some(id)))"]
+callee_fn = "dos_gateway::engine::PolicyEngine::decide (DecisionEngine)"
+callee_file = "crates/dos-gateway/src/engine.rs"
+callee_blob = "cd6cf51e72eac32e770a24a0613240ad01b317ce"
+caller_ensures = "none"
+callee_requires = "none"
+link_theorem = ""
+link_file = ""
+status = "OPEN"
+
+[[link]]
+id = "engine_evaluate"
+caller_fn = "dos_gateway::engine::PolicyEngine::decide"
+caller_file = "crates/dos-gateway/src/engine.rs"
+caller_blob = "cd6cf51e72eac32e770a24a0613240ad01b317ce"
+call_site = "let mut m = evaluate(&self.policy, &call, &learned, &self.env);"
+callee_fn = "dos_decision::eval::evaluate"
+callee_file = "crates/dos-decision/src/eval.rs"
+callee_blob = "d88b33a894a138ab03e991527fa403f077154f01"
+caller_ensures = "none"
+callee_requires = "none (no model of evaluate; E-CLOSED-1 item 3 is a known hole)"
+link_theorem = ""
+link_file = ""
+status = "OPEN"
+
+[[link]]
+id = "mint_kernel"
+caller_fn = "dos_kernel::minter::Minter::mint"
+caller_file = "crates/dos-kernel/src/minter.rs"
+caller_blob = "86be5cdc2b56c7e803be141a82609da3f38bdf67"
+call_site = ".decide_in_context("
+callee_fn = "dos_kernel::Kernel::decide_in_context"
+callee_file = "crates/dos-kernel/src/lib.rs"
+callee_blob = "8ba38c2df72ac021649d2499120b7d46262f64dd"
+caller_ensures = "evaluators = [authority] + extra (minter.rs)"
+callee_requires = "StackClosed.mint (formal/stack/Closed.lean), table-tested by crates/dos-kernel/tests/lean_mint.rs"
+link_theorem = "StackClosed.kernel_closed"
+link_file = "formal/links/Links.lean"
+status = "TESTED"
+note = "kernel_closed proves KernelOblig for kernel = minter; Rust = mint only by the 5425-row table (no extraction). G-LEGIT applies"
+
+[[link]]
+id = "ticket_pep"
+caller_fn = "dos_gateway::trusted::TrustedPath::execute_in_context"
+caller_file = "crates/dos-gateway/src/trusted.rs"
+caller_blob = "a1affb59c611ed033ca08ac4a0a13048cda9b7cd"
+call_site = "let ran = pep.execute_in_context(&req, hints, |permit| {"
+also_sites = ["authority: t.authority,", "now_unix_ms: now_ms(),", "let pep = Pep::new(&self.keys, &self.revocations, &self.spent, &self.audit);"]
+callee_fn = "dos_pep::Pep::execute_in_context"
+callee_file = "crates/dos-pep/src/lib.rs"
+callee_blob = "8e77f5e63369fee2ba04f22557272bb28f23c478"
+caller_ensures = "authority = Ticket.authority = the minted POLICY verdict; now = wall clock; revocations = NoRevocationStore (nothing revoked)"
+callee_requires = "Stack.Reach.spend: av = authEval (revs tr) cr te a f, with Stack.AuthOblig (a chain check at the PEP clock under the revocation state)"
+link_theorem = "Links.link_ticket_pep_gap"
+link_file = "formal/links/Links.lean"
+status = "OPEN"
+note = "G-AUTH-LIVE, machine-checked: with a replayed verdict as authority input, AuthOblig fails and a reachable trace violates NoUnauthorizedEffect. Closing it needs a real chain check on the live path (dos-authority validate_chain at the PEP clock with a real revocation source), then a refinement proof"
+
+[[link]]
+id = "pep_clock"
+caller_fn = "dos_pep::Pep::execute_in_context"
+caller_file = "crates/dos-pep/src/lib.rs"
+caller_blob = "8e77f5e63369fee2ba04f22557272bb28f23c478"
+call_site = ".clock(req.now_unix_ms)"
+callee_fn = "dos_pep::Pep::clock"
+callee_file = "crates/dos-pep/src/lib.rs"
+callee_blob = "8e77f5e63369fee2ba04f22557272bb28f23c478"
+caller_ensures = "t = req.now_unix_ms"
+callee_requires = "StackDischarge.rust_clock_admissible: PepDurable.now st t >= t, mark, vol"
+link_theorem = "Links.link_pep_clock_check"
+link_file = "formal/links/Links.lean"
+status = "MODEL-ONLY"
+note = "Rust clock() also refuses past the store's time ceiling (RV42-1); not in the model"
+
+[[link]]
+id = "pep_check"
+caller_fn = "dos_pep::Pep::execute_in_context"
+caller_file = "crates/dos-pep/src/lib.rs"
+caller_blob = "8e77f5e63369fee2ba04f22557272bb28f23c478"
+call_site = "let checked = check::run(self.keys, self.revocations, req, now, ctx.as_deref())"
+callee_fn = "dos_pep::check::run"
+callee_file = "crates/dos-pep/src/check.rs"
+callee_blob = "68193bebd7beb88cb66d68e15203ed826d99f3eb"
+caller_ensures = "now = clock(t) (row pep_clock)"
+callee_requires = "checks at the PEP clock: StackDischarge.pep_oblig (grant), StackDischarge.auth_dos_oblig"
+link_theorem = "Links.link_pep_clock_check, Links.link_pep_clock_check_faulty"
+link_file = "formal/links/Links.lean"
+status = "MODEL-ONLY"
+note = "the Rust check::run takes the authority VERDICT from the request (row ticket_pep); the model's dosAuthEval is a chain check"
+
+[[link]]
+id = "pep_intent"
+caller_fn = "dos_pep::Pep::execute_in_context"
+caller_file = "crates/dos-pep/src/lib.rs"
+caller_blob = "8e77f5e63369fee2ba04f22557272bb28f23c478"
+call_site = "let intent = audit::intent(self.audit, &checked, now, &digests)"
+callee_fn = "dos_pep::audit::intent"
+callee_file = "crates/dos-pep/src/audit.rs"
+callee_blob = "c6f1d7257b15a798a40e195450395460cb492db0"
+caller_ensures = "checked passed every pre-store check"
+callee_requires = "Stack.Reach.prepare: the durable pending record (alarm) before the spend"
+link_theorem = ""
+link_file = ""
+status = "OPEN"
+note = "A-LOGSHAPE: the model's alarm store abstracts intents with no outcome; no theorem maps this call. In Rust the intent is written BEFORE try_spend_at, the model's prepare is after the grant"
+
+[[link]]
+id = "pep_store"
+caller_fn = "dos_pep::Pep::execute_in_context"
+caller_file = "crates/dos-pep/src/lib.rs"
+caller_blob = "8e77f5e63369fee2ba04f22557272bb28f23c478"
+call_site = ".try_spend_at(req.token_id, checked.expires_at, now);"
+callee_fn = "dos_store::SqliteSpentStore::try_spend_at (via BoxedSpent, crates/dos-gateway/src/trusted.rs)"
+callee_file = "crates/dos-store/src/sqlite.rs"
+callee_blob = "d7d2355a861ebc829f547df6b25bbeac10e44832"
+caller_ensures = "token = d.tok, expiry = the SIGNED expires_at, time = the PEP clock the checks ran at"
+callee_requires = "PepDurable.step (.spend tok exp) at te; ensures te < exp, mark < exp, record held"
+link_theorem = "Links.link_check_store, Links.link_check_store_held"
+link_file = "formal/links/Links.lean"
+status = "MODEL-ONLY"
+note = "the Rust recheck at the returned high-water mark (another process raised it) is not modelled (G-CHAIN-RACE)"
+
+[[link]]
+id = "store_wrapper"
+caller_fn = "dos_gateway::trusted::BoxedSpent::try_spend_at"
+caller_file = "crates/dos-gateway/src/trusted.rs"
+caller_blob = "a1affb59c611ed033ca08ac4a0a13048cda9b7cd"
+call_site = ".try_spend_at(token_id, expires_at_unix_ms, now_unix_ms)"
+call_site_count = 2
+callee_fn = "dos_store::SqliteSpentStore::try_spend_at"
+callee_file = "crates/dos-store/src/sqlite.rs"
+callee_blob = "d7d2355a861ebc829f547df6b25bbeac10e44832"
+caller_ensures = "arguments forwarded unchanged (BoxedSpent and SharedSqlite)"
+callee_requires = "as pep_store"
+link_theorem = ""
+link_file = ""
+status = "TESTED"
+note = "identity forwarding; durable-clock methods forwarded too (design/pep-durable-clock.md)"
+
+[[link]]
+id = "pep_effect"
+caller_fn = "dos_pep::Pep::execute_in_context"
+caller_file = "crates/dos-pep/src/lib.rs"
+caller_blob = "8e77f5e63369fee2ba04f22557272bb28f23c478"
+call_site = "match catch_unwind(AssertUnwindSafe(|| effect(permit))) {"
+callee_fn = "closure in dos_gateway::trusted::TrustedPath::execute_in_context -> dos_exec Proxy::forward"
+callee_file = "crates/dos-gateway/src/trusted.rs"
+callee_blob = "a1affb59c611ed033ca08ac4a0a13048cda9b7cd"
+caller_ensures = "permit.payload = checked.payload, fingerprint = signed binding (check.rs 11-13)"
+callee_requires = "Stack.ExecOblig (StackClosed.execOf)"
+link_theorem = "StackClosed.exec_closed"
+link_file = "formal/links/Links.lean"
+status = "MODEL-ONLY"
+note = "H_FORWARD (from_canon + forward send exactly that payload) is TESTED only"
+
+[[link]]
+id = "exec_forward"
+caller_fn = "closure in dos_gateway::trusted::TrustedPath::execute_in_context"
+caller_file = "crates/dos-gateway/src/trusted.rs"
+caller_blob = "a1affb59c611ed033ca08ac4a0a13048cda9b7cd"
+call_site = "let args = from_canon(permit.payload())?;"
+callee_fn = "dos_exec::proxy::Proxy::forward"
+callee_file = "crates/dos-exec/src/proxy.rs"
+callee_blob = "9667c909e423024489a34ddaaea68c429ad48ba6"
+caller_ensures = "args = from_canon(signed payload)"
+callee_requires = "H_FORWARD: forward sends exactly args"
+link_theorem = ""
+link_file = ""
+status = "ASSUMED"
+
+[[link]]
+id = "pep_audit"
+caller_fn = "dos_pep::audit::write (intent, outcome, refused)"
+caller_file = "crates/dos-pep/src/audit.rs"
+caller_blob = "c6f1d7257b15a798a40e195450395460cb492db0"
+call_site = "sink.append(&bytes)"
+callee_fn = "dos_gateway::trusted::PepSink::append (AuditSink)"
+callee_file = "crates/dos-gateway/src/trusted.rs"
+callee_blob = "a1affb59c611ed033ca08ac4a0a13048cda9b7cd"
+caller_ensures = "outcome record carries (token digest, action digest)"
+callee_requires = "StackDischarge.auditWrite / audit_oblig over (tok, fp)"
+link_theorem = "Links.link_pep_audit"
+link_file = "formal/links/Links.lean"
+status = "MODEL-ONLY"
+
+[[link]]
+id = "pepsink_filesink"
+caller_fn = "dos_gateway::trusted::PepSink::append"
+caller_file = "crates/dos-gateway/src/trusted.rs"
+caller_blob = "a1affb59c611ed033ca08ac4a0a13048cda9b7cd"
+call_site = "self.0.append(&bytes)"
+callee_fn = "dos_audit::FileSink::append"
+callee_file = "crates/dos-audit/src/sink.rs"
+callee_blob = "c1cf54383c7580fbf2d86357c105b07824503278"
+caller_ensures = "same record with kid renamed decision_kid (tok and fp untouched)"
+callee_requires = "StackDischarge.audit_oblig (append exactly; failed write leaves the log: A-ROLLBACK)"
+link_theorem = "Links.link_pep_audit"
+link_file = "formal/links/Links.lean"
+status = "MODEL-ONLY"
+note = "refinement of FileSink: refine/audit (unmerged, never run in CI)"
+
+# ------------------------------------------------------------------------------ side paths
+# Uses of a guarded entry point that are not a live-path row. Each is reviewed here; any new one
+# fails check-links until it is listed.
+
+[[side_path]]
+id = "legacy_forward"
+file = "crates/dos-exec/src/proxy.rs"
+line = "self.forward(msg, params, is_resource, &req.arguments, k)"
+status = "OPEN"
+note = "G-LEGACY: without a mediator the proxy forwards an allowed call with no kernel, PEP or spend. Not a guarded symbol, listed for review"
+
+[[side_path]]
+id = "approval_spend"
+file = "crates/dos-gateway/src/trusted.rs"
+line = ".try_spend(&key, now_ms().saturating_add(APPROVAL_SPEND_MS))"
+status = "TESTED"
+note = "spends a human approval id once (not a decision token)"
+
+[[side_path]]
+id = "purge"
+file = "crates/dos-gateway/src/trusted.rs"
+line = "self.0.try_spend(token_id, expires_at_unix_ms)"
+status = "TESTED"
+note = "SpentStore::try_spend forwarded by BoxedSpent / SharedSqlite"
+
+[[side_path]]
+id = "refusal_audit"
+file = "crates/dos-gateway/src/trusted.rs"
+line = ".and_then(|b| self.audit.append(&b));"
+status = "TESTED"
+note = "audit of a refusal before the PEP (no effect)"
+
+[[side_path]]
+id = "minter_construct"
+file = "crates/dos-gateway/src/trusted.rs"
+line = "let minter = Minter::new("
+status = "TESTED"
+note = "the trusted path's own minter"
+
+[[side_path]]
+id = "kernel_construct"
+file = "crates/dos-gateway/src/trusted.rs"
+line = "Kernel::new(SigningKey::from_bytes(&seed)),"
+status = "TESTED"
+note = "the kernel key lives in the gateway process (owner note: split kernel+PEP into its own process/user)"
+
+
+[[side_path]]
+id = "execute_wrapper"
+file = "crates/dos-gateway/src/trusted.rs"
+line = "self.execute_in_context(t, &[], effect)"
+status = "TESTED"
+note = "TrustedPath::execute -> TrustedPath::execute_in_context (same function as row ticket_pep)"
+
+[[side_path]]
+id = "submit_execute"
+file = "crates/dos-gateway/src/trusted.rs"
+line = "self.execute_in_context(&t, hints, effect)"
+status = "TESTED"
+note = "TrustedPath::submit -> TrustedPath::execute_in_context (row ticket_pep)"
+
+[[side_path]]
+id = "store_trait_default"
+file = "crates/dos-core/src/store.rs"
+line = "let spend = self.try_spend(token_id, expires_at_unix_ms)?;"
+status = "OPEN"
+note = "SpentStore::try_spend_at DEFAULT: no durable mark (high_water = now). A store that keeps the default gets none of PepDurable's mark guarantees; BoxedSpent/SharedSqlite forward the real one (row store_wrapper). Nothing proves the shipped store overrides it except tests"
+
+[[side_path]]
+id = "legacy_core_audit"
+file = "crates/dos-exec/src/core_audit.rs"
+line = ".append(&bytes)"
+status = "TESTED"
+note = "the proxy's legacy audit record (G-LEGACY path); not the PEP's audit"
+
+# ------------------------------------------------------------------------------ guards
+# Proved entry points. Every non-test use outside crate_dir must be a row call site, a row
+# also_sites line, or a side path.
+
+[[guard]]
+name = "PEP"
+crate_dir = "crates/dos-pep"
+pattern = 'Pep::new\(|\.execute_in_context\(|dos_pep::Pep\b'
+
+[[guard]]
+name = "kernel mint"
+crate_dir = "crates/dos-kernel"
+pattern = 'Minter::new\(|Kernel::new\(|\.mint\(|decide_in_context\('
+
+[[guard]]
+name = "spent store"
+crate_dir = "crates/dos-store"
+pattern = '\.try_spend(_at)?\('
+
+[[guard]]
+name = "audit sink append"
+crate_dir = "crates/dos-audit"
+pattern = '\.append\(&(?!mut )'
+
+[[guard]]
+name = "authority chain"
+crate_dir = "crates/dos-authority"
+pattern = 'dos_authority::|validate_chain\(|verify_chain\('
