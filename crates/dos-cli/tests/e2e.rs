@@ -648,10 +648,29 @@ fn one_write(
     content: &str,
     answer: Option<(bool, bool)>,
 ) -> (serde_json::Value, Vec<serde_json::Value>) {
-    let mut child = Command::new(BIN)
+    write_as(home, server_log, "t", "/tmp/x", content, answer, &[])
+}
+
+/// [`one_write`] from `client`, with `path` and extra process environment `env` for the proxy
+/// (HOME and the other config variables point into a throwaway directory).
+fn write_as(
+    home: &std::path::Path,
+    server_log: &std::path::Path,
+    client: &str,
+    path: &str,
+    content: &str,
+    answer: Option<(bool, bool)>,
+    env: &[(&str, &str)],
+) -> (serde_json::Value, Vec<serde_json::Value>) {
+    let mut cmd = Command::new(BIN);
+    throwaway(&mut cmd, &home.join("throwaway-home"));
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let mut child = cmd
         .args(["mcp-proxy", "--home"])
         .arg(home)
-        .args(["--client", "t", "--server", "fake", "--"])
+        .args(["--client", client, "--server", "fake", "--"])
         .arg(fake_server())
         .arg(server_log)
         .stdin(Stdio::piped())
@@ -660,7 +679,8 @@ fn one_write(
         .spawn()
         .unwrap();
     let mut si = child.stdin.take().unwrap();
-    writeln!(si, r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"write_file","arguments":{{"path":"/tmp/x","content":"{content}"}}}}}}"#).unwrap();
+    let call = serde_json::json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"write_file","arguments":{"path":path,"content":content}}});
+    writeln!(si, "{call}").unwrap();
     si.flush().unwrap();
     if let Some((approve, always)) = answer {
         let mut id = None;
@@ -931,7 +951,7 @@ fn ui_deny_always_from_the_dashboard_is_remembered() {
     // a pending record in the proxy's format, listed and resolved through the binary's ui
     std::fs::write(
         dir.join("ask-1.json"),
-        r#"{"id":"ask-1","server":"fake","tool":"write_file","reason":"r","state":"pending","created_unix":1}"#,
+        r#"{"id":"ask-1","client":"t","server":"fake","tool":"write_file","reason":"r","state":"pending","created_unix":1}"#,
     )
     .unwrap();
     let (_ui, port, token) = start_ui(&home);
@@ -948,7 +968,9 @@ fn ui_deny_always_from_the_dashboard_is_remembered() {
     assert_eq!(rec["state"], "denied");
     let learned: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(home.join("learned.json")).unwrap()).unwrap();
-    assert_eq!(learned["choices"]["*|fake|write_file"], "deny", "{learned}");
+    // remembered for the client of that call only (task/decide-tighten)
+    assert_eq!(learned["choices"]["t|fake|write_file"], "deny", "{learned}");
+    assert!(learned["choices"].get("*|fake|write_file").is_none(), "{learned}");
     // the CLI sees the same record as resolved
     let o = Command::new(BIN)
         .args(["approve", "ask-1", "--home"])
@@ -956,4 +978,132 @@ fn ui_deny_always_from_the_dashboard_is_remembered() {
         .output()
         .unwrap();
     assert_eq!(o.status.code(), Some(1));
+}
+
+// ------------------------------------------------------------- task/decide-tighten
+
+/// One agent's "always allow" never lets another agent through.
+#[test]
+fn always_allow_is_for_one_agent_only() {
+    let d = tmpdir("peragent");
+    let home = d.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join("policy.toml"), "ask_timeout_seconds = 30\n").unwrap();
+    let log = d.join("server.log");
+    let (r1, _) = write_as(&home, &log, "t", "/tmp/x", "one", Some((true, true)), &[]);
+    assert!(!blocked(&r1), "{r1}");
+    let learned: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(home.join("learned.json")).unwrap()).unwrap();
+    assert_eq!(learned["choices"]["t|fake|write_file"], "allow", "{learned}");
+    std::fs::write(home.join("policy.toml"), "ask_timeout_seconds = 1\n").unwrap();
+    // the same agent: allowed without a question
+    let (r2, _) = write_as(&home, &log, "t", "/tmp/x", "two", None, &[]);
+    assert!(!blocked(&r2), "{r2}");
+    // another agent: asked (nobody answers), refused, never served
+    let (r3, audit) = write_as(&home, &log, "u", "/tmp/x", "three", None, &[]);
+    assert!(blocked(&r3), "{r3}");
+    assert_ne!(audit.last().unwrap()["verdict"], "ALLOW");
+    let served = std::fs::read_to_string(&log).unwrap();
+    assert!(served.contains("two") && !served.contains("three"), "{served}");
+}
+
+/// A legacy all-agents allow is shown by `decision-os learned`, grants nothing, and can be
+/// given to one agent or deleted.
+#[test]
+fn legacy_all_agents_allow_asks_and_the_cli_reassigns_it() {
+    let d = tmpdir("legacycli");
+    let home = d.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join("policy.toml"), "ask_timeout_seconds = 1\n").unwrap();
+    std::fs::write(
+        home.join("learned.json"),
+        r#"{"choices":{"*|fake|write_file":"allow","*|fake|rm":"deny"}}"#,
+    )
+    .unwrap();
+    let log = d.join("server.log");
+    let (r1, audit) = write_as(&home, &log, "t", "/tmp/x", "one", None, &[]);
+    assert!(blocked(&r1), "{r1}");
+    assert!(
+        audit.last().unwrap()["reason"]
+            .as_str()
+            .unwrap()
+            .contains("every agent"),
+        "{audit:?}"
+    );
+    let cli = |args: &[&str]| {
+        let mut c = Command::new(BIN);
+        throwaway(&mut c, &d.join("throwaway-home"));
+        c.args(args).arg("--home").arg(&home).output().unwrap()
+    };
+    let o = cli(&["learned"]);
+    assert_eq!(o.status.code(), Some(0));
+    let out = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(out.contains("*|fake|write_file") && out.contains("every agent"), "{out}");
+    assert_eq!(cli(&["learned", "assign", "*|fake|write_file", "*"]).status.code(), Some(1));
+    assert_eq!(cli(&["learned", "assign", "t|fake|x", "u"]).status.code(), Some(1));
+    let o = cli(&["learned", "assign", "*|fake|write_file", "t"]);
+    assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(cli(&["learned", "forget", "*|fake|rm"]).status.code(), Some(0));
+    assert_eq!(cli(&["learned", "forget", "*|fake|rm"]).status.code(), Some(1));
+    let learned: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(home.join("learned.json")).unwrap()).unwrap();
+    assert_eq!(
+        learned["choices"],
+        serde_json::json!({"t|fake|write_file": "allow"}),
+        "{learned}"
+    );
+    let (r2, _) = write_as(&home, &log, "t", "/tmp/x", "two", None, &[]);
+    assert!(!blocked(&r2), "{r2}");
+}
+
+/// Changing a process environment variable the policy does not list changes no decision.
+#[test]
+fn an_unrelated_process_variable_changes_no_decision() {
+    let d = tmpdir("envind");
+    let home = d.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(
+        home.join("policy.toml"),
+        "ask_timeout_seconds = 1\n\n[[rule]]\ntool = \"write_file\"\nargs = { path = \"/etc/*\" }\ndecision = \"deny\"\n\n[[rule]]\ntool = \"write_file\"\nargs = { path = \"/tmp/*\" }\ndecision = \"allow\"\n",
+    )
+    .unwrap();
+    let log = d.join("server.log");
+    let verdicts = |path: &str, env: &[(&str, &str)]| {
+        let (r, audit) = write_as(&home, &log, "t", path, "x", None, env);
+        let last = audit.last().unwrap();
+        (
+            blocked(&r),
+            last["verdict"].as_str().unwrap().to_owned(),
+            last["reason"].as_str().unwrap().to_owned(),
+        )
+    };
+    for path in ["$DOS_E2E_DIR/x", "%DOS_E2E_DIR%/x", "/tmp/x", "/etc/x"] {
+        let base = verdicts(path, &[]);
+        for v in ["/tmp", "/etc", "C:\\Windows"] {
+            assert_eq!(verdicts(path, &[("DOS_E2E_DIR", v)]), base, "{path} with {v}");
+        }
+    }
+}
+
+/// The policy verifier flags the opt-in profiles and is quiet on the default.
+#[test]
+fn policy_check_warns_on_balanced() {
+    let d = tmpdir("policycheck");
+    let check = |text: &str| {
+        let p = d.join("policy.toml");
+        std::fs::write(&p, text).unwrap();
+        let mut c = Command::new(BIN);
+        throwaway(&mut c, &d.join("throwaway-home"));
+        let o = c.args(["policy", "check", "--policy"]).arg(&p).output().unwrap();
+        (o.status.code(), String::from_utf8_lossy(&o.stdout).into_owned())
+    };
+    let (code, out) = check("profile = \"balanced\"\n");
+    assert_eq!(code, Some(0));
+    assert!(out.contains("warning: profile = \"balanced\""), "{out}");
+    let (code, out) = check("");
+    assert_eq!(code, Some(0));
+    assert!(!out.contains("warning"), "{out}");
+    assert!(out.contains("profile strict"), "{out}");
+    let (code, _) = check("profile = \"loose\"\n");
+    assert_eq!(code, Some(1));
 }
