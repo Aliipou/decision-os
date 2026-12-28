@@ -119,8 +119,17 @@ pub fn read_anchor_file(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(anchor_err(VerifyErrorKind::Io)),
     };
+    parse_anchor(&bytes, keys, now_unix_ms).map(Some)
+}
+
+/// Verifies the contents of a `FileAnchor` file.
+pub(crate) fn parse_anchor(
+    bytes: &[u8],
+    keys: &dyn KeyStore,
+    now_unix_ms: i64,
+) -> Result<Head, VerifyError> {
     let bad = || anchor_err(VerifyErrorKind::AnchorInvalid);
-    let text = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
+    let text = bytes.strip_suffix(b"\n").unwrap_or(bytes);
     let Value::Object(m) = canon::parse_strict(text).map_err(|_| bad())? else {
         return Err(bad());
     };
@@ -142,5 +151,5 @@ pub fn read_anchor_file(
     let payload = head_payload(kid_hex, &head).map_err(|_| bad())?;
     key.verify_with_kid(Domain::AuditHead, &payload, &sig, &kid)
         .map_err(|_| anchor_err(VerifyErrorKind::BadSignature))?;
-    Ok(Some(head))
+    Ok(head)
 }

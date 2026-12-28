@@ -6,8 +6,8 @@
 //! (fail closed); `Spend::First` is returned only once the record is durable.
 //! Design: `design/store.md`.
 
-pub use dos_core::store::{Spend, SpentStore, StoreError};
-use std::time::Duration;
+pub use dos_core::store::{Spend, SpendAt, SpentStore, StoreError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 mod file;
 mod fsutil;
@@ -45,4 +45,28 @@ pub fn validate_token_id(token_id: &str) -> Result<(), StoreError> {
         return Err(StoreError::InvalidInput);
     }
     Ok(())
+}
+
+/// How far ahead of the host wall clock a store's high-water mark may be raised (RV4-1's
+/// skew; the wall clock is trusted, E-A8). A mark further ahead would refuse every token
+/// until the clock caught up. See design/pep-durable-clock.md.
+pub const MAX_AHEAD_OF_WALL_MS: i64 = 5 * 60 * 1000;
+
+/// `wall + MAX_AHEAD_OF_WALL_MS`, or `Unavailable` if the wall clock cannot be read.
+pub(crate) fn wall_ceiling() -> Result<i64, StoreError> {
+    let d = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| StoreError::Unavailable)?;
+    let ms = i64::try_from(d.as_millis()).map_err(|_| StoreError::Unavailable)?;
+    Ok(ms.saturating_add(MAX_AHEAD_OF_WALL_MS))
+}
+
+/// The mark after accepting `now`: `max(mark, now)`. Raising it above the wall ceiling
+/// is refused (`Unavailable`), and the mark is then unchanged.
+pub(crate) fn raised_mark(mark: Option<i64>, now: i64) -> Result<i64, StoreError> {
+    match mark {
+        Some(m) if m >= now => Ok(m),
+        _ if now > wall_ceiling()? => Err(StoreError::Unavailable),
+        _ => Ok(now),
+    }
 }

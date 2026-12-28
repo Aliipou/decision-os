@@ -60,7 +60,9 @@ run d-todo-macro 1 debug-macros "printf 'pub fn d() { todo!(); }\n' >> crates/ot
 run d-unimplemented 1 debug-macros "printf 'pub fn d() { unimplemented!(); }\n' >> crates/other/src/lib.rs"
 run d-todo-comment 1 todo-issue "printf '// TODO make this faster\n' >> crates/other/src/lib.rs"
 run d-fixme-comment 1 todo-issue "printf '// FIXME\n' >> crates/other/src/lib.rs"
+run d-todo-in-nested-src 1 todo-issue "mkdir -p crates/other/src/sub && printf '// TODO fix\n' > crates/other/src/sub/m.rs"
 # Allowed look-alikes: must still exit 0.
+run ok-todo-in-tests-dir 0 "" "printf 'const S: &str = \"// TODO: fix\";\n' > crates/other/tests/probe.rs"
 run ok-todo-with-issue 0 "" "printf '// TODO(#12): later\n// FIXME see https://example.com/org/repo/issues/9\n' >> crates/other/src/lib.rs"
 run ok-fs-in-cfg-test 0 "" "printf '#[cfg(test)]\nmod tests {\n    fn r() { let _ = std::fs::read(\"x\"); dbg!(1); }\n}\n' >> crates/dos-core/src/lib.rs"
 run ok-violation-in-comment-and-string 0 "" "printf '// std::fs and dbg!(1) and Instant::now\npub fn s() -> &'\''static str { \"std::env SystemTime\" }\n' >> crates/dos-core/src/lib.rs"

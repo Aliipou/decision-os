@@ -128,8 +128,9 @@ done
 # Debug leftovers in non-test code.
 scan debug-macros '\b(dbg|todo|unimplemented)!' 'dbg!/todo!/unimplemented! in non-test code'
 
-# TODO/FIXME need an issue reference. All .rs files, comments included.
-hits="$(grep -rnE --include='*.rs' '\b(TODO|FIXME)\b' crates 2>/dev/null | grep -vE '(TODO|FIXME)[^#]*#[0-9]+|issues/[0-9]+' || true)"
+# TODO/FIXME need an issue reference. Non-test .rs files (not under tests/, benches/,
+# examples/, like the other rules), comments included.
+hits="$(grep -rnE --include='*.rs' --exclude-dir=tests --exclude-dir=benches --exclude-dir=examples '\b(TODO|FIXME)\b' crates 2>/dev/null | grep -vE '(TODO|FIXME)[^#]*#[0-9]+|issues/[0-9]+' || true)"
 [ -n "$hits" ] && while IFS= read -r l; do
   f="${l%%:*}"; rest="${l#*:}"
   report "[todo-issue] $f:${rest%%:*}: TODO/FIXME without issue reference"

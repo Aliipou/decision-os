@@ -77,11 +77,42 @@ later moves `TrustedPath` behind IPC without touching the proxies.
 
 `<home>/kernel/kernel.key` holds the decision signing seed (32 bytes, hex), created on first
 use with `create_new_file` (atomic, never overwritten). On Unix the directory is 0700 and the
-file 0600, and a key file readable by group or others is refused at load. On Windows the file
-inherits the ACL of the user profile (the owner, SYSTEM, Administrators). In mode A the
+file 0600, and a key file readable by group or others is refused at load. On Windows the key
+is created with an owner-only security descriptor wherever the home is: an empty temporary
+file (random name, created exclusively) gets a new, protected DACL with one full-control
+entry for the current user, and that user as owner (PowerShell `FileSecurity` /
+`SetAccessControl`, the path passed in an environment variable, never in the command text);
+the seed is written only after the descriptor is read back and checked, then the file is
+hard-linked into place. At every load the descriptor is read again and a key is refused
+unless the owner is the current user, the DACL is protected and it holds exactly one entry:
+allow full control, not inherited, for the current user. The read prints full SIDs
+(`GetAccessRules(.., SecurityIdentifier)`), never SDDL aliases (`SY`, `LS`, `NS`, `LA` would
+otherwise refuse a gateway running as a service or as the built-in Administrator), and uses
+no temporary file (concurrent loads of one key do not interfere). Removing only inherited
+entries is not enough: where nothing is inheritable a new file gets SYSTEM and
+Administrators from the creator's default DACL (seen on the windows-latest CI runner).
+Tools run from `%SystemRoot%\System32`, never a `PATH` lookup; without `unsafe` there is no
+`GetSystemDirectoryW`, so `SystemRoot` (set by the OS for every process, required absolute)
+is trusted as the process environment is. In mode A the
 agent's OS user can read this key; mode A defends against the model, not against a hostile
 local process. Custody moves to mode B (kernel service under its own account, parent design
 2.6 and PRs 14 to 17), and the owner key of E18 is a separate key provisioned in PR 5.
+
+## Consent gate and policy context on the trusted path (PR #17 round 2)
+
+- Consent v2 (`ConsentEngine`, #35) wraps the policy engine. On the trusted path the minter's
+  `EnginePolicy` asks the consent-wrapped engine, so a call whose requirements need consent
+  is never signed without a valid consent record, whatever the policy says; the use is spent
+  at that decide, once. The MCP proxy's own pre-check asks the policy alone on this path
+  (if it spent the use too, a one-use consent would be gone before the minter asked); on the
+  legacy path the proxy's engine is the consent-wrapped one, as on `rust/integrate`.
+  Wiring: `build_proxy_with_consent_on(settings, GatePath::Trusted, ConsentWiring)` and
+  `build_model_proxy_with_consent(settings, upstream, ConsentWiring)`.
+- Hints change the policy's answer but are not part of the action, so the decision signs
+  `context_digest` over them (`dos_core::fingerprint::context_digest`; absent with no
+  hints). `TrustedPath::submit` executes with the call's hints, and the PEP refuses a
+  decision minted under other hints (`context_mismatch`, `design/pep.md` row 14a). Purpose
+  and labels are already in the fingerprint.
 
 ## Failure modes (each refuses; nothing reaches the upstream or the client)
 
@@ -89,7 +120,7 @@ local process. Custody moves to mode B (kernel service under its own account, pa
 |---|---|
 | Composed verdict DENY or DEFER | no signature; refused, audited (`kind: refused`, `code: not_permitting`) |
 | Composed verdict LIMIT or CONTAIN | no signature (no obligation producer); refused, audited |
-| Kernel key missing and cannot be created, unreadable, wrong length, group/other readable (Unix) | no proxy starts (exit 2) |
+| Kernel key missing and cannot be created, unreadable, wrong length, group/other readable (Unix), owner-only DACL cannot be set at creation or is not owner-only at load (Windows) | no proxy starts (exit 2) |
 | Spent store cannot open | no proxy starts |
 | Spent store fails at spend | PEP `spent_store_unavailable`, nothing runs |
 | Replay of a decision (same process or after restart) | PEP `already_spent` |

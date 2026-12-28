@@ -91,9 +91,11 @@ New crate `crates/dos-kernel` (outside the trusted core budget, like `dos-author
   `capability_ids` (the `ValidChain::ids()` of the granting chain), `epoch`, `reason`).
   `token_id` is 128 random bits, hex. `token_expires_at_ms = now + 30_000` (decision and
   execution are adjacent; an Ask re-decides after approval).
-- `Kernel` is the only holder of the decision signing key. The Kani harness RUST_REWRITE
-  Phase 2 asks for ("mint happens only when the composed verdict is permitting") targets
-  `Kernel::decide`.
+- `Kernel` is the only holder of the decision signing key. The property RUST_REWRITE
+  Phase 2 asks for ("mint happens only when the composed verdict is permitting") is checked
+  on `Kernel::decide` by the proptest `never_signs_a_non_permitting_result`
+  (`crates/dos-kernel/tests/kernel.rs`). There is no Kani harness for mint yet (the CI
+  `kani` job covers `dos-core` and `dos-authority` only); a harness is open work.
 
 `crates/dos-gateway` gains `TrustedPath` (struct, not a trait object on the hot path) that
 owns `Kernel`, `Pep<KeysFromAnchors, SqliteRevocations, SqliteSpentStore, FileSink>` and the
@@ -409,7 +411,7 @@ Each PR runs the CLAUDE.md task loop (design note, failing tests, code, red team
 | 1 | This design + ESCALATION entries E17 to E32 | none (docs) | ~500 docs |
 | 2 | `dos-store::SqliteRevocations` and `MemoryRevocations: RevocationSource`; ingest `SignedRevocation`; stop table | revoked id seen by a second process; `min_epoch` raise; store missing or locked is `Err`; forged notice refused | 300 |
 | 3 | `dos-kernel` crate: `ActionBuilder` and capability naming | fingerprint from the builder equals `dos_core::fingerprint::view` and the PEP's `binding` on 1,000 proptest calls; `tool`/`capability` ambiguity refused | 250 |
-| 4 | `Kernel::decide` mint (decision wire v1) | DENY and DEFER never mint (proptest + Kani harness); minted decision passes `Pep::execute`; one bit flipped in any field refuses with the table code | 350 |
+| 4 | `Kernel::decide` mint (decision wire v1) | DENY and DEFER never mint (proptest; a Kani harness is not written yet); minted decision passes `Pep::execute`; one bit flipped in any field refuses with the table code | 350 |
 | 5 | Owner provisioning: `decision-os owner init/show`, constitution v1 format, `KeysFromAnchors` | in a throwaway HOME: init twice refuses; seed file 0600; constitution verifies; machine anchor refused; agent-visible files contain no seed bytes | 380 |
 | 6 | Root and leaf issuance, `owner grant/renew`, leaf auto-renew | expired root denies every call; leaf never wider than root; renew without owner key refuses | 300 |
 | 7 | `TrustedPath` in `dos-gateway` and the `Mediator` seam in `dos-exec` (mode A), behind `[trusted_path] enabled` (default off) | wire.rs: denied call never forwarded; forwarded args equal signed payload; replayed decision refused; revocation between mint and execute refuses; audit has refused/intent/outcome and verifies | 390 |

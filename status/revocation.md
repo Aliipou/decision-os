@@ -295,3 +295,39 @@ with `Recheck = FALSE` fails as intended.
   RV4-1 entry in ESCALATION.md.
 - cargo-mutants was not re-run as a whole after e6aed3c; the one survivor was checked by
   hand.
+
+## Merge of rust/integrate (2026-12-29; #17 trusted path, #39, #42 durable clock, #48 F1)
+
+Conflicts and how they were resolved (both behaviours kept):
+- `crates/dos-kernel/src/lib.rs`: `decide_bound` (this branch) and `decide_in_context`
+  (#17) became wrappers of one signing path `Kernel::decide_full(.., hints, bound)`, which
+  signs `capability_ids`/`principals` (with `bound`) and `context_digest` (with hints).
+  `decide` = `decide_full(.., &[], None)`; the bytes of every existing caller are unchanged.
+- `crates/dos-kernel/src/minter.rs` (semantic, auto-merged): `mint_with_chain` now calls
+  `decide_full(.., hints, Some(&bound))`, so a chain-minted decision is bound to the hints
+  like a `mint` decision (else the trusted path, which executes with hints, would refuse it
+  as `context_mismatch`; and a chain decision could be replayed under other hints).
+- `crates/dos-pep/src/code.rs`: both `Disqualified` and `ContextMismatch` kept.
+- `crates/dos-pep/src/lib.rs`: order is #42's fallible durable clock first (refusing with
+  `req.now_unix_ms`), then the revocation epoch read (`epoch_before`, still before row 21),
+  then the context digest, then `check::run(.., now, ctx)`. The post-spend epoch re-check
+  now asks at `max(now, mark returned by the spend)` instead of `now`, so it never asks at
+  a time below the raised-mark re-check #42 added.
+- `formal/theorem-floors.txt`: #40/#48's Lean gate needs every `formal/**/*.lean` listed;
+  `formal/core-v2/Revocation.lean 47` added (47 = `theorem`/`lemma` lines; CI's Lean count
+  is authoritative).
+- ESCALATION.md append-only (integrate prefix, then this branch; no id clash; merge note
+  at the end). docs/PROJECT.md: #17's round-2 text, then this branch's bullet.
+
+Added after the merge: `TrustedPath::with_revocations` (gateway; default still
+`NoRevocationStore`) and tests `crates/dos-gateway/tests/tp_revocation.rs` (revoked token,
+revocation landing after row 21, unavailable source, stale kernel epoch, durable-clock time
+of every revocation question, and the post-spend re-check at the raised mark) and
+`crates/dos-kernel/tests/chain_context.rs` (chain decisions sign the hints; PEP refuses
+other hints and a revoked link).
+
+Evidence: local `cargo test -p dos-kernel --no-fail-fast` ran before the local-build stop:
+every target passed except `chain_context` (test double lacked `any_disqualified`, fixed);
+the rerun `cargo test -p dos-kernel --test chain_context` passed 2/2, exit 0. dos-pep,
+dos-gateway, dos-authority tests and clippy were not run locally (disk full, lead order):
+they run in GitHub Actions on PR #38.
