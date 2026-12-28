@@ -67,3 +67,5 @@ jobs:
         run: cargo kani -p dos-core --output-format terse
       - name: Kani harnesses in dos-authority
         run: cargo kani -p dos-authority --output-format terse
+      - name: Kani harnesses in dos-keyd-proto (keyd request/response decoder)
+        run: cargo kani -p dos-keyd-proto --output-format terse

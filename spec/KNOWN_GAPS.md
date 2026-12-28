@@ -58,6 +58,15 @@ cwd shadowing (`python -P`), first-start sqlite lock, Windows notification code 
 through a tool name, ghost approvals after a killed proxy, `tools/call` without an id,
 ungated gzip responses, lost replies on half-closed stdin.
 
+### Process separation (task/keyd-split, 2026-12-26, `design/keyd-split.md`)
+
+| ID | Gap | Requirement | Status |
+|---|---|---|---|
+| KS-1 | Mode A: `decision-os mcp-proxy` links the minter, PEP, stores and audit key with the UI, model proxy, installer and dashboard in one process (17,240 code lines next to the key). | Key-holding code in its own process and OS user; the agent-facing process links no key crate (checked by `cargo tree`). | open on `rust/integrate`; slice on `task/keyd-split` (dos-keyd, dos-relay; one path: MCP `tools/call`) |
+| KS-2 | keyd's socket has no peer check: on Linux only the socket directory mode limits who connects; the Windows transport is loopback TCP, which any local user can reach. | SO_PEERCRED uid check (Linux) and a named pipe with an ACL for the relay's user (Windows). | open (ESCALATION E-KEYD-1, E-KEYD-2) |
+| KS-3 | Irreversible tools are refused outright by keyd: the dos-cell owner-consent block is carried on the wire but not verified (dos-cell is not merged). | `dos_cell::consented` and `allowed` (proved on code) checked in keyd before the mint, with a durable per-thing counter. | open (design section 7) |
+| KS-4 | keyd has no approvals: every policy Ask is DEFER. | Approvals and consent records from a human channel that is not the relay's socket. | open |
+
 ## Docs and definitions
 
 | ID | Gap | Requirement |
