@@ -583,3 +583,88 @@ Questions for the owner:
   an authority promise, so this is an unapproved effect)?
 - Should observe mode in the oracle-shaped PDP (`authority_verdict`) keep lifting this Ask like
   every other Ask (current behaviour, vector `pdp-freeform-drop-table-observe`)?
+
+### E44 owner decision (2026-12-25, relayed by the lead) and what was done (2026-12-26)
+
+1. **Adopted, as an allow-list, not a key deny-list** ("a key list alone fails open on the next
+   unknown name"). Implemented on `fix/classify-freeform`: under balanced a read-classified tool
+   is auto-allowed only when every argument key is in a known-safe set with a value of that
+   key's kind; any other key (including `q`, `input`, `filter`, `pipeline`, `sql`, `query`,
+   `command`, `code`), a nested object, free text in a number or flag key, multi-line text, or
+   non-object arguments asks. The list and its reasons: `findings/decision-freeform.md`.
+2. **Severity S0** (gate bypass by `docs/agents/REDTEAM.md`). Permanent red-team tests and
+   vectors: `crates/dos-decision/tests/rt_dec_ff_01.rs`,
+   `crates/dos-gateway/tests/rt_dec_ff_01_gateway.rs`,
+   `conformance/vectors/policy/redteam-dec-ff-01-*.json`.
+3. **Observe mode keeps Ask and Deny on both paths (E41).** The gateway engine already did. The
+   PDP (`authority_verdict`) no longer lifts THIS Ask. Lifting every other Ask and Deny in the
+   PDP is pinned by an existing unit test and two existing vectors, so it is escalated as E45
+   instead of changed here.
+
+Revision 1 (commit 698f2bc, a key deny-list) is superseded; its test file and 19 vectors were
+never pushed and are replaced.
+
+## E45 (fix/classify-freeform): observe mode in the PDP still lifts every other Ask and Deny. PENDING OWNER
+
+The owner decided (on E44, per E41) that in observe mode an Ask stays an Ask and a Deny stays a
+Deny on both paths. The gateway engine already does this. The oracle-shaped PDP
+(`dos_decision::authority_verdict`) still returns ALLOW with `observe: would <ask|deny>: ...`
+for everything except the DEC-FF-01 Ask. Changing that needs existing tests changed, which
+CLAUDE.md forbids without an escalation:
+
+- `crates/dos-decision/src/lib.rs` unit test at lines 212-220 (observe + deny rule asserts the
+  reason starts with `observe: would deny: `, an ALLOW);
+- vectors `conformance/vectors/policy/pdp-14.json` and `pdp-15.json` (observe + deny rule and
+  observe + ask rule, expected ALLOW);
+- `crates/dos-decision/tests/policy_vectors.rs` compares every vector's `expected` and does not
+  honour `supersedes`.
+
+Options:
+1. **Recommended:** as E12 did for install: new vectors that `supersede` pdp-14/pdp-15 with
+   DEFER/DENY and `oracle_expected` ALLOW, `policy_vectors.rs` taught to skip superseded
+   vectors (like `dos-install/tests/vectors.rs`), the lib.rs unit test's assertion replaced by
+   the enforce verdict, and `authority_verdict` returning the enforce verdict with the prefix
+   `observe mode does not lift a <decision>: ` in observe mode.
+2. Keep the PDP as the oracle (it is not on the shipped path: the gateway engine is) and record
+   the PDP's observe behaviour as an accepted oracle-compatibility exception.
+
+Decision needed: approve option 1 (the test and vector changes listed above), or option 2.
+
+## E46 (fix/classify-freeform, E44 allow-list): two existing gateway tests assume a read with any argument runs. PENDING OWNER
+
+The E44 allow-list (a balanced read runs only when every argument key is known to be safe) is
+implemented and its own tests pass, but it turns two EXISTING `dos-gateway` tests red. They
+cannot be changed without this escalation (CLAUDE.md), so the allow-list is committed on the
+local branch `fix/classify-allowlist` and is NOT pushed; PR #52 (`fix/classify-freeform`)
+still carries revision 1 (the key deny-list) and is unchanged.
+
+`cargo test --locked -p dos-gateway --no-fail-fast --test fixes --test trusted_wire ...`
+(2026-12-29), exit 101:
+
+1. `crates/dos-gateway/tests/fixes.rs:121`
+   `corrupt_learned_file_still_asks_where_the_policy_asks_and_ignores_observe`:
+   `read_file {"n": 0}` in observe mode with a corrupt learned file must be `Deny` (an Allow is
+   refused when the learned file is unusable). With the allow-list `n` is an unknown key, the
+   call is an Ask, and an Ask stays an Ask: still refused-until-approved, but not the asserted
+   `Deny`.
+2. `crates/dos-gateway/tests/trusted_wire.rs:177`
+   `trusted_path_allowed_runs_through_the_pep_denied_never_forwarded`: `read_file {"path":
+   "/tmp/x", "n": 1}` and `resources/read {"uri": "file:///r"}` must run. With the allow-list
+   `n` and `uri` are unknown keys, both ask, and the test's client cancels them.
+
+`n` is a placeholder key in both tests (it carries no meaning). `uri` is real: every MCP
+`resources/read` sends exactly `{"uri": ...}`, so with the allow-list as it stands every
+resource read asks under balanced.
+
+Options:
+1. **Recommended:** (a) change the two tests' placeholder `n` to a safe key with the same role
+   (`limit`), leaving every assertion as it is; (b) add `uri` as an identifier key ONLY for the
+   gateway's `resources/read` request (the protocol method, not a tool of that name), or keep
+   `uri` out and accept that resource reads ask (then the third assertion in `trusted_wire.rs`
+   changes too).
+2. Keep the tests; widen the allow-list with `n` and `uri` for every tool. Not recommended:
+   `n` is meaningless and `uri` also covers `fetch {uri}`.
+3. Keep revision 1 (deny-list) on PR #52. Rejected by the owner on 2026-12-25.
+
+Decision needed: approve option 1 (which of 1b), after which the allow-list commit moves onto
+`fix/classify-freeform` with the two test edits.

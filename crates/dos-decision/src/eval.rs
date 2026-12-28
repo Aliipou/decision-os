@@ -205,73 +205,145 @@ pub fn classify_tool(name: &str, hints: &[String]) -> ToolKind {
     ToolKind::Unknown
 }
 
-/// Argument-key tokens that mark free-form executable input (DEC-FF-01, ESCALATION.md E44;
-/// the list and its reasons are in findings/decision-freeform.md). A key is split like a tool
-/// name ([`tool_tokens`]: camelCase, `_`, `-`, `.`, spaces); trailing digits of a token are
-/// ignored (`query2`). `sql` is not listed here: [`FREEFORM_INFIX`] already covers a whole
-/// token `sql`.
-const FREEFORM_TOKENS: &[&str] = &[
-    "query",
-    "queries",
-    "command",
-    "commands",
-    "cmd",
-    "cmdline",
-    "script",
-    "scripts",
-    "statement",
-    "statements",
-    "stmt",
-    "shell",
-    "eval",
-    "exec",
-    "code",
-    "expression",
-    "expr",
-    "program",
-    "cypher",
-    "graphql",
-    "sparql",
+/// What a known-safe argument key may hold (DEC-FF-01, ESCALATION.md E44, owner decision
+/// 2026-12-25: an allow-list, not a list of dangerous keys).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SafeKind {
+    /// A path, file or directory name, an id, a name, a cursor or an encoding: a string
+    /// without control characters (no multi-line text), an integer, or null; or an array of
+    /// strings and integers.
+    Ident,
+    /// A count, position or bound: an integer or float, or null; or an array of integers.
+    Number,
+    /// A flag: true, false or null.
+    Bool,
+}
+
+/// Argument keys the balanced profile knows to be safe for a read, in normalised form (see
+/// [`safe_key`]); the reasons are in findings/decision-freeform.md. Anything else asks.
+const SAFE_IDENT_KEYS: &[&str] = &[
+    "path",
+    "paths",
+    "file",
+    "files",
+    "filepath",
+    "file_path",
+    "file_paths",
+    "filename",
+    "file_name",
+    "filenames",
+    "dir",
+    "dirs",
+    "dir_path",
+    "directory",
+    "directories",
+    "id",
+    "ids",
+    "name",
+    "cursor",
+    "encoding",
 ];
+const SAFE_NUMBER_KEYS: &[&str] = &[
+    "limit",
+    "offset",
+    "page",
+    "page_size",
+    "per_page",
+    "start",
+    "end",
+    "line",
+    "lines",
+    "start_line",
+    "end_line",
+    "depth",
+];
+const SAFE_BOOL_KEYS: &[&str] = &["recursive"];
+/// `max_<anything>` (`max_results`, `maxDepth`) is a number.
+const SAFE_NUMBER_PREFIX: &str = "max_";
 
-/// `sql` also counts inside a token (`SQLQuery` is one token, `sqlquery`; `mysqlstmt`). Only
-/// `sql`: other words occur inside ordinary keys (`description` holds `script`).
-const FREEFORM_INFIX: &str = "sql";
+/// Why a read's arguments are not all known to be safe (a constant; never caller text).
+const UNSAFE_NOT_OBJECT: &str = "arguments are not an object";
+const UNSAFE_KEY: &str = "unknown argument key";
+const UNSAFE_VALUE: &str = "argument value is not of the expected kind";
 
-/// The first free-form token found in any object key of `args`, at any depth (objects and
-/// arrays are walked with an explicit stack, so depth cannot overflow). The key alone decides;
-/// the value is not inspected. Divergence from the oracle (DEC-FF-01).
-fn freeform_input(args: &Value) -> Option<&'static str> {
-    let mut stack = alloc::vec![args];
-    while let Some(v) = stack.pop() {
-        match v {
-            Value::Object(members) => {
-                for (key, value) in members {
-                    if let Some(t) = freeform_key(key) {
-                        return Some(t);
-                    }
-                    stack.push(value);
-                }
-            }
-            Value::Array(items) => stack.extend(items.iter()),
-            _ => {}
+/// The kind of a known-safe key. The raw key may hold only ASCII letters, digits, `_` and
+/// `-`; it is then split like a tool name ([`tool_tokens`]: camelCase, `_`, `-`) and joined
+/// with `_`, so `fileName`, `file-name` and `FILE_NAME` are `file_name`.
+fn safe_key(key: &str) -> Option<SafeKind> {
+    if key.is_empty()
+        || !key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return None;
+    }
+    let norm = tool_tokens(key).join("_");
+    if SAFE_IDENT_KEYS.contains(&norm.as_str()) {
+        Some(SafeKind::Ident)
+    } else if SAFE_NUMBER_KEYS.contains(&norm.as_str())
+        || norm
+            .strip_prefix(SAFE_NUMBER_PREFIX)
+            .is_some_and(|rest| !rest.is_empty())
+    {
+        Some(SafeKind::Number)
+    } else if SAFE_BOOL_KEYS.contains(&norm.as_str()) {
+        Some(SafeKind::Bool)
+    } else {
+        None
+    }
+}
+
+fn safe_scalar(kind: SafeKind, v: &Value) -> bool {
+    match (kind, v) {
+        (_, Value::Null) => true,
+        (SafeKind::Ident, Value::Str(s)) => !s.chars().any(char::is_control),
+        (SafeKind::Ident | SafeKind::Number, Value::Int(_)) => true,
+        (SafeKind::Number, Value::Float(_)) => true,
+        (SafeKind::Bool, Value::Bool(_)) => true,
+        _ => false,
+    }
+}
+
+fn safe_value(kind: SafeKind, v: &Value) -> bool {
+    match (kind, v) {
+        (SafeKind::Ident, Value::Array(items)) => items
+            .iter()
+            .all(|i| matches!(i, Value::Str(_) | Value::Int(_)) && safe_scalar(kind, i)),
+        (SafeKind::Number, Value::Array(items)) => items.iter().all(|i| matches!(i, Value::Int(_))),
+        _ => safe_scalar(kind, v),
+    }
+}
+
+/// `None` when every argument of a read is known to be safe: `args` is an object, every key
+/// is in the safe lists and every value is of that key's kind. Objects never are, so a
+/// nested key is never trusted and the check needs no recursion. Divergence from the oracle.
+fn unsafe_read_args(args: &Value) -> Option<&'static str> {
+    let Value::Object(members) = args else {
+        return Some(UNSAFE_NOT_OBJECT);
+    };
+    for (key, value) in members {
+        let Some(kind) = safe_key(key) else {
+            return Some(UNSAFE_KEY);
+        };
+        if !safe_value(kind, value) {
+            return Some(UNSAFE_VALUE);
         }
     }
     None
 }
 
-fn freeform_key(key: &str) -> Option<&'static str> {
-    for token in tool_tokens(key) {
-        let word = token.trim_end_matches(|c: char| c.is_ascii_digit());
-        if let Some(t) = FREEFORM_TOKENS.iter().find(|t| **t == word) {
-            return Some(t);
-        }
-        if token.contains(FREEFORM_INFIX) {
-            return Some(FREEFORM_INFIX);
-        }
+/// The DEC-FF-01 narrowing: `Some(reason)` when the balanced profile would allow this call
+/// only because its tool reads as read-only, while its arguments are not all known to be safe.
+fn unsafe_balanced_read(policy: &GatewayPolicy, kind: ToolKind, call: &Call<'_>) -> Option<String> {
+    if policy.profile != Profile::Balanced || kind != ToolKind::Read {
+        return None;
     }
-    None
+    let why = unsafe_read_args(call.args?)?;
+    Some(format!("{UNSAFE_READ_REASON} ({why})"))
 }
+
+const UNSAFE_READ_REASON: &str =
+    "balanced profile asks for read-only tools unless every argument is known to be safe";
 
 /// Divergence from the oracle (RT-DEC-03, approved in ESCALATION.md E11): for a DENY rule, an
 /// array or object argument also matches when ANY string leaf inside it matches (as a plain
@@ -472,20 +544,15 @@ pub fn evaluate(
             source: Source::Policy,
         };
     }
-    // DEC-FF-01 (divergence from the oracle, ESCALATION.md E44): a read-classified tool whose
-    // arguments carry free-form executable input is not auto-allowed by balanced; it asks.
+    // DEC-FF-01 (divergence from the oracle, ESCALATION.md E44): balanced auto-allows a
+    // read-classified tool only when every argument is known to be safe; otherwise it asks.
     // This only narrows (Allow -> Ask) the profile fallback; rules and learned choices above
     // are unchanged, and the purpose keeps the oracle's form.
-    if policy.profile == Profile::Balanced
-        && kind == ToolKind::Read
-        && let Some(token) = call.args.and_then(freeform_input)
-    {
+    if let Some(reason) = unsafe_balanced_read(policy, kind, call) {
         return Match {
             decision: Decision::Ask,
             purpose: profile_purpose,
-            reason: format!(
-                "balanced profile asks for read-only tools given free-form executable input ({token})"
-            ),
+            reason,
             redact: Vec::new(),
             source: Source::Profile,
         };
@@ -627,7 +694,21 @@ pub fn authority_verdict(
     if action.action_purpose.as_deref() != Some(m.purpose.as_str()) {
         return deny("policy changed while this call was being decided; retry".into());
     }
-    if policy.mode == Mode::Observe {
+    // DEC-FF-01 (owner decision on E44, E41: no mode relaxes enforcement): observe mode does
+    // not lift the Ask for a read whose arguments are not all known to be safe. It goes
+    // through the enforce path below with a reason that says so, like the gateway engine.
+    // Lifting other Asks and Denies in observe mode is still the oracle behaviour here,
+    // pinned by existing tests and vectors (ESCALATION.md E45).
+    let m = if policy.mode == Mode::Observe
+        && m.decision == Decision::Ask
+        && m.source == Source::Profile
+        && unsafe_balanced_read(policy, classify_tool(call.tool, call.hints), &call).is_some()
+    {
+        Match {
+            reason: format!("observe mode does not lift a ask: {}", m.reason),
+            ..m
+        }
+    } else if policy.mode == Mode::Observe {
         let reason = if m.decision == Decision::Allow {
             m.reason
         } else {
@@ -637,7 +718,9 @@ pub fn authority_verdict(
             verdict: Verdict::Allow,
             reason,
         };
-    }
+    } else {
+        m
+    };
     match m.decision {
         Decision::Allow => AuthorityResult {
             verdict: Verdict::Allow,

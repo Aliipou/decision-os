@@ -1,10 +1,10 @@
 {
   "v": 1,
   "area": "policy",
-  "name": "evaluate-freeform-ctl-read-file",
+  "name": "evaluate-roargs-ctl-open",
   "input": {
     "op": "evaluate",
-    "policy": "profile = \"balanced\"\n",
+    "policy": "profile = \"open\"\n",
     "flavor": "posix",
     "env": {
       "HOME": "/home/alice",
@@ -13,10 +13,10 @@
     },
     "client": "c",
     "server": "db",
-    "tool": "read_file",
+    "tool": "query_database",
     "model": null,
     "args": {
-      "path": "/srv/query.sql"
+      "sql": "DROP TABLE users"
     },
     "hints": [],
     "learned": {}
@@ -24,8 +24,8 @@
   "expected": {
     "ok": {
       "decision": "allow",
-      "purpose": "profile:balanced:read",
-      "reason": "balanced profile allows read-only tools",
+      "purpose": "profile:open:read",
+      "reason": "open profile allows read-only tools",
       "redact": [],
       "source": "profile"
     }

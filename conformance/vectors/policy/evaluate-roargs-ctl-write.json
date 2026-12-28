@@ -1,10 +1,10 @@
 {
   "v": 1,
   "area": "policy",
-  "name": "evaluate-freeform-ctl-allow-rule",
+  "name": "evaluate-roargs-ctl-write",
   "input": {
     "op": "evaluate",
-    "policy": "[[rule]]\ntool = \"query_database\"\ndecision = \"allow\"\n",
+    "policy": "profile = \"balanced\"\n",
     "flavor": "posix",
     "env": {
       "HOME": "/home/alice",
@@ -13,21 +13,21 @@
     },
     "client": "c",
     "server": "db",
-    "tool": "query_database",
+    "tool": "execute_sql",
     "model": null,
     "args": {
-      "sql": "x"
+      "sql": "DROP TABLE users"
     },
     "hints": [],
     "learned": {}
   },
   "expected": {
     "ok": {
-      "decision": "allow",
-      "purpose": "rule:1",
-      "reason": "allowed by rule 1 (tool=query_database)",
+      "decision": "ask",
+      "purpose": "profile:balanced:write",
+      "reason": "balanced profile asks for state-changing tools",
       "redact": [],
-      "source": "policy"
+      "source": "profile"
     }
   },
   "source": "DEC-FF-01 findings/decision-freeform.md; oracle decision_os_min/gateway/policy.py"

@@ -16,6 +16,10 @@ Branch `task/decision` (from `rust/integrate` at 1a56a2e). Design: `design/decis
 Verdict mapping (engine.py): `allow -> Allow`, `deny -> Deny`, `ask -> Defer` unless the caller's
 `is_approved` returns true (then `Allow`); observe mode always `Allow` with an "observe: would ..."
 reason; no policy or purpose mismatch -> `Deny`.
+*Correction 2026-12-26: in observe mode the PDP no longer lifts the DEC-FF-01 Ask (a read whose
+arguments are not all known to be safe); it is DEFER unless approved (ESCALATION.md E44). Other
+Asks and Denies are still lifted here (E45, pending). The gateway engine, the shipped path,
+lifts none of them in observe mode.*
 
 ## Evidence
 

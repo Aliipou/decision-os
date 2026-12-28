@@ -1,10 +1,10 @@
 {
   "v": 1,
   "area": "policy",
-  "name": "evaluate-freeform-ctl-strict",
+  "name": "evaluate-roargs-ctl-allow-rule",
   "input": {
     "op": "evaluate",
-    "policy": "profile = \"strict\"\n",
+    "policy": "[[rule]]\ntool = \"query_database\"\ndecision = \"allow\"\n",
     "flavor": "posix",
     "env": {
       "HOME": "/home/alice",
@@ -16,18 +16,18 @@
     "tool": "query_database",
     "model": null,
     "args": {
-      "sql": "x"
+      "sql": "DROP TABLE users"
     },
     "hints": [],
     "learned": {}
   },
   "expected": {
     "ok": {
-      "decision": "ask",
-      "purpose": "profile:strict:read",
-      "reason": "strict profile asks for read-only tools",
+      "decision": "allow",
+      "purpose": "rule:1",
+      "reason": "allowed by rule 1 (tool=query_database)",
       "redact": [],
-      "source": "profile"
+      "source": "policy"
     }
   },
   "source": "DEC-FF-01 findings/decision-freeform.md; oracle decision_os_min/gateway/policy.py"

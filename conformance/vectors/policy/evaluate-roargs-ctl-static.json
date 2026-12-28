@@ -1,7 +1,7 @@
 {
   "v": 1,
   "area": "policy",
-  "name": "evaluate-freeform-ctl-learned",
+  "name": "evaluate-roargs-ctl-static",
   "input": {
     "op": "evaluate",
     "policy": "profile = \"balanced\"\n",
@@ -15,21 +15,17 @@
     "server": "db",
     "tool": "query_database",
     "model": null,
-    "args": {
-      "sql": "x"
-    },
+    "args": null,
     "hints": [],
-    "learned": {
-      "c|db|query_database": "allow"
-    }
+    "learned": {}
   },
   "expected": {
     "ok": {
       "decision": "allow",
       "purpose": "profile:balanced:read",
-      "reason": "you chose 'always allow' for db/query_database",
+      "reason": "balanced profile allows read-only tools",
       "redact": [],
-      "source": "learned"
+      "source": "profile"
     }
   },
   "source": "DEC-FF-01 findings/decision-freeform.md; oracle decision_os_min/gateway/policy.py"

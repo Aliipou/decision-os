@@ -1,7 +1,7 @@
 {
   "v": 1,
   "area": "policy",
-  "name": "evaluate-freeform-readonly-hint",
+  "name": "evaluate-roargs-unknown-key-search",
   "input": {
     "op": "evaluate",
     "policy": "profile = \"balanced\"\n",
@@ -13,21 +13,19 @@
     },
     "client": "c",
     "server": "db",
-    "tool": "frobnicate",
+    "tool": "search_files",
     "model": null,
     "args": {
-      "command": "rm -rf /"
+      "pattern": "*.rs"
     },
-    "hints": [
-      "hint:readOnly"
-    ],
+    "hints": [],
     "learned": {}
   },
   "expected": {
     "ok": {
       "decision": "ask",
       "purpose": "profile:balanced:read",
-      "reason": "balanced profile asks for read-only tools given free-form executable input (command)",
+      "reason": "balanced profile asks for read-only tools unless every argument is known to be safe (unknown argument key)",
       "redact": [],
       "source": "profile"
     }
@@ -42,5 +40,5 @@
       "source": "profile"
     }
   },
-  "divergence": "DEC-FF-01 (ESCALATION.md E44): the oracle's balanced profile allows any read-named tool, even with free-form executable input (query_database sql='DROP TABLE users' ran); Rust asks"
+  "divergence": "DEC-FF-01 (ESCALATION.md E44, owner decision): the oracle's balanced profile allows any read-named tool whatever its arguments (query_database sql='DROP TABLE users' ran); Rust allows a read only when every argument key is known to be safe, and observe mode does not lift that ask"
 }

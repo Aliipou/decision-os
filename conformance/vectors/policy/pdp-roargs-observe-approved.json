@@ -1,10 +1,10 @@
 {
   "v": 1,
   "area": "policy",
-  "name": "pdp-freeform-drop-table-approved",
+  "name": "pdp-roargs-observe-approved",
   "input": {
     "op": "pdp",
-    "policy": "profile = \"balanced\"\n",
+    "policy": "mode = \"observe\"\nprofile = \"balanced\"\n",
     "policy_error": null,
     "action": {
       "actor": "agent:c",
@@ -13,7 +13,7 @@
       "action_purpose": "profile:balanced:read",
       "data_labels": [],
       "payload": {
-        "sql": "DROP TABLE users"
+        "input": "DROP TABLE users"
       },
       "nonce": "n"
     },
@@ -29,7 +29,7 @@
   "expected": {
     "ok": {
       "verdict": "ALLOW",
-      "reason": "approved by you (balanced profile asks for read-only tools given free-form executable input (sql))"
+      "reason": "approved by you (observe mode does not lift a ask: balanced profile asks for read-only tools unless every argument is known to be safe (unknown argument key))"
     }
   },
   "source": "DEC-FF-01 findings/decision-freeform.md; oracle decision_os_min/gateway/engine.py GatewayAuthorityPDP",
@@ -39,5 +39,5 @@
       "reason": "balanced profile allows read-only tools"
     }
   },
-  "divergence": "DEC-FF-01 (ESCALATION.md E44): the oracle's balanced profile allows any read-named tool, even with free-form executable input (query_database sql='DROP TABLE users' ran); Rust asks"
+  "divergence": "DEC-FF-01 (ESCALATION.md E44, owner decision): the oracle's balanced profile allows any read-named tool whatever its arguments (query_database sql='DROP TABLE users' ran); Rust allows a read only when every argument key is known to be safe, and observe mode does not lift that ask"
 }

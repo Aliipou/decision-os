@@ -1,5 +1,11 @@
 # Design: free-form executable input is never auto-allowed as a read (DEC-FF-01)
 
+**Revision 2 (owner decision on E44, 2026-12-25):** the chosen place stays the narrowing step
+in `evaluate`, but the test is an allow-list: a balanced read runs only when every argument key
+is known to be safe, with a value of that key's kind; anything else asks, and the PDP's observe
+mode does not lift that ask. The list and reasons are in `findings/decision-freeform.md`. The
+key deny-list below is revision 1, kept for the record.
+
 ## Goal
 
 Under the balanced profile, a tool classified `read` (by its name or by `hint:readonly`) must

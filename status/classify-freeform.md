@@ -1,5 +1,39 @@
 # Status: fix/classify-freeform (DEC-FF-01)
 
+## Revision 2 (2026-12-29, branch `fix/classify-allowlist`, owner decision on E44)
+
+What changed since revision 1 (698f2bc, still on PR #52):
+- `eval.rs`: the key deny-list is replaced by an allow-list (`SAFE_IDENT_KEYS`,
+  `SAFE_NUMBER_KEYS`, `max_*`, `SAFE_BOOL_KEYS`, value kinds; `unsafe_read_args`,
+  `unsafe_balanced_read`). `authority_verdict` in observe mode no longer lifts this Ask.
+- Tests: `tests/freeform_input.rs` (revision 1, never merged) removed; new
+  `tests/readonly_allowlist.rs` (9), `tests/rt_dec_ff_01.rs` (3, permanent red-team, S0),
+  `crates/dos-gateway/tests/rt_dec_ff_01_gateway.rs` (1).
+- Generator twin rewritten for the allow-list and the PDP observe step; revision 1's 19 vectors
+  removed (never merged), 26 new: `redteam-dec-ff-01-*` (5), `evaluate-roargs-*`,
+  `pdp-roargs-*` (12 divergences, 9 controls). `357 cases: 26 written, 331 unchanged`.
+- Docs: finding rewritten (S0, allow-list and reasons), E44 owner decision, E45 (PDP observe
+  for other Asks/Denies), E46 (two existing gateway tests), KNOWN_GAPS, PROJECT.md, corrections
+  in `design/trusted-path.md` and `status/decision.md`.
+
+Evidence (local, before the disk freeze; cargo 1.96.0 gnu):
+- New tests on base ad3bda0 `eval.rs`: `readonly_allowlist` `FAILED. 1 passed; 8 failed`;
+  `rt_dec_ff_01` `FAILED. 1 passed; 2 failed` (`Match { decision: Allow, ... reason:
+  "balanced profile allows read-only tools" }`).
+- With revision 2: `cargo test --locked -p dos-decision` exit 0 (unit 17, perf_paths 4,
+  policy_vectors 1, readonly_allowlist 9, redteam_decision 6, redteam_decision_fixes 4,
+  rt_dec_ff_01 3). fmt clean; `clippy -p dos-decision --all-targets --no-deps -- -D warnings`
+  exit 0.
+- `cargo test -p dos-gateway --no-fail-fast`: `rt_dec_ff_01_gateway` passes; two EXISTING
+  tests fail (E46): `fixes.rs:121` and `trusted_wire.rs:177`. `redteam_gateway`
+  `rt_fail_ask_flood_must_not_starve_allowed_calls` failed once under load and passed on
+  rerun (timing test). `tp_key_acl_r2/r3/r4` did not run locally (run interrupted).
+
+Not done: the hand mutants for revision 2 (the run was stopped by the disk freeze before any
+result; the script is `scratchpad/t1classify-mutants2.ps1`, not committed); the conformance
+runner on revision 2; macOS/Linux. CI is dispatched on the pushed branch instead (see the
+lead's report).
+
 Branch `fix/classify-freeform` from `origin/rust/integrate` ad3bda0, local only (not pushed, no
 PR). Toolchain: `cargo 1.96.0 (30a34c682 2026-05-25)`, `+1.96.0-x86_64-pc-windows-gnu`, TDM-GCC;
 Python 3.13.17 for the generator. Design: `design/classify-freeform.md`. Finding:

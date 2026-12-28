@@ -1,7 +1,7 @@
 {
   "v": 1,
   "area": "policy",
-  "name": "evaluate-freeform-nested-camel",
+  "name": "evaluate-roargs-bool-as-string",
   "input": {
     "op": "evaluate",
     "policy": "profile = \"balanced\"\n",
@@ -13,17 +13,11 @@
     },
     "client": "c",
     "server": "db",
-    "tool": "get_rows",
+    "tool": "list_dir",
     "model": null,
     "args": {
-      "params": [
-        {
-          "limit": 1
-        },
-        {
-          "rawSqlQuery": "x"
-        }
-      ]
+      "path": "/",
+      "recursive": "true"
     },
     "hints": [],
     "learned": {}
@@ -32,7 +26,7 @@
     "ok": {
       "decision": "ask",
       "purpose": "profile:balanced:read",
-      "reason": "balanced profile asks for read-only tools given free-form executable input (sql)",
+      "reason": "balanced profile asks for read-only tools unless every argument is known to be safe (argument value is not of the expected kind)",
       "redact": [],
       "source": "profile"
     }
@@ -47,5 +41,5 @@
       "source": "profile"
     }
   },
-  "divergence": "DEC-FF-01 (ESCALATION.md E44): the oracle's balanced profile allows any read-named tool, even with free-form executable input (query_database sql='DROP TABLE users' ran); Rust asks"
+  "divergence": "DEC-FF-01 (ESCALATION.md E44, owner decision): the oracle's balanced profile allows any read-named tool whatever its arguments (query_database sql='DROP TABLE users' ran); Rust allows a read only when every argument key is known to be safe, and observe mode does not lift that ask"
 }

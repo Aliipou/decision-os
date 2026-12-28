@@ -1,7 +1,7 @@
 {
   "v": 1,
   "area": "policy",
-  "name": "evaluate-freeform-ctl-static",
+  "name": "evaluate-roargs-ctl-empty",
   "input": {
     "op": "evaluate",
     "policy": "profile = \"balanced\"\n",
@@ -13,9 +13,9 @@
     },
     "client": "c",
     "server": "db",
-    "tool": "query_database",
+    "tool": "list_repos",
     "model": null,
-    "args": null,
+    "args": {},
     "hints": [],
     "learned": {}
   },
