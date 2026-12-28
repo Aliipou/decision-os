@@ -1,0 +1,17 @@
+[package]
+name = "dos-keyd-proto"
+version = "0.1.0"
+description = "Decision OS keyd wire format: the only bytes the untrusted gateway can send to the key-holding process. Fixed, versioned, length-prefixed, every field bounded, one encoding per meaning. No keys, no I/O beyond framed reads."
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+dos-core = { path = "../dos-core" }
+
+[dev-dependencies]
+proptest = "1.12.0"
