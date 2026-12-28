@@ -80,7 +80,11 @@ fn socketpair_and_proc_give_no_route_out() {
     for n in [
         41, 42, 43, 44, 46, 47, 48, 49, 50, 51, 52, 54, 55, 288, 299, 307,
     ] {
-        assert_eq!(get(&format!("sys{n}")), "1", "syscall {n} must be EPERM: {line}");
+        assert_eq!(
+            get(&format!("sys{n}")),
+            "1",
+            "syscall {n} must be EPERM: {line}"
+        );
     }
     for k in ["gwmem", "gwfd", "gwenv"] {
         assert_ne!(get(k), "ok", "{k}: the tool reached the gateway: {line}");

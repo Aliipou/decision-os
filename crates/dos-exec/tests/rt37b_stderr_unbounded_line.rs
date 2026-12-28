@@ -34,7 +34,12 @@ impl DecisionEngine for AllowAll {
             reason: "test".into(),
         })
     }
-    fn static_decision(&self, _: &str, _: &str, _: &[String]) -> Result<StaticVerdict, EngineError> {
+    fn static_decision(
+        &self,
+        _: &str,
+        _: &str,
+        _: &[String],
+    ) -> Result<StaticVerdict, EngineError> {
         Ok(StaticVerdict::Allow)
     }
     fn hide_denied_tools(&self) -> bool {

@@ -29,7 +29,9 @@ fn invisible_tag_characters_are_escaped() {
         .collect();
     let line = tool_stderr_line("srv", format!("all fine{hidden}").as_bytes());
     assert!(
-        !line.chars().any(|c| ('\u{e0000}'..='\u{e007f}').contains(&c)),
+        !line
+            .chars()
+            .any(|c| ('\u{e0000}'..='\u{e007f}').contains(&c)),
         "tag characters survived the sanitiser: {line:?}"
     );
 }
