@@ -201,6 +201,15 @@ canonicalization and complete mediation are OPEN. Status and the F3 list are in
 
 ## 7. State and open work
 
+- **Keyd split (`task/keyd-split`, 2026-12-26..29, `design/keyd-split.md`):** the key-holding
+  code moves to its own process and OS user (`dos-keyd`); the agent-facing `dos-relay` links
+  no key crate (`scripts/check-keyd-split.sh`, CI). TCB of the process holding the decision key,
+  measured by `scripts/tcb-count.py`: 17,240 code lines in 13 crates (`decision-os`, mode A)
+  -> 7,101 in 8 crates (`dos-keyd`), of which `dos-decision` (2,116) leaves once authority
+  comes from the signed chain. One path only (MCP `tools/call`); irreversible tools are
+  refused until the dos-cell lock is wired (E-KEYD-3); peer auth and the Windows transport
+  are E-KEYD-1/2. Status: `status/keyd-split.md`.
+
 - **Consent v2 (`ws/consent`, local, not pushed):** `dos-consent` and the gateway's
   `ConsentEngine`; owner items E-B1 to E-B9 in `ESCALATION.md` (E-B7, E-B8 decided
   2026-12-17). Review round 1 (bug-hunter, S3 B1-B3) fixed on 2026-12-16: all-or-nothing
