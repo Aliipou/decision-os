@@ -8,7 +8,10 @@
 //!   accepts exactly the well-linked chains (`Audit.Valid`), and `fork_free` / `anchor_binds`
 //!   hold for what it accepts, under the per-log no-collision hypothesis of Audit.lean;
 //! - Verus: the specs below, in this file, gated on `cfg(verus_keep_ghost)` (a cfg that only
-//!   the Verus driver sets), so a cargo build never sees them.
+//!   the Verus driver sets), so a cargo build never sees them. Since round 2 this is the gating
+//!   proof (the Aeneas job is non-gating, see design/refine-audit.md), and it also covers the
+//!   sink's side: `tail_head` (the head an append continues), append preservation, and the
+//!   rollback poison flag (`may_append`, `poisoned_after_failure`).
 //!
 //! Written in the subset both tools translate: no closures, iterators, `?`, strings, casts or
 //! panics; the slice is walked with an index loop. Hashes are abstract (`Digest`): the proofs
@@ -182,7 +185,11 @@ pub(crate) fn finish<H>(
 /// One step of the walk: line `i` extends the chain with head `prev` (`link`), then the anchor
 /// (`anchor_check`). `Ok((head, hit))`: the new head and whether the anchored entry was seen.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r == step_spec(i, *prev, *line, *anchor, hit),
+    ensures
+        match r {
+            Ok((h, seen)) => step_spec(i, *prev, *line, *anchor, hit) == Ok::<(H, bool), ChainError>((*h, seen)),
+            Err(e) => step_spec(i, *prev, *line, *anchor, hit) == Err::<(H, bool), ChainError>(e),
+        },
 ))]
 pub(crate) fn step<'a, H: Digest>(
     i: usize,
@@ -256,6 +263,82 @@ pub(crate) fn check_chain<H: Digest>(
         Some(e) => Err(e),
         None => finish(anchor, hit, i),
     }
+}
+
+/// What the sink reads from one line of the log's tail (after `parse_tail_line` checked the
+/// line's own hash): its `seq`, `prev_hash` and `entry_hash`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) struct Tail<H> {
+    pub seq: u64,
+    pub prev: H,
+    pub hash: H,
+}
+
+/// Why the tail does not give a head to append after.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TailError {
+    /// The first line is not seq 0 on genesis, or the last line does not chain to the one
+    /// before it (a duplicated or spliced tail).
+    Broken,
+    /// The last seq is `u64::MAX`: there is no next seq.
+    Full,
+}
+
+/// The head the sink appends after (`sink::scan_tail`): `(next_seq, last_hash)`. `last`: the last
+/// line (`None`: empty log), `before`: the line before it (`None`: `last` is the only line).
+/// An append writes `seq = next_seq` and `prev_hash = last_hash` (`FileSink::build_line`).
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        match r {
+            Ok((n, h)) => tail_spec(*genesis, *last, *before) == Ok::<(u64, H), TailError>((n, *h)),
+            Err(e) => tail_spec(*genesis, *last, *before) == Err::<(u64, H), TailError>(e),
+        },
+))]
+pub(crate) fn tail_head<'a, H: Digest>(
+    genesis: &'a H,
+    last: &'a Option<Tail<H>>,
+    before: &Option<Tail<H>>,
+) -> Result<(u64, &'a H), TailError> {
+    match last {
+        None => Ok((0, genesis)),
+        Some(t) => {
+            match before {
+                None => {
+                    if t.seq != 0 || !t.prev.same(genesis) {
+                        return Err(TailError::Broken);
+                    }
+                }
+                Some(p) => {
+                    if p.seq == u64::MAX || p.seq + 1 != t.seq || !p.hash.same(&t.prev) {
+                        return Err(TailError::Broken);
+                    }
+                }
+            }
+            if t.seq == u64::MAX {
+                Err(TailError::Full)
+            } else {
+                Ok((t.seq + 1, &t.hash))
+            }
+        }
+    }
+}
+
+/// An append may start only on a sink that is not poisoned (A-ROLLBACK, `FileSink::append_locked`).
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == !poisoned,
+))]
+pub(crate) fn may_append(poisoned: bool) -> bool {
+    !poisoned
+}
+
+/// The poison flag after a failed append: it stays set, and a rollback that failed sets it (the
+/// log may hold the entry whose append reported Err).
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (poisoned || !rolled_back),
+))]
+pub(crate) fn poisoned_after_failure(poisoned: bool, rolled_back: bool) -> bool {
+    poisoned || !rolled_back
 }
 
 impl Digest for String {
@@ -353,6 +436,7 @@ pub(crate) open spec fn linked_from<H>(genesis: H, s: Seq<Line<H>>, i: int) -> b
         &&& #[trigger] s[j].seq == Some(j as usize)
         &&& s[j].prev == Some(head_at(genesis, s, j))
         &&& s[j].stored.is_some()
+        &&& s[j].computed.is_some()
         &&& (s[j].computed == s[j].stored || s[j].legacy_ok)
     }
 }
@@ -378,6 +462,7 @@ pub(crate) proof fn lemma_accepted_is_linked<H>(genesis: H, i: int, hit: bool, s
             &&& #[trigger] s[j].seq == Some(j as usize)
             &&& s[j].prev == Some(head_at(genesis, s, j))
             &&& s[j].stored.is_some()
+            &&& s[j].computed.is_some()
             &&& (s[j].computed == s[j].stored || s[j].legacy_ok)
         } by {
             if j > i {
@@ -406,12 +491,25 @@ pub(crate) proof fn lemma_linked_is_accepted<H>(genesis: H, i: int, s: Seq<Line<
                 &&& #[trigger] s[j].seq == Some(j as usize)
                 &&& s[j].prev == Some(head_at(genesis, s, j))
                 &&& s[j].stored.is_some()
+                &&& s[j].computed.is_some()
                 &&& (s[j].computed == s[j].stored || s[j].legacy_ok)
             } by {
                 assert(s[j].seq == Some(j as usize));
             }
         }
         lemma_linked_is_accepted(genesis, i + 1, s);
+        assert(s[i].prev == Some(head_at(genesis, s, i)));
+        assert(s[i].computed == s[i].stored || s[i].legacy_ok);
+        assert(s[i].stored.is_some());
+        assert(s[i].seq == Some(i as usize));
+        assert(s[i].stored == Some(h));
+        assert(s[i].legacy_ok || s[i].computed == Some(h));
+        assert(link_spec(i as usize, head_at(genesis, s, i), s[i]) == Ok::<(), LinkError>(()));
+        assert(anchor_spec(i as usize, h, None, false) == Ok::<bool, ChainError>(false));
+        assert(step_spec(i as usize, head_at(genesis, s, i), s[i], None, false)
+            == Ok::<(H, bool), ChainError>((h, false)));
+    } else {
+        assert(finish_spec::<H>(None, false, i as usize) == Ok::<usize, ChainError>(i as usize));
     }
 }
 
@@ -433,6 +531,253 @@ pub(crate) proof fn lemma_anchor_present<H>(genesis: H, i: int, hit: bool, s: Se
             assert(a.hash == h);
         } else {
             lemma_anchor_present(genesis, i + 1, hit, s, a);
+        }
+    }
+}
+
+// --- Append: the head the sink appends after, and what an append does to an accepted log ---
+
+/// `tail_head`, as a function.
+pub(crate) open spec fn tail_spec<H>(genesis: H, last: Option<Tail<H>>, before: Option<Tail<H>>)
+    -> Result<(u64, H), TailError>
+{
+    match last {
+        None => Ok((0u64, genesis)),
+        Some(t) => {
+            let chained = match before {
+                None => t.seq == 0 && t.prev == genesis,
+                Some(p) => (p.seq as int) + 1 == (t.seq as int) && p.hash == t.prev,
+            };
+            if !chained {
+                Err(TailError::Broken)
+            } else if t.seq == u64::MAX {
+                Err(TailError::Full)
+            } else {
+                Ok(((t.seq + 1) as u64, t.hash))
+            }
+        }
+    }
+}
+
+/// What the sink reads from a line of a log that verified (`parse_tail_line`).
+pub(crate) open spec fn tail_of<H>(l: Line<H>) -> Tail<H> {
+    Tail { seq: l.seq.unwrap() as u64, prev: l.prev.unwrap(), hash: l.stored.unwrap() }
+}
+
+pub(crate) open spec fn last_of<H>(s: Seq<Line<H>>) -> Option<Tail<H>> {
+    if s.len() == 0 { None } else { Some(tail_of(s[s.len() - 1])) }
+}
+
+pub(crate) open spec fn before_of<H>(s: Seq<Line<H>>) -> Option<Tail<H>> {
+    if s.len() < 2 { None } else { Some(tail_of(s[s.len() - 2])) }
+}
+
+/// On a log the verifier accepts, the sink's head is the verifier's: the next seq is the number
+/// of entries and the last hash is the head of the chain. So an append writes exactly the entry
+/// that `Audit.mk` builds (seq = length, prev_hash = head).
+pub(crate) proof fn lemma_tail_is_head<H>(genesis: H, s: Seq<Line<H>>)
+    requires
+        linked_from(genesis, s, 0),
+        s.len() < u64::MAX,
+        s.len() <= usize::MAX,
+    ensures
+        tail_spec(genesis, last_of(s), before_of(s))
+            == Ok::<(u64, H), TailError>((s.len() as u64, head_at(genesis, s, s.len() as int))),
+{
+    let n = s.len() as int;
+    if n == 1 {
+        assert(s[0].seq == Some(0usize));
+        assert(head_at(genesis, s, 0) == genesis);
+        assert(head_at(genesis, s, 1) == s[0].stored.unwrap());
+    } else if n >= 2 {
+        assert(s[n - 1].seq == Some((n - 1) as usize));
+        assert(s[n - 2].seq == Some((n - 2) as usize));
+        assert(head_at(genesis, s, n - 1) == s[n - 2].stored.unwrap());
+        assert(head_at(genesis, s, n) == s[n - 1].stored.unwrap());
+    }
+}
+
+/// The heads of a log and of the log with one more line agree up to the old length.
+pub(crate) proof fn lemma_head_at_push<H>(genesis: H, s: Seq<Line<H>>, l: Line<H>, j: int)
+    requires
+        0 <= j <= s.len(),
+    ensures
+        head_at(genesis, s.push(l), j) == head_at(genesis, s, j),
+    decreases j,
+{
+    if j > 0 {
+        assert(s.push(l)[j - 1] == s[j - 1]);
+        lemma_head_at_push(genesis, s, l, j - 1);
+    }
+}
+
+/// The well-formed line an append adds after `n` entries with head `head` (strict mode).
+pub(crate) open spec fn appended<H>(n: int, head: H, l: Line<H>) -> bool {
+    &&& l.seq == Some(n as usize)
+    &&& l.prev == Some(head)
+    &&& l.stored.is_some()
+    &&& l.computed == l.stored
+}
+
+proof fn lemma_run_push<H>(genesis: H, s: Seq<Line<H>>, l: Line<H>, anchor: Option<Anchor<H>>, i: int, hit: bool)
+    requires
+        0 <= i <= s.len(),
+        s.len() + 1 <= usize::MAX,
+        run_spec(head_at(genesis, s, i), i, hit, s, anchor) == Ok::<usize, ChainError>(s.len() as usize),
+        anchor matches Some(a) ==> (hit <==> (a.seq as int) < i),
+        appended(s.len() as int, head_at(genesis, s, s.len() as int), l),
+    ensures
+        run_spec(head_at(genesis, s, i), i, hit, s.push(l), anchor) == Ok::<usize, ChainError>((s.len() + 1) as usize),
+    decreases s.len() - i,
+{
+    let t = s.push(l);
+    let n = s.len() as int;
+    if i < n {
+        assert(t[i] == s[i]);
+        let h = s[i].stored.unwrap();
+        assert(head_at(genesis, s, i + 1) == h);
+        let seen = match anchor { Some(a) => if a.seq == i as usize { true } else { hit }, None => hit };
+        lemma_run_push(genesis, s, l, anchor, i + 1, seen);
+    } else {
+        let h = l.stored.unwrap();
+        assert(t[n] == l);
+        assert(link_spec(n as usize, head_at(genesis, s, n), l) == Ok::<(), LinkError>(()));
+        match anchor {
+            Some(a) => {
+                assert(hit);
+                assert(anchor_spec(n as usize, h, anchor, hit) == Ok::<bool, ChainError>(true));
+            }
+            None => {}
+        }
+        assert(run_spec(h, n + 1, hit, t, anchor) == finish_spec(anchor, hit, (n + 1) as usize));
+    }
+}
+
+/// APPEND PRESERVES THE INVARIANT: if the verifier accepts a log (anchored or not), it accepts the
+/// log with the entry an append writes (seq = length, prev_hash = head, entry_hash = hash of its
+/// fields), and the new head is that entry's hash.
+pub(crate) proof fn lemma_append_preserves<H>(genesis: H, s: Seq<Line<H>>, l: Line<H>, anchor: Option<Anchor<H>>)
+    requires
+        s.len() + 1 <= usize::MAX,
+        run_spec(genesis, 0, false, s, anchor).is_ok(),
+        appended(s.len() as int, head_at(genesis, s, s.len() as int), l),
+    ensures
+        run_spec(genesis, 0, false, s.push(l), anchor) == Ok::<usize, ChainError>((s.len() + 1) as usize),
+        head_at(genesis, s.push(l), s.len() + 1int) == l.stored.unwrap(),
+{
+    assert(head_at(genesis, s, 0) == genesis);
+    lemma_accepted_is_linked(genesis, 0, false, s, anchor);
+    lemma_run_push(genesis, s, l, anchor, 0, false);
+    assert(head_at(genesis, s.push(l), 0) == genesis);
+    assert(s.push(l)[s.len() as int] == l);
+}
+
+/// NO REORDERING: in two accepted logs a line can only sit at one index (its seq). So an accepted
+/// log is never a different arrangement of another accepted log's lines.
+pub(crate) proof fn lemma_reorder_rejected<H>(genesis: H, s: Seq<Line<H>>, t: Seq<Line<H>>,
+    a1: Option<Anchor<H>>, a2: Option<Anchor<H>>, j: int, k: int)
+    requires
+        s.len() <= usize::MAX,
+        t.len() <= usize::MAX,
+        run_spec(genesis, 0, false, s, a1).is_ok(),
+        run_spec(genesis, 0, false, t, a2).is_ok(),
+        0 <= j < t.len(),
+        0 <= k < s.len(),
+        t[j] == s[k],
+    ensures
+        j == k,
+{
+    assert(head_at(genesis, s, 0) == genesis);
+    assert(head_at(genesis, t, 0) == genesis);
+    lemma_accepted_is_linked(genesis, 0, false, s, a1);
+    lemma_accepted_is_linked(genesis, 0, false, t, a2);
+    assert(t[j].seq == Some(j as usize));
+    assert(s[k].seq == Some(k as usize));
+}
+
+/// NO TRUNCATION PAST THE ANCHOR: a log accepted against the anchor (seq k, hash h) has more
+/// than k entries and entry k carries h. (`lemma_anchor_present` from the start of the walk.)
+pub(crate) proof fn lemma_truncation_rejected<H>(genesis: H, s: Seq<Line<H>>, a: Anchor<H>)
+    requires
+        s.len() <= usize::MAX,
+        run_spec(genesis, 0, false, s, Some(a)).is_ok(),
+    ensures
+        (a.seq as int) < s.len(),
+        s[a.seq as int].stored == Some(a.hash),
+{
+    assert(head_at(genesis, s, 0) == genesis);
+    lemma_anchor_present(genesis, 0, false, s, a);
+}
+
+// --- Rollback poisoning (A-ROLLBACK): a sink whose rollback failed accepts no further append ---
+
+/// The I/O outcome of one append the sink attempts.
+pub(crate) enum Io {
+    /// written, synced and anchored: the append reports Ok
+    Written,
+    /// failed, and the rollback restored the log
+    FailedRolledBack,
+    /// failed, and the rollback failed: the entry may remain in the log
+    FailedNotRolledBack,
+}
+
+/// One append on a sink with poison flag `p`, by `may_append` and `poisoned_after_failure`:
+/// (reported Ok, the entry may remain in the log, new poison flag).
+pub(crate) open spec fn attempt_spec(p: bool, io: Io) -> (bool, bool, bool) {
+    if !p {
+        match io {
+            Io::Written => (true, true, p),
+            Io::FailedRolledBack => (false, false, p || !true),
+            Io::FailedNotRolledBack => (false, true, p || !false),
+        }
+    } else {
+        (false, false, p)
+    }
+}
+
+/// A run of attempts: (appends reported Ok, entries that may remain, final poison flag).
+pub(crate) open spec fn attempts_spec(p: bool, ios: Seq<Io>) -> (nat, nat, bool)
+    decreases ios.len(),
+{
+    if ios.len() == 0 {
+        (0, 0, p)
+    } else {
+        let (ok, left, p1) = attempt_spec(p, ios[0]);
+        let (oks, lefts, pn) = attempts_spec(p1, ios.subrange(1, ios.len() as int));
+        ((if ok { 1nat } else { 0nat }) + oks, (if left { 1nat } else { 0nat }) + lefts, pn)
+    }
+}
+
+/// POISONED IS FINAL: once poisoned, no later append reports Ok or writes, whatever the I/O does.
+pub(crate) proof fn lemma_poison_final(ios: Seq<Io>)
+    ensures
+        attempts_spec(true, ios) == (0nat, 0nat, true),
+    decreases ios.len(),
+{
+    if ios.len() > 0 {
+        lemma_poison_final(ios.subrange(1, ios.len() as int));
+    }
+}
+
+/// "Err means no entry", up to one: from a fresh sink, the entries in the log are exactly the
+/// appends reported Ok while not poisoned, plus at most ONE entry whose append reported Err (the
+/// one whose rollback failed, which poisons the sink).
+pub(crate) proof fn lemma_at_most_one_orphan(p: bool, ios: Seq<Io>)
+    ensures
+        ({
+            let (ok, left, pn) = attempts_spec(p, ios);
+            &&& left <= ok + (if p { 0nat } else { 1nat })
+            &&& (!pn ==> left == ok)
+            &&& (p ==> pn)
+        }),
+    decreases ios.len(),
+{
+    if ios.len() > 0 {
+        let rest = ios.subrange(1, ios.len() as int);
+        let (ok1, left1, p1) = attempt_spec(p, ios[0]);
+        lemma_at_most_one_orphan(p1, rest);
+        if p1 && !p {
+            lemma_poison_final(rest);
         }
     }
 }
