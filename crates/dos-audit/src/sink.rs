@@ -198,7 +198,7 @@ fn head_state(
 }
 
 /// `(seq, prev_hash, entry_hash)` of one log line, after checking its own hash.
-pub(crate) fn parse_tail_line(line: &[u8]) -> Result<Tail<String>, StoreError> {
+fn parse_tail_line(line: &[u8]) -> Result<Tail<String>, StoreError> {
     let Value::Object(m) = canon::parse_strict(line).map_err(|_| StoreError::Unavailable)? else {
         return Err(StoreError::Unavailable);
     };

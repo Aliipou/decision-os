@@ -1,6 +1,6 @@
 083e38830a57a0732c53087627df7ffb81cfcc0a crates/dos-audit/src/chain.rs
-76528df06fa25e06f0f729e41059e2bfa5c20951 crates/dos-audit/src/sink.rs
+6b659b1627deb7d1f45d4dae49530705c2c5b047 crates/dos-audit/src/sink.rs
 f735acd0f51fc7ca23cfef78042f34dba8096f8e crates/dos-audit/src/verify.rs
 2c0f9e9802286df8288feffec4315ab12852147d crates/dos-audit/src/entry.rs
-26b3a0f4d192a94825dfac255de90ba14b1c7bd7 crates/dos-audit/src/kani_proofs.rs
+bb26d82950d7fa7a554cd8bdbba84ab65012bcc2 crates/dos-audit/src/kani_proofs.rs
 4728f3e863ca740ee12846c6f6c3b6e4bc40e840 formal/refine/audit/AuditRefine.lean

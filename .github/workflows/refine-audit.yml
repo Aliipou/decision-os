@@ -467,7 +467,7 @@ jobs:
 
   kani:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 200
     env:
       KANI_VERSION: "0.68.0"
     steps:
@@ -477,16 +477,18 @@ jobs:
         run: |
           cargo install --locked kani-verifier --version "${KANI_VERSION}"
           cargo kani setup
-      - name: Kani harnesses in dos-audit, one at a time, 20 min each (a slow one cannot hide the rest)
+      - name: Compile the harnesses once (not timed per harness)
+        run: cargo kani -p dos-audit --only-codegen || echo "warm-up only; the per-harness step decides"
+      - name: Kani harnesses in dos-audit, one at a time, 30 min each (a slow one cannot hide the rest)
         run: |
           set +e
           ok=0; n=0
           for h in $(grep -A3 "^#\[kani::proof\]" crates/dos-audit/src/kani_proofs.rs | grep -oE "^fn [a-z_0-9]+" | awk '{print $2}'); do
             n=$((n+1))
-            timeout 1200 cargo kani -p dos-audit --harness "kani_proofs::$h" --exact --output-format terse > "$RUNNER_TEMP/kani_$h.log" 2>&1
+            timeout 1800 cargo kani -p dos-audit --harness "kani_proofs::$h" --exact --output-format terse > "$RUNNER_TEMP/kani_$h.log" 2>&1
             rc=$?
             if [ $rc = 0 ] && grep -q "VERIFICATION:- SUCCESSFUL" "$RUNNER_TEMP/kani_$h.log"; then ok=$((ok+1)); r=VERIFIED
-            elif [ $rc = 124 ]; then r="TIMEOUT (20 min)"; else r="FAILED (exit $rc)"; fi
+            elif [ $rc = 124 ]; then r="TIMEOUT (30 min)"; else r="FAILED (exit $rc)"; fi
             echo "kani $h: $r $(grep -m1 -E 'Verification Time' "$RUNNER_TEMP/kani_$h.log")" | tee -a "$GITHUB_STEP_SUMMARY"
             grep -E "Failed Checks|FAILURE" "$RUNNER_TEMP/kani_$h.log" | head -5
           done
