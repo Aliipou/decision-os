@@ -3,6 +3,13 @@ name: dos-cell
 # The cell's shell (src/main.rs) is Unix-only, so its lints and tests/shell.rs only mean
 # something on Linux. Runs as an ordinary user: no root, no bubblewrap (room/test.sh is separate).
 on:
+  # push too: a PR with merge conflicts gets no pull_request runs.
+  push:
+    branches: ["proof/**"]
+    paths:
+      - "crates/dos-cell/**"
+      - ".github/workflows/dos-cell.yml"
+      - "Cargo.lock"
   pull_request:
     paths:
       - "crates/dos-cell/**"
