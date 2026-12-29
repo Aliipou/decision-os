@@ -4,6 +4,7 @@
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use dos_core::canon::{self, Value};
 use dos_core::sign::{Domain, Kid, Signature, SigningKey, VerifyingKey, hex_encode};
@@ -40,6 +41,10 @@ pub trait Anchor: Send + Sync {
 pub struct FileAnchor {
     path: PathBuf,
     key: SigningKey,
+    /// The exact file bytes this anchor last wrote or verified, and the head they hold.
+    /// `latest` still reads the file every time; it skips parsing and the signature check
+    /// only when the bytes are identical, so any change to the file is checked in full.
+    seen: Mutex<Option<(Vec<u8>, Head)>>,
 }
 
 impl FileAnchor {
@@ -47,6 +52,7 @@ impl FileAnchor {
         FileAnchor {
             path: path.into(),
             key,
+            seen: Mutex::new(None),
         }
     }
 }
@@ -70,10 +76,30 @@ impl KeyStore for OneKey {
 
 impl Anchor for FileAnchor {
     fn latest(&self) -> Result<Option<Head>, StoreError> {
+        let mut seen = self.seen.lock().map_err(|_| StoreError::Unavailable)?;
+        let bytes = match fs::read(&self.path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                *seen = None;
+                return Ok(None);
+            }
+            Err(_) => {
+                *seen = None;
+                return Err(StoreError::Unavailable);
+            }
+        };
+        if let Some((b, head)) = seen.as_ref()
+            && *b == bytes
+        {
+            return Ok(Some(head.clone()));
+        }
+        *seen = None;
         let vk = self.key.verifying_key();
         let keys = OneKey(self.key.kid().to_hex(), vk.to_bytes());
         // A present but unreadable, unsigned or foreign anchor is an error, not "none".
-        read_anchor_file(&self.path, &keys, 0).map_err(|_| StoreError::Unavailable)
+        let head = parse_anchor(&bytes, &keys, 0).map_err(|_| StoreError::Unavailable)?;
+        *seen = Some((bytes, head.clone()));
+        Ok(Some(head))
     }
 
     fn publish(&self, head: &Head) -> Result<(), StoreError> {
@@ -93,14 +119,22 @@ impl Anchor for FileAnchor {
         let mut tmp = self.path.clone().into_os_string();
         tmp.push(".tmp");
         let tmp = PathBuf::from(tmp);
+        let mut bytes = line;
+        bytes.push(b'\n');
+        // Forget the cached bytes first: if anything below fails, the next `latest` checks
+        // whatever the file then holds in full.
+        let mut seen = self.seen.lock().map_err(|_| StoreError::Unavailable)?;
+        *seen = None;
         let write = || -> std::io::Result<()> {
             let mut f = fs::File::create(&tmp)?;
-            f.write_all(&line)?;
-            f.write_all(b"\n")?;
-            f.sync_all()?;
+            f.write_all(&bytes)?;
+            // fdatasync: data and length of the new file are durable before the rename.
+            f.sync_data()?;
             fs::rename(&tmp, &self.path)
         };
-        write().map_err(|_| StoreError::Unavailable)
+        write().map_err(|_| StoreError::Unavailable)?;
+        *seen = Some((bytes, head.clone()));
+        Ok(())
     }
 }
 

@@ -20,6 +20,7 @@ use crate::verify::{VerifyOptions, verify_bytes};
 pub const MAX_ENTRY_BYTES: usize = 1 << 20;
 
 /// The head of the log as read from disk.
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct State {
     next_seq: u64,
     last_hash: String,
@@ -34,7 +35,48 @@ pub struct FileSink {
     /// Allow the first append to a non-empty log that has no anchor yet (an oracle log).
     adopt_unanchored: bool,
     /// Serializes appends within the process; the file lock does it across processes.
-    state: Mutex<()>,
+    /// Holds what this sink last wrote ([`Tail`]), so an append to a log that is exactly as
+    /// this sink left it skips re-reading and re-parsing the tail.
+    state: Mutex<Option<Tail>>,
+}
+
+/// The end of the log as this sink last wrote it: the log length, the bytes of the last two
+/// lines (only one for a one-line log), and the head they give. `scan_tail` reads nothing
+/// but those lines, so when the same bytes stand at the same place, preceded by a newline
+/// or the start of the file, it would return exactly `state`. Anything else (a rename over
+/// the log, a rewrite of the same length, a truncation, another writer's append) misses and
+/// the tail is read from disk as before.
+struct Tail {
+    len: u64,
+    bytes: Vec<u8>,
+    state: State,
+}
+
+/// The head `scan_tail` would return for the log behind `f` (of length `len`), if the log
+/// still ends with the bytes this sink cached; `None` (read the disk) otherwise.
+fn cached_state(f: &mut File, len: u64, tail: Option<Tail>) -> Option<State> {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    let t = tail?;
+    if t.len != len {
+        return None;
+    }
+    let from = len.checked_sub(t.bytes.len() as u64)?;
+    // One byte more in front: the cached lines must start a line.
+    let (start, lead) = if from > 0 { (from - 1, 1) } else { (0, 0) };
+    let mut buf = vec![0u8; t.bytes.len() + lead];
+    f.seek(SeekFrom::Start(start)).ok()?;
+    f.read_exact(&mut buf).ok()?;
+    let (head, rest) = buf.split_at(lead);
+    (head.iter().all(|b| *b == b'\n') && rest == t.bytes.as_slice()).then_some(t.state)
+}
+
+/// The last line of `tail` (bytes ending in a newline), newline included; empty if none.
+fn last_line(tail: &[u8]) -> &[u8] {
+    let Some(body) = tail.strip_suffix(b"\n") else {
+        return &[];
+    };
+    let start = body.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+    tail.get(start..).unwrap_or(&[])
 }
 
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
@@ -95,7 +137,7 @@ impl FileSink {
             key: SigningKey::from_bytes(secret),
             anchor,
             adopt_unanchored: false,
-            state: Mutex::new(()),
+            state: Mutex::new(None),
         })
     }
 
@@ -104,7 +146,8 @@ impl FileSink {
     /// acknowledged to a caller. Returns the number of bytes removed. Any other damage is
     /// left alone, and appends keep refusing it.
     pub fn repair_torn_tail(&self) -> Result<u64, StoreError> {
-        self.locked(|| {
+        self.locked(|cache| {
+            *cache = None;
             let bytes = fs::read(&self.path).map_err(|_| StoreError::Unavailable)?;
             if bytes.is_empty() || bytes.last() == Some(&b'\n') {
                 return Ok(0);
@@ -116,7 +159,8 @@ impl FileSink {
                 .map_err(|_| StoreError::Unavailable)?;
             f.set_len(keep as u64)
                 .map_err(|_| StoreError::Unavailable)?;
-            f.sync_all().map_err(|_| StoreError::Unavailable)?;
+            // fdatasync persists the new length (metadata needed to read the file back).
+            f.sync_data().map_err(|_| StoreError::Unavailable)?;
             Ok((bytes.len() - keep) as u64)
         })
     }
@@ -124,7 +168,7 @@ impl FileSink {
     /// Current head from disk, `None` for an empty log. Errors if the tail is corrupt.
     pub fn head(&self) -> Result<Option<Head>, StoreError> {
         // Under the lock, so a concurrent append is never seen half written.
-        self.locked(|| {
+        self.locked(|_| {
             let mut f = File::open(&self.path).map_err(|_| StoreError::Unavailable)?;
             let len = f.metadata().map_err(|_| StoreError::Unavailable)?.len();
             let tail = read_tail(&mut f, len).map_err(|_| StoreError::Unavailable)?;
@@ -226,24 +270,37 @@ impl FileSink {
         Ok((line, hash))
     }
 
-    /// Runs `f` holding the in-process mutex and the cross-process file lock.
-    fn locked<T>(&self, f: impl FnOnce() -> Result<T, StoreError>) -> Result<T, StoreError> {
-        let _guard = self.state.lock().map_err(|_| StoreError::Unavailable)?;
-        if let Some(dir) = self
-            .lock_path
-            .parent()
-            .filter(|d| !d.as_os_str().is_empty())
-        {
-            fs::create_dir_all(dir).map_err(|_| StoreError::Unavailable)?;
-        }
-        let lock = File::options()
-            .create(true)
-            .write(true)
-            .truncate(false)
-            .open(&self.lock_path)
-            .map_err(|_| StoreError::Unavailable)?;
+    /// Runs `f` holding the in-process mutex and the cross-process file lock; `f` gets the
+    /// cached tail, which it must clear or renew.
+    fn locked<T>(
+        &self,
+        f: impl FnOnce(&mut Option<Tail>) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        let mut guard = self.state.lock().map_err(|_| StoreError::Unavailable)?;
+        let open = || {
+            File::options()
+                .create(true)
+                .write(true)
+                .truncate(false)
+                .open(&self.lock_path)
+        };
+        // The lock directory is created only when the lock file cannot be opened, not on
+        // every append.
+        let lock = match open() {
+            Ok(l) => l,
+            Err(_) => {
+                if let Some(dir) = self
+                    .lock_path
+                    .parent()
+                    .filter(|d| !d.as_os_str().is_empty())
+                {
+                    fs::create_dir_all(dir).map_err(|_| StoreError::Unavailable)?;
+                }
+                open().map_err(|_| StoreError::Unavailable)?
+            }
+        };
         lock.lock().map_err(|_| StoreError::Unavailable)?;
-        let result = f();
+        let result = f(&mut guard);
         let _ = lock.unlock();
         result
     }
@@ -297,7 +354,7 @@ impl FileSink {
         if entry_jcs.len() > MAX_ENTRY_BYTES {
             return Err(StoreError::InvalidInput);
         }
-        self.locked(|| {
+        self.locked(|cache| {
             use std::io::{Seek as _, SeekFrom};
             // Not opened in append mode: a failed append is rolled back with `set_len`.
             let mut f = OpenOptions::new()
@@ -306,11 +363,23 @@ impl FileSink {
                 .open(&self.path)
                 .map_err(|_| StoreError::Unavailable)?;
             let len = f.metadata().map_err(|_| StoreError::Unavailable)?.len();
-            // Always re-read the tail: a cached head could be stale, or the file swapped
-            // for another of the same length.
-            let tail = read_tail(&mut f, len).map_err(|_| StoreError::Unavailable)?;
-            let st = scan_tail(&tail)?;
+            // The disk decides, not a cache: the cached head is used only if the log still
+            // ends with the exact bytes this sink wrote (see `Tail`); a swap, rewrite or
+            // truncation misses and the tail is read and checked as before. The cache is
+            // taken out here and put back only after a successful append.
+            let cached = cache.take();
+            let prev_line = cached.as_ref().map(|t| last_line(&t.bytes).to_vec());
+            let (st, prev_line) = match cached_state(&mut f, len, cached) {
+                Some(st) => (st, prev_line.unwrap_or_default()),
+                None => {
+                    let tail = read_tail(&mut f, len).map_err(|_| StoreError::Unavailable)?;
+                    let st = scan_tail(&tail)?;
+                    (st, last_line(&tail).to_vec())
+                }
+            };
             self.check_against_anchor(&st)?;
+            // Checked before anything is written: an append that returns Err wrote nothing.
+            let next_seq = st.next_seq.checked_add(1).ok_or(StoreError::Unavailable)?;
             let (line, hash) = self.build_line(entry_jcs, &st)?;
             let receipt = AuditReceipt {
                 seq: st.next_seq,
@@ -320,7 +389,9 @@ impl FileSink {
                 f.seek(SeekFrom::Start(len))
                     .map_err(|_| StoreError::Unavailable)?;
                 f.write_all(&line).map_err(|_| StoreError::Unavailable)?;
-                f.sync_all().map_err(|_| StoreError::Unavailable)?;
+                // fdatasync: the data and the new length are durable; only timestamps are
+                // left to the next metadata flush (POSIX synchronized I/O data integrity).
+                f.sync_data().map_err(|_| StoreError::Unavailable)?;
                 // Publish under the lock so heads reach the anchor in order.
                 if let Some(a) = &self.anchor {
                     a.publish(&Head {
@@ -333,8 +404,20 @@ impl FileSink {
             if let Err(e) = written {
                 // Err must mean "no entry": take back what was written (best effort).
                 let _ = f.set_len(len);
-                let _ = f.sync_all();
+                let _ = f.sync_data();
                 return Err(e);
+            }
+            if let Some(new_len) = len.checked_add(line.len() as u64) {
+                let mut bytes = prev_line;
+                bytes.extend_from_slice(&line);
+                *cache = Some(Tail {
+                    len: new_len,
+                    bytes,
+                    state: State {
+                        next_seq,
+                        last_hash: receipt.entry_hash.clone(),
+                    },
+                });
             }
             Ok(receipt)
         })
