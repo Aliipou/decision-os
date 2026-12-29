@@ -5,6 +5,7 @@
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::{VerifyOptions, verify_file, verify_file_with_anchor_file};
 use dos_core::sign::VerifyingKey;
@@ -13,8 +14,21 @@ use dos_core::store::{KeyStore, StoreError};
 struct Keys(Vec<(String, [u8; 32])>);
 
 impl KeyStore for Keys {
+    // Expiry is not represented, so the clock cannot be enforced here.
     fn verifying_key(&self, kid: &str, _now: i64) -> Result<Option<[u8; 32]>, StoreError> {
         Ok(self.0.iter().find(|(k, _)| k == kid).map(|(_, v)| *v))
+    }
+}
+
+/// Host clock in unix milliseconds. A clock before the epoch is negative, never substituted
+/// with zero: this argument means "verify now".
+fn unix_now_ms() -> i64 {
+    match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(d) => i64::try_from(d.as_millis()).unwrap_or(i64::MAX),
+        Err(e) => match i64::try_from(e.duration().as_millis()) {
+            Ok(ms) => ms.saturating_neg(),
+            Err(_) => i64::MIN,
+        },
     }
 }
 
@@ -71,7 +85,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> ExitCode {
     }
     let opts = VerifyOptions {
         keys: &keys,
-        now_unix_ms: 0,
+        now_unix_ms: unix_now_ms(),
         python_compat: compat,
         anchor: None,
     };

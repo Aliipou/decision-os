@@ -12,6 +12,7 @@ Vector input:  {shape, stream, body | body_b64, content_encoding?, model?, decis
   decisions: {tool: {"allow": true} | {"deny": reason} | {"output": {...}}};
   a tool not listed is denied with reason "no decision in vector".
 Vector expected: {"ok": {"body": <client bytes as text>, "calls": [[tool, args], ...]}}
+  (an oracle answer whose bytes are not UTF-8 has "body_b64" instead of "body")
   or {"error": "unsupported_encoding" | "unparseable_body" | "malformed_stream"}.
 `expected` is what the spec requires (design/llm.md). Where the oracle differs on
 purpose, `oracle_expected` holds what the oracle does.
@@ -113,7 +114,11 @@ def run_oracle(case):
             out = b"".join(chunks)
     except Exception as exc:  # the oracle crashed: the client gets no response
         return {"error": "oracle_exception", "detail": type(exc).__name__}
-    return {"ok": {"body": out.decode("utf-8"), "calls": gw.calls}}
+    try:
+        body = {"body": out.decode("utf-8")}
+    except UnicodeDecodeError:  # the oracle relayed bytes that are not UTF-8
+        body = {"body_b64": base64.b64encode(out).decode()}
+    return {"ok": {**body, "calls": gw.calls}}
 
 
 # ------------------------------------------------------------------ fixtures
@@ -364,6 +369,11 @@ CASES = [
      b'[{"type":"function_call","id":"fc1","call_id":"c1","name":"delete_repo","arguments":"{\\"repo\\":\\"a\\"}"}]}}\n\n',
      POLICY, {"rust_body": True},
      "red team: a call present only in response.completed is relayed ungated by the oracle"),
+    ("chat-stream-invalid-utf8-refused", "chat", True,
+     b'data: {"id":"x","choices":[{"index":0,"delta":{"content":"a\xffb"},"finish_reason":null}]}\n\n'
+     b"data: [DONE]\n\n",
+     POLICY, {"rust": {"error": "malformed_stream"}},
+     "fix/fail-closed-lossy: the oracle decodes SSE lines with errors='replace' and relays the raw bytes; Rust refuses (ESCALATION E-SSE)"),
 ]
 
 
