@@ -1,7 +1,7 @@
 //! Reviewer probe for PR #45 (A-ROLLBACK). Windows only: a helper process that memory-maps
 //! the log makes the sink's `set_len` rollback fail with ERROR_USER_MAPPED_FILE, so the
 //! rollback fails for real, without the crate's cfg(test) seam (and without unsafe code,
-//! which the workspace forbids).
+//! which the workspace forbids). The helper is `python` (override with RV_PY).
 //!
 //! RV45-1: the poison is a flag on one `FileSink` value. The PR's own doc says to "check the
 //! log and reopen the sink", but a reopened sink (or another process) sees a valid log that
@@ -22,7 +22,9 @@ use std::sync::Mutex;
 use dos_audit::*;
 use dos_core::store::{AuditSink, StoreError};
 
-const PY: &str = r"C:\Users\admin\AppData\Local\Programs\Python\Python313\python.exe";
+fn py() -> String {
+    std::env::var("RV_PY").unwrap_or_else(|_| "python".to_owned())
+}
 
 /// Publishing starts a helper process that memory-maps the log, then fails the publish.
 struct MapThenFail {
@@ -33,13 +35,13 @@ struct MapThenFail {
 impl Anchor for MapThenFail {
     fn publish(&self, _head: &Head) -> Result<(), StoreError> {
         let code = "import mmap,sys\nf=open(sys.argv[1],'rb')\nm=mmap.mmap(f.fileno(),0,access=mmap.ACCESS_READ)\nprint('ready',flush=True)\nsys.stdin.read()\n";
-        let mut c = Command::new(PY)
+        let mut c = Command::new(py())
             .args(["-c", code])
             .arg(&self.log)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
-            .unwrap();
+            .expect("python helper (set RV_PY)");
         let mut line = String::new();
         BufReader::new(c.stdout.as_mut().unwrap())
             .read_line(&mut line)
