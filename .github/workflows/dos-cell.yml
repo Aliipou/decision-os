@@ -30,4 +30,4 @@ jobs:
       - name: Clippy (warnings are errors)
         run: cargo clippy -p dos-cell --all-targets --locked -- -D warnings
       - name: Tests (lib, Lean table, setup, shell)
-        run: cargo test -p dos-cell --locked -- --test-threads=4
+        run: cargo test -p dos-cell --locked --no-fail-fast -- --test-threads=4
