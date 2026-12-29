@@ -6,7 +6,8 @@ name: conformance
 # unsupported case in a required area fails the job.
 on:
   push:
-    branches: [main]
+    # rust/integrate is the integration line (PR #2): merges into it are checked too.
+    branches: [main, rust/integrate]
   pull_request:
   workflow_dispatch:
 

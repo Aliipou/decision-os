@@ -6,7 +6,8 @@ name: gate-user
 # secret or open tunnel fails the job. See docs/gate-setup.md.
 on:
   push:
-    branches: [main, task/gate-user]
+    # rust/integrate is the integration line (PR #2): merges into it are checked too.
+    branches: [main, rust/integrate, task/gate-user]
   pull_request:
     paths:
       - deploy/**
