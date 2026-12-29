@@ -80,3 +80,32 @@ jobs:
         run: python3 formal/stack/mutants.py run formal/stack/Stack.lean "$RUNNER_TEMP/mut"
       - name: Gate self-test (rejects a sorry'd theorem and a dropped theorem)
         run: bash formal/stack/selftest.sh
+
+  # rt/f1-stack red-team rounds 1-8 (formal/stack/redteam/*.lean.in): every original counterexample
+  # still proves against the exact formal/stack revision it attacked (targets.txt), under the same
+  # axiom gate. Their refutations against the current model are Regressions.lean (job above).
+  # Lean 4.37.0 is the toolchain the red-team files name in their build headers.
+  redteam-history:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      LEAN_VERSION: "4.37.0"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0   # the target revisions are read with git show
+      - name: Install Lean
+        run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+            | sh -s -- -y --default-toolchain "leanprover/lean4:v${LEAN_VERSION}"
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Lean version is the pinned one
+        run: lean --version | tee /dev/stderr | grep -q "version ${LEAN_VERSION}"
+      - name: No sorry or admit in the red-team sources
+        run: |
+          if grep -rnE '\b(sorry|admit)\b' formal/stack/redteam; then
+            echo "formal/stack/redteam contains sorry or admit" >&2
+            exit 1
+          fi
+      - name: Every red-team round proves against its target revision
+        run: bash formal/stack/redteam/check.sh

@@ -1,0 +1,13 @@
+# Red-team rounds of formal/stack (branch rt/f1-stack, b01ec6f), each pinned to the formal/stack
+# revision it attacked. Columns: <file> <target commit> <formal/ modules it imports, in order>.
+# The target commit is the one the round's header names (round 1: a1e2ca0, the parent of b1ed8a5).
+# The module sources at that commit are byte-identical to the ones the red-team compiled. Every
+# target is an ancestor of rust/integrate (merged with #48), so CI reads them with `git show`.
+RedTeam.lean.in   a1e2ca0 stack/Stack.lean pep/Pep.lean
+RedTeam2.lean.in  41578fc stack/Stack.lean
+RedTeam3.lean.in  3b51c76 stack/Stack.lean
+RedTeam4.lean.in  4413809 stack/Stack.lean
+RedTeam5.lean.in  0eeb3eb stack/Stack.lean
+RedTeam6.lean.in  8c892bb stack/Stack.lean
+RedTeam7.lean.in  89f93e7 audit/Audit.lean stack/Stack.lean
+RedTeam8.lean.in  42231f0 stack/Stack.lean
