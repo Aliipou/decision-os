@@ -18,14 +18,14 @@ use dos_exec::{CallRequest, DecisionEngine, Verdict as Policy};
 use dos_gateway::trusted::{TrustedPath, kernel_dir};
 use dos_gateway::{PolicyEngine, open_audit};
 use dos_kernel::Target;
-use dos_store::MemorySpentStore;
+use dos_store::SqliteSpentStore;
 use serde_json::{Map, Value, json};
 
 const POLICY: &str = "profile = \"open\"\n\n[[rule]]\ntool = \"write_file\"\ndecision = \"ask\"\n";
 
 /// A spent store whose durable mark is fixed (`None`: no mark).
 struct Marked {
-    inner: MemorySpentStore,
+    inner: SqliteSpentStore,
     mark: Option<i64>,
 }
 
@@ -67,11 +67,13 @@ fn root(name: &str) -> PathBuf {
 /// A trusted path over a store with durable mark `mark`, accepting approvals from
 /// `<root>/approvals` for `ttl`.
 fn open(root: &Path, ttl: Duration, mark: Option<i64>) -> TrustedPath {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let audit = root.join("audit.jsonl");
     let sink = open_audit(&audit, &[3u8; 32], Some(&root.join("audit.lock"))).unwrap();
     let e: Arc<dyn DecisionEngine> = Arc::new(PolicyEngine::from_policy_text(POLICY, "p", "t"));
     let store = Marked {
-        inner: MemorySpentStore::single_process_only(),
+        inner: SqliteSpentStore::open(root.join(format!("spent-{n}.sqlite"))).unwrap(),
         mark,
     };
     TrustedPath::open_with_spent_store(&kernel_dir(&audit), Box::new(store), sink, "t", e)

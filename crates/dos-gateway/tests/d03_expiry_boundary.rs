@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use dos_core::store::SpentStore;
 use dos_gateway::trusted::approval_live;
-use dos_store::MemorySpentStore;
+use dos_store::SqliteSpentStore;
 
 #[test]
 fn approval_ledger_is_exclusive_at_expiry_in_milliseconds() {
@@ -49,12 +49,16 @@ fn approval_ledger_is_exclusive_at_expiry_in_milliseconds() {
 
 #[test]
 fn spent_store_mark_is_exclusive_at_expiry() {
-    let s = MemorySpentStore::single_process_only();
+    let dir = std::env::temp_dir().join(format!("dos-d03b-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let s = SqliteSpentStore::open(dir.join("a.sqlite")).unwrap();
     let at = s.try_spend_at("a".repeat(32).as_str(), 1_000, 999).unwrap();
     assert!(at.high_water < 1_000, "live one ms before expiry");
-    let s = MemorySpentStore::single_process_only();
+    let s = SqliteSpentStore::open(dir.join("b.sqlite")).unwrap();
     let at = s
         .try_spend_at("b".repeat(32).as_str(), 1_000, 1_000)
         .unwrap();
     assert!(at.high_water >= 1_000, "expired at the expiry instant");
+    let _ = std::fs::remove_dir_all(&dir);
 }
