@@ -217,20 +217,29 @@ fn header(kind: u8, len: u32) -> Vec<u8> {
     h
 }
 
-/// keyd answered BAD_REQUEST (or closed); it never answered OK.
-fn assert_bad(out: &[u8], what: &str) {
-    if out.is_empty() {
-        return;
-    }
-    match decode_response(out) {
-        Ok(Response::Refused { status, .. }) => assert!(
-            matches!(
-                status,
-                Status::BadRequest | Status::Denied | Status::Deferred
+/// keyd's output is a sequence of well-formed response frames, each refusing (BAD_REQUEST,
+/// DENIED, DEFERRED). A connection is a stream: "valid frame + one more byte" is a valid,
+/// allowed call followed by a short header, and a bit flip inside the arguments can still be
+/// a valid call to the allowed tool. For those (`may_run`), an OK answer is accepted; what
+/// matters is that only the allowed tool ever reaches the upstream (checked on its log).
+fn assert_bad(out: &[u8], what: &str, may_run: bool) {
+    let mut rest = out;
+    while !rest.is_empty() {
+        let mut cur = std::io::Cursor::new(rest);
+        let frame = read_response_frame(&mut cur)
+            .unwrap_or_else(|e| panic!("{what}: unreadable response {e:?} {out:?}"));
+        rest = &rest[frame.len()..];
+        match decode_response(&frame) {
+            Ok(Response::Refused { status, .. }) => assert!(
+                matches!(
+                    status,
+                    Status::BadRequest | Status::Denied | Status::Deferred
+                ),
+                "{what}: {status:?}"
             ),
-            "{what}: {status:?}"
-        ),
-        other => panic!("{what}: {other:?} {out:?}"),
+            Ok(Response::Ok(_)) if may_run => {}
+            other => panic!("{what}: {other:?} {out:?}"),
+        }
     }
 }
 
@@ -316,7 +325,8 @@ fn hostile_frames_are_refused_and_keyd_survives() {
     }
     for (what, bytes) in &corpus {
         let out = fx.raw(bytes);
-        assert_bad(&out, what);
+        let may_run = what.starts_with("bit flip") || what == "trailing";
+        assert_bad(&out, what, may_run);
     }
     // A body that is announced but never sent, and a client that goes silent mid-header.
     {
