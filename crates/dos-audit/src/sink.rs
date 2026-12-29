@@ -710,4 +710,45 @@ mod rollback_tests {
         assert_eq!(r, Err(StoreError::Unavailable));
         assert_eq!(n, 0);
     }
+
+    /// RV45-2 (reviewer's unproven point, reachability): the rollback fails AND the marker
+    /// cannot be written. The sink that saw it refuses, but a second sink opened on the
+    /// same log in this process (the gateway opens two: the trusted path and dos-exec)
+    /// has no marker to see; it must refuse too, not append the retry as a second entry.
+    #[test]
+    fn marker_write_failure_still_refuses_a_second_sink_in_this_process() {
+        let dir = std::env::temp_dir().join(format!(
+            "dos-audit-poison-nomark-2nd-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("audit.log");
+        let fail = Arc::new(AtomicBool::new(true));
+        let sink = FileSink::open_with_anchor(
+            &path,
+            &[9u8; 32],
+            Some(Box::new(FlakyAnchor(fail.clone()))),
+        )
+        .unwrap();
+        seam::FAIL_ROLLBACK.with(|c| c.set(true));
+        seam::FAIL_MARKER.with(|c| c.set(true));
+        let first = sink.append(ENTRY);
+        seam::FAIL_ROLLBACK.with(|c| c.set(false));
+        seam::FAIL_MARKER.with(|c| c.set(false));
+        fail.store(false, Ordering::SeqCst);
+        let second = FileSink::open_with_anchor(
+            &path,
+            &[9u8; 32],
+            Some(Box::new(FlakyAnchor(fail.clone()))),
+        )
+        .unwrap();
+        let retry = second.append(ENTRY);
+        let n = lines(&path);
+        let poisoned = second.is_poisoned();
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(first, Err(StoreError::Unavailable));
+        assert_eq!(retry, Err(StoreError::Unavailable), "second sink appended");
+        assert!(poisoned);
+        assert_eq!(n, 1, "the retry was written as a second entry");
+    }
 }
