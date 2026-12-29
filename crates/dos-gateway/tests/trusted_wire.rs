@@ -159,6 +159,21 @@ fn kinds(log: &[Value]) -> Vec<String> {
         .collect()
 }
 
+/// The trusted-path evidence for a call that ran: an intent with a decision digest, and an
+/// outcome entry that points back at it and records the effect as run.
+fn assert_ran(log: &[Value], tool: &str) {
+    let intent = log
+        .iter()
+        .find(|e| e["kind"] == json!("intent") && e["tool"] == json!(tool))
+        .unwrap_or_else(|| panic!("no intent for {tool}: {log:?}"));
+    assert_eq!(intent["decision_digest"].as_str().map(str::len), Some(64));
+    let outcome = log
+        .iter()
+        .find(|e| e["kind"] == json!("outcome") && e["intent_hash"] == intent["entry_hash"])
+        .unwrap_or_else(|| panic!("no outcome for {tool}: {log:?}"));
+    assert_eq!(outcome["executed"], json!(true));
+}
+
 #[test]
 fn trusted_path_allowed_runs_through_the_pep_denied_never_forwarded() {
     let f = fx("trusted", POLICY);
@@ -212,21 +227,7 @@ fn trusted_path_allowed_runs_through_the_pep_denied_never_forwarded() {
             .is_some_and(|r| r.contains("(unknown argument key)")),
         "{log:?}"
     );
-    let intent_for = |tool: &str| {
-        log.iter()
-            .find(|e| e["kind"] == json!("intent") && e["tool"] == json!(tool))
-            .unwrap_or_else(|| panic!("no intent for {tool}: {log:?}"))
-    };
-    for tool in ["fake/read_file"] {
-        let intent = intent_for(tool);
-        assert_eq!(intent["decision_digest"].as_str().map(str::len), Some(64));
-        // Its outcome entry points back at it and records the effect as run.
-        let outcome = log
-            .iter()
-            .find(|e| e["kind"] == json!("outcome") && e["intent_hash"] == intent["entry_hash"])
-            .unwrap_or_else(|| panic!("no outcome for {tool}: {log:?}"));
-        assert_eq!(outcome["executed"], json!(true));
-    }
+    assert_ran(&log, "fake/read_file");
     let refused = log.iter().find(|e| e["kind"] == json!("refused")).unwrap();
     assert_eq!(refused["code"], json!("malformed_action"));
     assert!(
@@ -237,6 +238,32 @@ fn trusted_path_allowed_runs_through_the_pep_denied_never_forwarded() {
         log.iter()
             .all(|e| e.get("executed") != Some(&json!(true)) || e["kind"] == json!("outcome"))
     );
+
+    // Before E46 the resource read above ran and was checked like read_file. E46 (owner
+    // decision 2026-12-29) keeps a balanced resource read an Ask, so the same evidence for a
+    // resource read that runs on the trusted path is checked here, allowed by an explicit rule.
+    let g = fx(
+        "trusted-resource",
+        &format!("{POLICY}\n[[rule]]\ntool = \"resources/read\"\ndecision = \"allow\"\n"),
+    );
+    let res_replies = g.session(
+        Some(GatePath::Trusted),
+        &[
+            json!({"jsonrpc": "2.0", "id": 4, "method": "resources/read",
+            "params": {"uri": "file:///r"}}),
+        ],
+    );
+    assert!(
+        reply(&res_replies, 4).get("result").is_some(),
+        "{res_replies:?}"
+    );
+    let res_served = g.served();
+    assert!(res_served.contains("file:///r"), "{res_served}");
+    let res_log = g.audit();
+    let mut k = kinds(&res_log);
+    k.sort();
+    assert_eq!(k, ["intent", "outcome"], "{res_log:?}");
+    assert_ran(&res_log, "resource:fake/file:///r");
 }
 
 #[test]
