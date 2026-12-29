@@ -1,0 +1,133 @@
+name: perf-outer
+
+# Interleaved before/after measurements of the model proxy and the MCP proxy, plus a profile.
+# old = merge base with rust/integrate, new = this commit. Same job, same machine, alternating.
+on:
+  push:
+    branches: ["perf/outer-*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: perf-outer-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  bench:
+    name: old/new interleaved (run ${{ matrix.run }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Install the pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Build old and new
+        run: |
+          set -euo pipefail
+          mkdir -p bins out
+          rustc --edition 2024 -O perf/outer/bench.rs -o bins/outer-bench
+          old="$(git merge-base HEAD origin/rust/integrate)"
+          git worktree add --detach "$RUNNER_TEMP/old" "$old"
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/target"
+          (cd "$RUNNER_TEMP/old" && cargo build --release --locked -p dos-cli --bin decision-os)
+          cp "$CARGO_TARGET_DIR/release/decision-os" bins/old
+          cargo build --release --locked -p dos-cli --bin decision-os
+          cp "$CARGO_TARGET_DIR/release/decision-os" bins/new
+          sha256sum bins/*
+          jq -cn --arg old "$old" --arg new "$GITHUB_SHA" --arg run_id "$GITHUB_RUN_ID" \
+            --arg cpu "$(lscpu | sed -n 's/^Model name:[[:space:]]*//p' | head -1)" \
+            --arg nproc "$(nproc)" --arg kernel "$(uname -r)" --arg rustc "$(rustc -V)" \
+            '$ARGS.named' | tee out/env.json
+      - name: Model proxy
+        run: bins/outer-bench model --bin old=bins/old --bin new=bins/new --out out/results.jsonl --dir "$RUNNER_TEMP"
+      - name: MCP proxy
+        if: always()
+        run: bins/outer-bench mcp --bin old=bins/old --bin new=bins/new --out out/results.jsonl --dir "$RUNNER_TEMP"
+      - name: Summary
+        if: always()
+        run: |
+          {
+            jq -r '"\(.cpu), \(.nproc) vCPU, old \(.old[:7]), new \(.new[:7])\n"' out/env.json
+            echo "| scenario | side | n | ttfb p50 / p99 us | total p50 / p99 us | event lag p50 / p99 us | req/s | cpu us/req | peak KB |"
+            echo "|---|---|---|---|---|---|---|---|---|"
+            jq -r 'select(.group=="model") | "| \(.scenario) | \(.side) | \(.n) | \(.ttfb_us_p50) / \(.ttfb_us_p99) | \(.total_us_p50) / \(.total_us_p99) | \(.lag_us_p50) / \(.lag_us_p99) | \(.req_per_s) | \(.cpu_us_per_req) | \(.vmhwm_kb) |"' out/results.jsonl
+            echo
+            echo "| scenario | side | n | p50 / p99 us | mean us | cpu us/req | peak KB |"
+            echo "|---|---|---|---|---|---|---|"
+            jq -r 'select(.group=="mcp") | "| \(.scenario) | \(.side) | \(.n) | \(.us_p50) / \(.us_p99) | \(.us_mean) | \(.cpu_us_per_req) | \(.vmhwm_kb) |"' out/results.jsonl
+          } | tee out/summary.md >> "$GITHUB_STEP_SUMMARY"
+          cat out/summary.md
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: perf-outer-${{ matrix.run }}
+          path: out/
+
+  profile:
+    name: profile of this commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install the pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Build with symbols and frame pointers (fiat backend kept)
+        env:
+          CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+          RUSTFLAGS: --cfg curve25519_dalek_backend="fiat" -C force-frame-pointers=yes
+        run: |
+          mkdir -p bins prof
+          rustc --edition 2024 -O perf/outer/bench.rs -o bins/outer-bench
+          cargo build --release --locked -p dos-cli --bin decision-os
+          cp target/release/decision-os bins/head
+      - name: Tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q strace "linux-tools-$(uname -r)" || sudo apt-get install -y -q strace linux-tools-azure
+          sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+          perf --version
+      - name: CPU samples
+        run: |
+          export ATTACH='perf record -q -e cpu-clock -F 1999 -g -p {pid} -o prof/{name}.data'
+          for s in sse_burst_500ev json_tool; do
+            sudo -E bins/outer-bench model --bin head=bins/head --only "$s" --dir "$RUNNER_TEMP"
+          done
+          for s in relay_64KB tools_list_40 call_denied call_allowed_trusted; do
+            sudo -E bins/outer-bench mcp --bin head=bins/head --only "$s" --dir "$RUNNER_TEMP"
+          done
+          sudo chown -R "$USER" prof
+          for f in prof/*.data; do
+            echo "==== $f self"
+            perf report --stdio --no-children -g none --percent-limit 0.8 -i "$f" 2>/dev/null | grep -v '^#' | grep -v '^$' | head -45
+            echo "==== $f with callees (dos_* and serde)"
+            perf report --stdio --children -g none --percent-limit 0.5 -i "$f" 2>/dev/null | grep -E 'dos_|serde|decision' | head -45
+          done | tee prof/report.txt
+      - name: Where the wall time goes (system calls)
+        if: always()
+        run: |
+          export ATTACH='strace -f -c -w -p {pid} -o prof/{name}.syscalls'
+          sudo -E bins/outer-bench model --bin head=bins/head --only sse_text_50ev_2ms --scale 0.1 --dir "$RUNNER_TEMP"
+          sudo -E bins/outer-bench mcp --bin head=bins/head --only call_ --scale 0.25 --dir "$RUNNER_TEMP"
+          export ATTACH='strace -f -r -s 60 -e trace=network,read,write,close -p {pid} -o prof/{name}.timeline'
+          sudo -E bins/outer-bench model --bin head=bins/head --only sse_text_100ev --scale 0.01 --dir "$RUNNER_TEMP"
+          sudo chown -R "$USER" prof
+          for f in prof/*.syscalls; do echo "==== $f"; head -22 "$f"; done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: perf-outer-profile
+          path: |
+            prof/report.txt
+            prof/*.syscalls
+            prof/*.timeline
