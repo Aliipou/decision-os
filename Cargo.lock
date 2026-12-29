@@ -315,6 +315,7 @@ dependencies = [
 name = "dos-kernel"
 version = "0.1.0"
 dependencies = [
+ "dos-authority",
  "dos-core",
  "dos-pep",
  "proptest",

@@ -183,6 +183,11 @@ impl<'a, K: KeyStore, R: RevocationSource, S: SpentStore, A: AuditSink> Pep<'a, 
         let now = self
             .clock(req.now_unix_ms)
             .map_err(|code| self.refuse(code, req.now_unix_ms, &digests))?;
+        // The revocation epoch before row 21 reads anything (see the re-check below).
+        let epoch_before = self
+            .revocations
+            .revocation_epoch()
+            .map_err(|_| self.refuse(Code::RevocationUnavailable, now, &digests))?;
         let ctx = dos_core::fingerprint::context_digest(hints)
             .map_err(|_| self.refuse(Code::ContextMismatch, now, &digests))?;
         let checked = check::run(self.keys, self.revocations, req, now, ctx.as_deref())
@@ -217,6 +222,13 @@ impl<'a, K: KeyStore, R: RevocationSource, S: SpentStore, A: AuditSink> Pep<'a, 
             }
             _ => None,
         };
+        // The time the post-spend revocation re-check uses: the durable mark the spend
+        // returned when it is above `now` (#42), so that re-check never asks at an older
+        // time than the raised-mark re-check above did.
+        let after_spend = match &spent {
+            Ok(at) => at.high_water.max(now),
+            Err(_) => now,
+        };
         let refused = match (spent, recheck) {
             (Ok(at), _) if at.high_water >= checked.expires_at => Some(Code::Expired),
             (Ok(_), Some(code)) => Some(code),
@@ -226,6 +238,21 @@ impl<'a, K: KeyStore, R: RevocationSource, S: SpentStore, A: AuditSink> Pep<'a, 
             (Err(StoreError::Unavailable), _) => Some(Code::SpentStoreUnavailable),
         };
         if let Some(code) = refused {
+            let audit =
+                audit::outcome(self.audit, &intent.entry_hash, false, "not_run", Some(code));
+            return Err(Refusal { code, audit });
+        }
+        // Revocation beats a minted but unspent token (E41, J3-05). If any record was
+        // appended since `epoch_before` (which was read before row 21), ask again now,
+        // after the spend and before the effect. A revocation committed before this read
+        // is seen either by row 21 or here; one committed after it is after the release.
+        // The token stays spent: a revoked decision never runs.
+        let recheck = match self.revocations.revocation_epoch() {
+            Ok(e) if e == epoch_before => Ok(()),
+            Ok(_) => checked.live.check(self.revocations, after_spend),
+            Err(_) => Err(Code::RevocationUnavailable),
+        };
+        if let Err(code) = recheck {
             let audit =
                 audit::outcome(self.audit, &intent.entry_hash, false, "not_run", Some(code));
             return Err(Refusal { code, audit });

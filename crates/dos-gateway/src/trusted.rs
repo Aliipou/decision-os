@@ -4,7 +4,8 @@
 //! Mode A (in process). Design: `design/trusted-path.md` 2.1, `design/trusted-path-1.md`.
 //!
 //! Files, next to the audit log: `kernel/kernel.key` (decision signing seed, created on
-//! first use, owner-only), `kernel/spent.sqlite` (one-time tokens, `dos-store`).
+//! first use, owner-only), `kernel/spent.sqlite` (one-time tokens, `dos-store`),
+//! `kernel/revocations.jsonl` (the revocation registry every PEP check asks, D-02).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -21,7 +22,7 @@ use dos_core::verdict::Verdict;
 use dos_exec::{
     CallRequest, DecisionEngine, Forward, MediationRefusal, Mediator, Verdict as Policy,
 };
-use dos_kernel::{Decided, Kernel, Minter, PolicySource, Proposal, Target};
+use dos_kernel::{Decided, Kernel, Minter, PolicySource, Proposal, RevocationRegistry, Target};
 use dos_pep::{Class, Pep, Request};
 use dos_store::SqliteSpentStore;
 use serde_json::{Map, Value};
@@ -424,17 +425,22 @@ impl KeyStore for KernelKeys {
     }
 }
 
-/// No revocation backend exists before plan PR 2 (`SqliteRevocations`): nothing is revoked
-/// and every epoch is 0. The PEP still asks it on every call (row 21).
-pub struct NoRevocationStore;
+/// The revocation registry file of a kernel directory.
+pub const REVOCATIONS_FILE: &str = "revocations.jsonl";
 
-impl RevocationSource for NoRevocationStore {
-    fn any_revoked(&self, _ids: &[String], _now: i64) -> Result<bool, StoreError> {
-        Ok(false)
-    }
-    fn min_epoch(&self, _root_kid: &str) -> Result<u64, StoreError> {
-        Ok(0)
-    }
+/// Opens (or creates) the durable revocation registry `kernel_dir/revocations.jsonl` and
+/// replays it (D-02: revocation is mandatory, so a trusted path never runs without a live
+/// revocation source). A file that does not replay refuses: no registry, no trusted path.
+pub fn open_revocations(kernel_dir: &Path) -> Result<Arc<RevocationRegistry>, String> {
+    let path = kernel_dir.join(REVOCATIONS_FILE);
+    RevocationRegistry::open(&path, None, None)
+        .map(Arc::new)
+        .map_err(|e| {
+            format!(
+                "cannot open the revocation registry {}: {e:?}",
+                path.display()
+            )
+        })
 }
 
 /// The signed log as the PEP's sink: entries go to `dos_audit::FileSink` unchanged.
@@ -624,7 +630,8 @@ impl Ticket {
 pub struct TrustedPath {
     minter: Minter<EnginePolicy>,
     keys: KernelKeys,
-    revocations: NoRevocationStore,
+    /// Row 21's source for every call (and the epoch the PEP re-reads after the spend).
+    revocations: Arc<dyn RevocationSource + Send + Sync>,
     spent: BoxedSpent,
     /// The sqlite store again, for purging expired entries (`None` for another store).
     sqlite: Option<Arc<SqliteSpentStore>>,
@@ -679,9 +686,11 @@ impl TrustedPath {
         let spent = SqliteSpentStore::open(&db)
             .map_err(|e| format!("cannot open the spent store {}: {}", db.display(), e.code()))?;
         let spent = Arc::new(spent);
+        let revocations = open_revocations(kernel_dir)?;
         let mut tp = Self::assemble(
             seed,
             Box::new(SharedSqlite(Arc::clone(&spent))),
+            revocations,
             audit,
             actor,
             policy,
@@ -701,6 +710,18 @@ impl TrustedPath {
         self
     }
 
+    /// Every call's PEP asks `revocations` (row 21: revoked ids, disqualified principals,
+    /// minimum epoch; and the revocation epoch before row 21 and after the spend) instead
+    /// of the kernel directory's registry ([`open_revocations`]). Any error it returns
+    /// refuses (`revocation_unavailable`).
+    pub fn with_revocations(
+        mut self,
+        revocations: Arc<dyn RevocationSource + Send + Sync>,
+    ) -> Self {
+        self.revocations = revocations;
+        self
+    }
+
     /// Deletes spent entries that expired more than [`PURGE_MARGIN_MS`] ago; never an
     /// unexpired one. Housekeeping only: an error is logged, nothing is refused.
     pub fn purge_expired(&self) {
@@ -710,7 +731,8 @@ impl TrustedPath {
         }
     }
 
-    /// As [`TrustedPath::open`] with another spent store (any error it returns refuses).
+    /// As [`TrustedPath::open`] with another spent store (any error it returns refuses). The
+    /// revocation registry is still the kernel directory's ([`open_revocations`]).
     pub fn open_with_spent_store(
         kernel_dir: &Path,
         spent: Box<dyn SpentStore + Send + Sync>,
@@ -719,12 +741,22 @@ impl TrustedPath {
         policy: Arc<dyn DecisionEngine>,
     ) -> Result<TrustedPath, String> {
         let seed = ensure_kernel_key(kernel_dir)?;
-        Ok(Self::assemble(seed, spent, audit, actor, policy))
+        let revocations = open_revocations(kernel_dir)?;
+        Ok(Self::assemble(
+            seed,
+            spent,
+            revocations,
+            audit,
+            actor,
+            policy,
+        ))
     }
 
+    /// Every trusted path is built here, and only with a revocation source (D-02).
     fn assemble(
         seed: [u8; 32],
         spent: Box<dyn SpentStore + Send + Sync>,
+        revocations: Arc<dyn RevocationSource + Send + Sync>,
         audit: FileSink,
         actor: &str,
         policy: Arc<dyn DecisionEngine>,
@@ -743,7 +775,7 @@ impl TrustedPath {
         TrustedPath {
             minter,
             keys,
-            revocations: NoRevocationStore,
+            revocations,
             spent: BoxedSpent(spent),
             sqlite: None,
             proposals: AtomicU64::new(0),
@@ -893,7 +925,10 @@ impl TrustedPath {
         hints: &[String],
         effect: &mut Forward<'_>,
     ) -> Result<Value, MediationRefusal> {
-        let pep = Pep::new(&self.keys, &self.revocations, &self.spent, &self.audit);
+        // Through `&dyn`, whose `RevocationSource` impl forwards every method (the epoch and
+        // the disqualification feed included, never the trait defaults).
+        let revocations: &(dyn RevocationSource + Send + Sync) = &*self.revocations;
+        let pep = Pep::new(&self.keys, &revocations, &self.spent, &self.audit);
         let req = Request {
             decision: &t.decision,
             signature: &t.signature,

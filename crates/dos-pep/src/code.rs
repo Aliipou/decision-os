@@ -62,5 +62,6 @@ codes! {
     AlreadySpent => "already_spent", Denied;
     BadTokenId => "bad_token_id", Denied;
     EffectPanicked => "effect_panicked", Indeterminate;
+    Disqualified => "disqualified", Denied;
     ContextMismatch => "context_mismatch", Denied;
 }

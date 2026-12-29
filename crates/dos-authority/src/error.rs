@@ -48,6 +48,23 @@ pub enum AuthorityError {
     Expired,
     StaleEpoch,
     Revoked,
+    /// A principal (issuer or subject key) of the chain is disqualified.
+    Disqualified,
+    // ---- revocation records ----
+    /// The revocation target is not a link of the presented chain.
+    TargetNotInChain,
+    /// The revocation signer is not the issuer of the target or of an ancestor of it
+    /// (only a holder above the target may revoke; never the delegate, never a bystander).
+    RevokerNotAncestor,
+    /// A disqualification has fewer than `threshold` valid signatures from distinct
+    /// configured attestors, or the attestor set itself is malformed.
+    AttestationInsufficient,
+    /// A determination not newer than the subject's last accepted one, a rotation out of
+    /// sequence, or a record that does not chain to the log head: a replay.
+    StaleDetermination,
+    /// A determination whose `at_ms` is more than the allowed skew ahead of the trusted
+    /// time (RV2-1): accepting it would make its subject's sequence unreachable.
+    DeterminationInFuture,
     // ---- owner domain ----
     /// The anchor is a machine: a machine is never a root.
     MachineRoot,
@@ -98,6 +115,12 @@ impl AuthorityError {
             AuthorityError::Expired => "expired",
             AuthorityError::StaleEpoch => "stale_epoch",
             AuthorityError::Revoked => "revoked",
+            AuthorityError::Disqualified => "disqualified",
+            AuthorityError::TargetNotInChain => "target_not_in_chain",
+            AuthorityError::RevokerNotAncestor => "revoker_not_ancestor",
+            AuthorityError::AttestationInsufficient => "attestation_insufficient",
+            AuthorityError::StaleDetermination => "stale_determination",
+            AuthorityError::DeterminationInFuture => "determination_in_future",
             AuthorityError::MachineRoot => "machine_root",
             AuthorityError::EmptyDomain => "empty_domain",
             AuthorityError::BadDomain => "bad_domain",

@@ -23,7 +23,9 @@ use dos_core::sign::{Domain, SigningKey, VerifyingKey, hex_encode};
 use dos_core::verdict::{Verdict, compose_with};
 
 mod minter;
+mod revocation;
 pub use minter::{MintError, Minter, Minting, PolicySource};
+pub use revocation::{RegistryError, RevocationRegistry};
 
 /// Lifetime of a decision token. Decision and execution are adjacent (E27).
 pub const TOKEN_LIFETIME_MS: i64 = 30_000;
@@ -180,6 +182,14 @@ impl ActionBuilder {
     }
 }
 
+/// The capability chain a decision was granted under: every link id (root first) and
+/// every principal kid (`dos_authority::chain_principals`). Both non-empty.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuthorityBinding {
+    pub capability_ids: Vec<String>,
+    pub principals: Vec<String>,
+}
+
 /// A signed decision, ready for `dos_pep::Request`.
 #[derive(Clone, Debug)]
 pub struct Minted {
@@ -230,7 +240,16 @@ impl Kernel {
         token: &[u8; 16],
         reason: &str,
     ) -> Result<Decided, KernelError> {
-        self.decide_in_context::<&str>(action, authority, evaluators, now_ms, token, reason, &[])
+        self.decide_full::<&str>(
+            action,
+            authority,
+            evaluators,
+            now_ms,
+            token,
+            reason,
+            &[],
+            None,
+        )
     }
 
     /// As [`Kernel::decide`], also signing `context_digest` over the policy context the
@@ -247,6 +266,53 @@ impl Kernel {
         token: &[u8; 16],
         reason: &str,
         hints: &[S],
+    ) -> Result<Decided, KernelError> {
+        self.decide_full(
+            action, authority, evaluators, now_ms, token, reason, hints, None,
+        )
+    }
+
+    /// As [`Kernel::decide`]; with `bound`, the decision also signs the capability ids and
+    /// principal kids it was granted under, so the PEP re-checks revocation and
+    /// disqualification of exactly those at use (a minted but unspent decision dies with
+    /// its capability). No policy context is signed (see [`Kernel::decide_full`]).
+    #[allow(clippy::too_many_arguments)]
+    pub fn decide_bound(
+        &self,
+        action: &ActionBytes,
+        authority: Verdict,
+        evaluators: &[Verdict],
+        now_ms: i64,
+        token: &[u8; 16],
+        reason: &str,
+        bound: Option<&AuthorityBinding>,
+    ) -> Result<Decided, KernelError> {
+        self.decide_full::<&str>(
+            action,
+            authority,
+            evaluators,
+            now_ms,
+            token,
+            reason,
+            &[],
+            bound,
+        )
+    }
+
+    /// The one signing path: signs `context_digest` over `hints` (absent for no hints, as
+    /// [`Kernel::decide_in_context`]) and, with `bound`, the capability ids and principals
+    /// (as [`Kernel::decide_bound`]). Every other `decide*` forwards here.
+    #[allow(clippy::too_many_arguments)]
+    pub fn decide_full<S: AsRef<str>>(
+        &self,
+        action: &ActionBytes,
+        authority: Verdict,
+        evaluators: &[Verdict],
+        now_ms: i64,
+        token: &[u8; 16],
+        reason: &str,
+        hints: &[S],
+        bound: Option<&AuthorityBinding>,
     ) -> Result<Decided, KernelError> {
         let context = fingerprint::context_digest(hints).map_err(|_| KernelError::Malformed)?;
         let expires = now_ms
@@ -271,6 +337,14 @@ impl Kernel {
             ("token_expires_at_ms".into(), expires_v),
             ("reason".into(), string(reason)),
         ];
+        if let Some(b) = bound {
+            if b.capability_ids.is_empty() || b.principals.is_empty() {
+                return Err(KernelError::Malformed);
+            }
+            let list = |xs: &[String]| Value::Array(xs.iter().map(|x| string(x)).collect());
+            decision.push(("capability_ids".into(), list(&b.capability_ids)));
+            decision.push(("principals".into(), list(&b.principals)));
+        }
         if let Some(c) = context {
             decision.push(("context_digest".into(), string(&c)));
         }

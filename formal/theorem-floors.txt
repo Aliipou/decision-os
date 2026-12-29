@@ -7,6 +7,7 @@ formal/audit/Audit.lean 10
 formal/audit/Verdict.lean 12
 formal/authority/Authority.lean 27
 formal/core-v2/CoreV2.lean 161
+formal/core-v2/Revocation.lean 47
 formal/pep/Pep.lean 21
 formal/pep/PepDurable.lean 20
 formal/stack/Stack.lean 116

@@ -144,12 +144,13 @@ pub fn verify_chain_owned<A: TrustAnchors + ?Sized, R: RevocationSource + ?Sized
     )
 }
 
-fn verify_inner<R: RevocationSource + ?Sized>(
-    chain: &[SignedCapability],
+/// Steps 1 to 3 (structure, root trust and signature, every delegated link against its
+/// parent): the chain is authentic and every link attenuates its parent. Returns the root
+/// kid and the last link. Nothing about liveness (expiry, epoch, revocation) is checked.
+fn authenticate<'c>(
+    chain: &'c [SignedCapability],
     root_trust: &dyn Fn(&str) -> Result<Option<RootTrust>, AuthorityError>,
-    revocations: &R,
-    now_unix_ms: i64,
-) -> Result<ValidChain, AuthorityError> {
+) -> Result<(Kid, &'c SignedCapability), AuthorityError> {
     // 1. Structure.
     let Some((root, rest)) = chain.split_first() else {
         return Err(AuthorityError::EmptyChain);
@@ -224,6 +225,71 @@ fn verify_inner<R: RevocationSource + ?Sized>(
         check_attenuation(prev.capability(), cap)?;
         prev = link;
     }
+    Ok((root_kid, prev))
+}
+
+/// The chain is authentic (structure, signatures, attenuation) under a root trusted by
+/// `keys` at `now_unix_ms`. Liveness is not checked: this is what a revocation of a link
+/// in the chain needs (a dead or expired link may still be revoked).
+pub fn authenticate_chain<K: KeyStore + ?Sized>(
+    chain: &[SignedCapability],
+    keys: &K,
+    now_unix_ms: i64,
+) -> Result<(), AuthorityError> {
+    authenticate(chain, &|kid| {
+        let key = keys
+            .verifying_key(kid, now_unix_ms)
+            .map_err(|_| AuthorityError::StoreUnavailable)?;
+        Ok(key.map(|key| RootTrust { key, owner: None }))
+    })
+    .map(|_| ())
+}
+
+/// Every principal key id of a chain: each link's issuer kid (the root anchor for link 0)
+/// and each link's subject, in chain order, without repeats. Disqualifying any of them
+/// kills the chain ([`verify_chain_live`]) and so every descendant of the link.
+pub fn chain_principals(chain: &[SignedCapability]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for l in chain {
+        for p in [
+            l.capability().kid().to_hex(),
+            String::from(l.capability().subject()),
+        ] {
+            if !out.contains(&p) {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+/// [`verify_chain_owned`], then no principal of the chain is disqualified (cascade on
+/// issuer disqualification, J7-14). This is the path for revocation-aware callers (the
+/// kernel minter); every failure, including a source that cannot answer, refuses.
+pub fn verify_chain_live<A: TrustAnchors + ?Sized, R: RevocationSource + ?Sized>(
+    chain: &[SignedCapability],
+    anchors: &A,
+    revocations: &R,
+    now_unix_ms: i64,
+) -> Result<ValidChain, AuthorityError> {
+    let valid = verify_chain_owned(chain, anchors, revocations, now_unix_ms)?;
+    if revocations
+        .any_disqualified(&chain_principals(chain), now_unix_ms)
+        .map_err(|_| AuthorityError::StoreUnavailable)?
+    {
+        return Err(AuthorityError::Disqualified);
+    }
+    Ok(valid)
+}
+
+fn verify_inner<R: RevocationSource + ?Sized>(
+    chain: &[SignedCapability],
+    root_trust: &dyn Fn(&str) -> Result<Option<RootTrust>, AuthorityError>,
+    revocations: &R,
+    now_unix_ms: i64,
+) -> Result<ValidChain, AuthorityError> {
+    let (root_kid, prev) = authenticate(chain, root_trust)?;
+    let root_kid_hex = root_kid.to_hex();
 
     // 4. Every link is alive at `now` (refused at and after expiry).
     if chain
