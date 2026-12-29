@@ -1,0 +1,32 @@
+name: review-rv
+on:
+  push:
+    branches: ["review/rv65"]
+permissions:
+  contents: read
+env:
+  KANI_VERSION: "0.68.0"
+jobs:
+  chain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo install --locked kani-verifier --version "${KANI_VERSION}" && cargo kani setup
+      - name: E16 and existing chain harnesses (the red job never reached them)
+        run: |
+          for h in interval_narrowing_keeps_parent_alive depth_strictly_decreases expiry_narrowing_is_monotone epoch_narrowing_is_monotone rights_subset_does_not_amplify scope_within_means_some_parent_covers; do
+            timeout 600 cargo kani -p dos-authority --harness "$h" --output-format terse || echo "::error::harness $h did not verify"
+          done
+  owner:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo install --locked kani-verifier --version "${KANI_VERSION}" && cargo kani setup
+      - name: E15 owner harness alone, with memory recorded
+        run: |
+          (while true; do free -m | awk '/^Mem:/{print "MEMUSED " $3 " of " $2}'; sleep 20; done) &
+          timeout 1200 cargo kani -p dos-authority --harness owner_check_accepts_exactly_human_covered_roots --output-format terse
