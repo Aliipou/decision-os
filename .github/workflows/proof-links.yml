@@ -16,8 +16,13 @@ on:
   push:
     branches: [main, rust/integrate]
   pull_request:
-    paths: ["crates/**", "formal/**", "proofs/**", "scripts/check-links.py",
-            "scripts/proof-gates/**", ".github/workflows/proof-links.yml"]
+    paths:
+      - "crates/**"
+      - "formal/**"
+      - "proofs/**"
+      - "scripts/check-links.py"
+      - "scripts/proof-gates/**"
+      - ".github/workflows/proof-links.yml"
   workflow_dispatch:
 
 permissions:
