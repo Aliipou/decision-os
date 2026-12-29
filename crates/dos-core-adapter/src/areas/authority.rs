@@ -9,7 +9,7 @@
 //! `invalid_input`, never a panic.
 
 use dos_authority::cap::{CapId, parse_chain};
-use dos_authority::verify_chain;
+use dos_authority::{OwnerKind, TrustAnchor, TrustAnchors, verify_chain};
 use dos_conformance::json::{self, Json};
 use dos_conformance::protocol::Output;
 use dos_core::sign::{VerifyingKey, hex_decode_array};
@@ -22,6 +22,20 @@ struct Keys(Vec<(String, [u8; 32])>);
 impl KeyStore for Keys {
     fn verifying_key(&self, kid: &str, _now: i64) -> Result<Option<[u8; 32]>, StoreError> {
         Ok(self.0.iter().find(|(k, _)| k == kid).map(|(_, v)| *v))
+    }
+}
+
+/// `verify_chain` is owned-only since E15. The vectors' `trusted_keys` carry no owner, so each one
+/// is a human anchor whose domain is everything (`*`, written out as E15 requires). That is the
+/// same convention as the crate's own test `Keys::trusting`. The owner check is then a no-op for
+/// these vectors, and their verdicts are those of the chain checks they were written for.
+impl TrustAnchors for Keys {
+    fn anchor(&self, kid: &str, now: i64) -> Result<Option<TrustAnchor>, StoreError> {
+        Ok(self.verifying_key(kid, now)?.map(|key| TrustAnchor {
+            key,
+            domain: vec!["*".to_string()],
+            kind: OwnerKind::Human,
+        }))
     }
 }
 

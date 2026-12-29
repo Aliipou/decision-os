@@ -111,7 +111,8 @@ theorem verify_trusted (env : Authority.Env) (now : Int) (root : Authority.Cap)
     (rest : List Authority.Cap) (h : Authority.verify env now (root :: rest) = true) :
     env.trustedRoot root.kid = true := by
   simp only [Authority.verify, Bool.and_eq_true] at h
-  exact h.1.1.1.1.2
+  -- E16 added the `notBefore ≤ now` conjunct to `verify`: one more `.1` to reach `trustedRoot`.
+  exact h.1.1.1.1.1.2
 
 /-- DISCHARGED (model): AuthOblig with time and revocation, from `Authority.verify_parts`
     (every link alive at `t`, no link revoked), `Authority.chain_narrower_root`,
