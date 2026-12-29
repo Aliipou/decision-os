@@ -14,7 +14,7 @@ pub enum AuthorityError {
     BadShape,
     /// A member has the right type but a value outside its rule.
     BadValue,
-    /// `v` is not 1.
+    /// `v` is not the current version (2 for capabilities, 1 for revocation notices).
     BadVersion,
     /// A delegated link's issuer key fails the strict key checks.
     BadIssuerKey,
@@ -44,8 +44,16 @@ pub enum AuthorityError {
     ResourcesAmplified,
     ExpiryExtended,
     EpochLowered,
+    /// A child starts before its parent (`not_before_ms` lowered).
+    NotBeforeLowered,
+    /// The parent has no delegation budget left (`remaining` is 0).
+    DepthExhausted,
+    /// The child's budget is not below the parent's (`remaining > parent.remaining - 1`).
+    DepthExtended,
     // ---- liveness ----
     Expired,
+    /// Some link is not valid yet (`now < not_before_ms`).
+    NotYetValid,
     StaleEpoch,
     Revoked,
     // ---- owner domain ----
@@ -95,7 +103,11 @@ impl AuthorityError {
             AuthorityError::ResourcesAmplified => "resources_amplified",
             AuthorityError::ExpiryExtended => "expiry_extended",
             AuthorityError::EpochLowered => "epoch_lowered",
+            AuthorityError::NotBeforeLowered => "not_before_lowered",
+            AuthorityError::DepthExhausted => "depth_exhausted",
+            AuthorityError::DepthExtended => "depth_extended",
             AuthorityError::Expired => "expired",
+            AuthorityError::NotYetValid => "not_yet_valid",
             AuthorityError::StaleEpoch => "stale_epoch",
             AuthorityError::Revoked => "revoked",
             AuthorityError::MachineRoot => "machine_root",

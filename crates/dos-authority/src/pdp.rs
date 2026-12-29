@@ -9,12 +9,12 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use dos_core::canon::Value;
-use dos_core::store::{KeyStore, RevocationSource};
+use dos_core::store::RevocationSource;
 use dos_core::verdict::{self, Verdict};
 
 use crate::anchor::TrustAnchors;
 use crate::cap::{CapId, MAX_STR_BYTES, RightSet, SignedCapability};
-use crate::chain::{ValidChain, verify_chain, verify_chain_owned};
+use crate::chain::{ValidChain, verify_chain};
 use crate::error::AuthorityError;
 
 /// Bound on a foreign PDP's reason, in characters (oracle `MAX_REASON_CHARS`).
@@ -112,23 +112,10 @@ impl BuiltinPdp {
         Ok(())
     }
 
-    /// The authority verdict for `request` under `chain` at `now_unix_ms`.
-    pub fn decide<K: KeyStore + ?Sized, R: RevocationSource + ?Sized>(
-        &self,
-        chain: &[SignedCapability],
-        request: &Request<'_>,
-        keys: &K,
-        revocations: &R,
-        now_unix_ms: i64,
-    ) -> AuthorityDecision {
-        self.decide_with(request, || {
-            verify_chain(chain, keys, revocations, now_unix_ms)
-        })
-    }
-
-    /// As [`BuiltinPdp::decide`], but the chain must also satisfy the owner domain of its
-    /// root anchor (OWNER-DOMAIN): human anchor, non-empty domain covering the root.
-    pub fn decide_owned<A: TrustAnchors + ?Sized, R: RevocationSource + ?Sized>(
+    /// The authority verdict for `request` under `chain` at `now_unix_ms`. The chain must
+    /// satisfy the owner domain of its root anchor (OWNER-DOMAIN, owned-only since E15):
+    /// human anchor, non-empty domain covering the root.
+    pub fn decide<A: TrustAnchors + ?Sized, R: RevocationSource + ?Sized>(
         &self,
         chain: &[SignedCapability],
         request: &Request<'_>,
@@ -137,7 +124,7 @@ impl BuiltinPdp {
         now_unix_ms: i64,
     ) -> AuthorityDecision {
         self.decide_with(request, || {
-            verify_chain_owned(chain, anchors, revocations, now_unix_ms)
+            verify_chain(chain, anchors, revocations, now_unix_ms)
         })
     }
 

@@ -1,4 +1,7 @@
 //! Delegation chain validation (U-CHAIN, U-ATTEN, U-EXPIRY, U-EPOCH, U-REVOKE).
+//! E16 (APS draft-04 section 4.2): each link has a validity interval
+//! `[not_before_ms, expires_at_ms)` that lies inside its parent's, and a delegation budget
+//! `remaining` that strictly decreases at every step; `MAX_CHAIN_LEN` stays a hard backstop.
 //!
 //! Adapted from sluicegate `tcb/dag.rs::validate_chain` and `tcb/engine.rs::verify`:
 //! same signature, issuer binding (AT-5.1), resource and rights attenuation and
@@ -17,7 +20,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use dos_core::sign::{Domain, Kid, SignError, VerifyingKey};
-use dos_core::store::{KeyStore, RevocationSource};
+use dos_core::store::RevocationSource;
 
 use crate::anchor::{OwnerKind, TrustAnchors, check_owner};
 
@@ -71,6 +74,23 @@ pub(crate) fn epoch_narrows(child: u64, parent: u64) -> bool {
     child >= parent
 }
 
+/// A child never starts before its parent (E16; with `expiry_narrows`, the child's validity
+/// interval lies inside the parent's).
+pub(crate) fn not_before_narrows(child_ms: i64, parent_ms: i64) -> bool {
+    child_ms >= parent_ms
+}
+
+/// The parent has budget for one more delegation step (E16: `parent.remaining >= 1`).
+pub(crate) fn depth_allows(parent: u8) -> bool {
+    parent >= 1
+}
+
+/// The child's budget is at most the parent's minus one (E16). False when the parent has
+/// no budget, so this alone also refuses an exhausted parent.
+pub(crate) fn depth_narrows(child: u8, parent: u8) -> bool {
+    parent.checked_sub(1).is_some_and(|max| child <= max)
+}
+
 /// `child` narrows `parent` in every dimension, and `parent` may delegate.
 fn check_attenuation(parent: &Capability, child: &Capability) -> Result<(), AuthorityError> {
     if !parent.rights().contains(Right::Delegate) {
@@ -88,41 +108,31 @@ fn check_attenuation(parent: &Capability, child: &Capability) -> Result<(), Auth
     if !epoch_narrows(child.epoch(), parent.epoch()) {
         return Err(AuthorityError::EpochLowered);
     }
+    if !not_before_narrows(child.not_before_ms(), parent.not_before_ms()) {
+        return Err(AuthorityError::NotBeforeLowered);
+    }
+    if !depth_allows(parent.remaining()) {
+        return Err(AuthorityError::DepthExhausted);
+    }
+    if !depth_narrows(child.remaining(), parent.remaining()) {
+        return Err(AuthorityError::DepthExtended);
+    }
     Ok(())
 }
 
-/// The root key and, under the owned path, its owner kind and domain.
+/// The root anchor's key, owner kind and domain.
 struct RootTrust {
     key: [u8; 32],
-    owner: Option<(OwnerKind, Vec<String>)>,
+    kind: OwnerKind,
+    domain: Vec<String>,
 }
 
-/// Validates `chain` (root first) at `now_unix_ms`. The root key is trusted by kid but
-/// no owner domain is enforced: the unscoped path, kept for deployments that have not
-/// configured domains. Prefer [`verify_chain_owned`].
-pub fn verify_chain<K: KeyStore + ?Sized, R: RevocationSource + ?Sized>(
-    chain: &[SignedCapability],
-    keys: &K,
-    revocations: &R,
-    now_unix_ms: i64,
-) -> Result<ValidChain, AuthorityError> {
-    verify_inner(
-        chain,
-        &|kid| {
-            let key = keys
-                .verifying_key(kid, now_unix_ms)
-                .map_err(|_| AuthorityError::StoreUnavailable)?;
-            Ok(key.map(|key| RootTrust { key, owner: None }))
-        },
-        revocations,
-        now_unix_ms,
-    )
-}
-
-/// Validates `chain` as [`verify_chain`] does and also requires the root anchor to be a
-/// human whose non-empty domain covers every root resource (OWNER-DOMAIN). Because each
-/// link narrows its parent, the whole chain is then inside the domain.
-pub fn verify_chain_owned<A: TrustAnchors + ?Sized, R: RevocationSource + ?Sized>(
+/// Validates `chain` (root first) at `now_unix_ms`. This is the only chain verifier and it
+/// is owned-only (E15, decided 2026-12-02): the root anchor must be trusted by kid, be a
+/// human's, and own a well formed, non-empty domain that covers every root resource
+/// (OWNER-DOMAIN). Because each link narrows its parent, the whole chain is then inside
+/// the domain. There is no unscoped path: a bare `KeyStore` cannot verify a chain.
+pub fn verify_chain<A: TrustAnchors + ?Sized, R: RevocationSource + ?Sized>(
     chain: &[SignedCapability],
     anchors: &A,
     revocations: &R,
@@ -136,7 +146,8 @@ pub fn verify_chain_owned<A: TrustAnchors + ?Sized, R: RevocationSource + ?Sized
                 .map_err(|_| AuthorityError::StoreUnavailable)?;
             Ok(a.map(|a| RootTrust {
                 key: a.key,
-                owner: Some((a.kind, a.domain)),
+                kind: a.kind,
+                domain: a.domain,
             }))
         },
         revocations,
@@ -191,11 +202,9 @@ fn verify_inner<R: RevocationSource + ?Sized>(
         )
         .map_err(sig_error)?;
 
-    // 2b. Owner domain (owned path only): human anchor, well formed non-empty domain,
-    // every root resource inside it. Later links narrow the root, so they stay inside.
-    if let Some((kind, domain)) = &trust.owner {
-        check_owner(*kind, domain, root.capability().resources())?;
-    }
+    // 2b. Owner domain (always, E15): human anchor, well formed non-empty domain, every
+    // root resource inside it. Later links narrow the root, so they stay inside.
+    check_owner(trust.kind, &trust.domain, root.capability().resources())?;
 
     // 3. Every delegated link against its parent.
     let mut prev = root;
@@ -225,12 +234,19 @@ fn verify_inner<R: RevocationSource + ?Sized>(
         prev = link;
     }
 
-    // 4. Every link is alive at `now` (refused at and after expiry).
+    // 4. Every link is alive at `now`: `not_before_ms <= now < expires_at_ms` (refused at and
+    // after expiry, and before the start of the interval).
     if chain
         .iter()
         .any(|l| now_unix_ms >= l.capability().expires_at_ms())
     {
         return Err(AuthorityError::Expired);
+    }
+    if chain
+        .iter()
+        .any(|l| now_unix_ms < l.capability().not_before_ms())
+    {
+        return Err(AuthorityError::NotYetValid);
     }
 
     // 5. Every link meets the authoritative minimum epoch.
@@ -306,6 +322,63 @@ mod proofs {
         }
         kani::cover!(epoch_narrows(a, b) && a > b, "higher epoch accepted");
         kani::cover!(!epoch_narrows(a, b), "lower epoch refused");
+    }
+
+    /// E16 interval: `not_before` narrowing is transitive, a child that starts earlier is
+    /// refused, and a child alive at `now` (`nb <= now < exp`) whose interval passed both
+    /// narrowing checks has a parent alive at `now`.
+    #[kani::proof]
+    fn interval_narrowing_keeps_parent_alive() {
+        let (a, b, c): (i64, i64, i64) = (kani::any(), kani::any(), kani::any());
+        if not_before_narrows(a, b) && not_before_narrows(b, c) {
+            assert!(not_before_narrows(a, c));
+        }
+        if a < b {
+            assert!(!not_before_narrows(a, b));
+        }
+        let (c_nb, c_exp, p_nb, p_exp, now): (i64, i64, i64, i64, i64) = (
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+        );
+        let child_alive = c_nb <= now && now < c_exp;
+        if not_before_narrows(c_nb, p_nb) && expiry_narrows(c_exp, p_exp) && child_alive {
+            assert!(p_nb <= now && now < p_exp);
+        }
+        kani::cover!(
+            not_before_narrows(c_nb, p_nb) && c_nb > p_nb && child_alive,
+            "later start accepted"
+        );
+        kani::cover!(!not_before_narrows(a, b), "earlier start refused");
+    }
+
+    /// E16 depth: a step is allowed only with budget left, the child's budget is strictly
+    /// below the parent's, and two steps lose at least two. All 2^24 `u8` triples.
+    #[kani::proof]
+    fn depth_strictly_decreases() {
+        let (a, b, c): (u8, u8, u8) = (kani::any(), kani::any(), kani::any());
+        assert!(!depth_narrows(a, 0));
+        assert!(!depth_allows(0));
+        if depth_narrows(a, b) {
+            assert!(depth_allows(b));
+            assert!(a < b);
+        }
+        if depth_narrows(a, b) && depth_narrows(b, c) {
+            assert!(u16::from(a) + 2 <= u16::from(c));
+        }
+        if depth_allows(b) && a < b {
+            assert!(depth_narrows(a, b));
+        }
+        kani::cover!(
+            depth_narrows(a, b) && u16::from(a) + 1 == u16::from(b),
+            "largest child budget accepted"
+        );
+        kani::cover!(
+            !depth_narrows(a, b) && b > 0,
+            "child budget not below parent refused"
+        );
     }
 
     /// Scope containment: a child item is accepted only if some parent item covers it, and

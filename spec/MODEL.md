@@ -28,7 +28,10 @@ How the kernel knows a grant exists.
 - A **capability** names a subject, a resource, a set of rights and an expiry and an
   epoch. A root capability is signed by a configured trust anchor; a delegated one by
   the parent's subject key, and it can only narrow: rights, resources and expiry are
-  subsets of the parent's, and the parent must hold DELEGATE.
+  subsets of the parent's, and the parent must hold DELEGATE. Since format v2 (E16,
+  `spec/authority.md`) it also has a start (`not_before_ms`, never earlier than the
+  parent's) and a delegation budget (`remaining`, strictly below the parent's; 0 means no
+  further delegation).
 - The kernel walks the chain from the leaf to a trust anchor, checking every link
   (signature, issuer binding, expiry, epoch, attenuation, bounded length) and computes
   each capability's identity itself.

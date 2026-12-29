@@ -298,6 +298,22 @@ lemmas next to `expiry_narrows`/`epoch_narrows`, two Kani harnesses, a red-team 
 This changes U-EXPIRY and U-CHAIN, so it needs the owner's approval before any code
 (CLAUDE.md). Recommendation: approve both, implement as one task after E14 and E9.
 
+**Owner decision 2026-12-02: approved** (both facets; `remaining` complements the 16-link cap).
+
+**Implemented 2026-12-04 (`task/e16-aps`, design `design/e16-aps.md`, evidence
+`status/e16-aps.md`).** Capability body `v` is now 2 with `not_before_ms` and `remaining`
+(0..=255) inside the signed bytes; every v1 body is refused with `bad_version` (no migration:
+v1 had no external users; reissue capabilities as v2). New refusal codes `not_yet_valid`,
+`not_before_lowered`, `depth_exhausted`, `depth_extended`; `MAX_CHAIN_LEN` = 16 kept as a hard
+backstop. Revocation notices stay v1. Normative text `spec/authority.md`; U-EXPIRY and U-CHAIN
+rows extended in `spec/INVARIANT_MAP.md`; 17 new `authority` conformance vectors. Lean: new
+theorems `attenuates_interval_depth`, `chain_steps_monotone`, `interval_narrows`,
+`depth_bounds_chain`, `not_yet_valid_chain_invalid`, `depth_exhausted_refused`; no existing
+theorem statement changed (the `verify` and `attenuates` definitions gained the new checks, so
+the existing theorems now hold of the stricter verifier). Kani harnesses
+`interval_narrowing_keeps_parent_alive`, `depth_strictly_decreases` (not run locally). Red-team
+and verifier rounds still to run.
+
 ## Update 2026-11-29 (closing round)
 
 - **E14: fixed, option 1** (9b92e58, merged). The PEP refuses with `limit_without_payload` when
@@ -621,3 +637,23 @@ holds the bucket is still an escape. Design: `design/audit-s3-anchor.md` (an `S3
 `dos_audit::Anchor`, entries plus signed heads, put-only role, MinIO object-lock test in CI as
 a stand-in, real AWS as a manual owner step). Not implemented yet; condition (b) of E-GU-1
 item 5 stays OPEN until it is implemented and the release-gate test passes.
+
+## Update 2026-12-02: E15 decided and closed
+
+- **E15: decided by the owner (Ali, 2026-12-02): `verify_chain` is owned-only now.**
+  Implemented on `task/e15-owned` (not merged; design `design/e15-owned.md`, evidence
+  `status/e15-owned.md`). `verify_chain` takes `TrustAnchors` and always requires a human
+  anchor whose well formed, non-empty domain covers every root resource;
+  `verify_chain_owned` and `BuiltinPdp::decide_owned` are removed and `BuiltinPdp::decide`
+  takes anchors. No unscoped public path remains (a `KeyStore`-only call is a compile
+  error, pinned by a `compile_fail,E0277` doctest). No other workspace crate calls
+  dos-authority, and no conformance vector encodes chain verification, so no vector is
+  superseded. Lean: no theorem statement edited or deleted. `verifyOwned` in
+  `formal/authority/Authority.lean` models the Rust `verify_chain` (its theorems
+  `owned_chain_within_domain` and the refusal theorems are unchanged and check); new
+  `grantsOwned` models `decide`; added `grants_within_domain`, `root_outside_domain_refused`,
+  lifts of every chain refusal to the owned verifier, per-guard witnesses. Every Lean file
+  checks locally with Lean 4.36.0 and prints only `propext`, `Quot.sound`,
+  `Classical.choice`. Status: **E15 implemented** (PR into `rust/integrate`, not merged).
+  Still to confirm: the new Kani harness in CI (no Kani locally), and the red-team and
+  verifier rounds of the protocol.
