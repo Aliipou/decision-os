@@ -1,7 +1,8 @@
 //! Test fixture: a minimal stdio MCP server, the Rust twin of
 //! `oracle/decision-os-min/tests/gateway/fake_mcp_server.py`. Logs every
 //! `tools/call` and `resources/read` it receives to argv[1] (or `FAKE_MCP_LOG`).
-//! Extra tools for executor tests: `die` exits mid-call, `slow` answers after 300 ms.
+//! Extra tools for executor tests: `die` exits mid-call, `slow` answers after 300 ms,
+//! `env_names` (unlisted) answers with the names of its environment variables.
 
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
@@ -77,6 +78,19 @@ fn main() {
                         continue;
                     }
                     "die" => std::process::exit(3),
+                    "env_names" => {
+                        // Not listed in tools/list: the names of this server's environment
+                        // variables, sorted and comma-separated (D-06 tests).
+                        let mut names: Vec<String> = std::env::vars_os()
+                            .map(|(k, _)| k.to_string_lossy().into_owned())
+                            .collect();
+                        names.sort();
+                        send(
+                            &mut out,
+                            &json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": names.join(",")}]}}),
+                        );
+                        continue;
+                    }
                     "slow" => std::thread::sleep(std::time::Duration::from_millis(300)),
                     _ => {}
                 }

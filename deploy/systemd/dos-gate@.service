@@ -4,6 +4,8 @@
 # (/usr/local/lib/dos-gate/mcp-server, installed by the admin) and gates every call on the
 # trusted path (minter, kernel, PEP, signed audit log). The upstream token reaches the gate
 # only as a systemd credential; the agent can read neither it nor anything in the home.
+# The MCP server starts from an empty environment plus the gate's allow-list (D-06), so the
+# credential directory is passed to it by name (--pass-env CREDENTIALS_DIRECTORY).
 # Install guide: docs/gate-setup.md (Linux only).
 
 [Unit]
@@ -14,7 +16,7 @@ Documentation=https://github.com/Aliipou/decision-os/blob/main/docs/gate-setup.m
 Type=simple
 User=dos-gate
 Group=dos-gate
-ExecStart=/usr/local/bin/decision-os mcp-proxy --home /var/lib/dos-gate --client agent --server cloud --path trusted -- /usr/local/lib/dos-gate/mcp-server
+ExecStart=/usr/local/bin/decision-os mcp-proxy --home /var/lib/dos-gate --client agent --server cloud --path trusted --pass-env CREDENTIALS_DIRECTORY -- /usr/local/lib/dos-gate/mcp-server
 StandardInput=socket
 StandardOutput=socket
 StandardError=journal

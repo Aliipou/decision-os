@@ -29,7 +29,8 @@ impl PolicyEngine {
             client: client.into(),
             env: FixedEnv {
                 flavor,
-                vars: std::env::vars().collect(),
+                // D-06: an allow-listed snapshot, never the whole process environment.
+                vars: crate::hostenv::policy_path_vars(),
             },
             learned_file: None,
             broken: None,

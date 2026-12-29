@@ -42,7 +42,7 @@ use home::{Home, create_new_file, default_home, ensure_key, new_secret_hex, read
 
 pub(crate) fn usage() -> ExitCode {
     eprintln!(
-        "usage:\n  decision-os install|uninstall|status [--client <id>]... [--project <dir>] [--home <dir>] [--dry-run] [--force-jsonc]\n  decision-os mcp-proxy --home <dir> --client <id> --server <name> [--path legacy|trusted] -- <server command...>\n  decision-os model-proxy --upstream http://<host:port>[/base] [--home <dir>] [--client <id>] [--port <n>]\n  decision-os proxy --key-file <f> [--policy <toml>] [--audit <log>] [--client <name>] [--server-name <name>] -- <server command...>\n  decision-os keygen <key-file>\n  decision-os approvals [--home <dir>] | approve|deny <id> [--always] [--home <dir>]\n  decision-os ui [--home <dir>] [--port <n>]\n  decision-os audit verify <log> --key <pubkey-hex>... [--anchor-file <p>] [--python-compat] [--no-anchor]"
+        "usage:\n  decision-os install|uninstall|status [--client <id>]... [--project <dir>] [--home <dir>] [--dry-run] [--force-jsonc]\n  decision-os mcp-proxy --home <dir> --client <id> --server <name> [--path legacy|trusted] [--pass-env <NAME>]... -- <server command...>\n  decision-os model-proxy --upstream http://<host:port>[/base] [--home <dir>] [--client <id>] [--port <n>]\n  decision-os proxy --key-file <f> [--policy <toml>] [--audit <log>] [--client <name>] [--server-name <name>] [--pass-env <NAME>]... -- <server command...>\n  decision-os keygen <key-file>\n  decision-os approvals [--home <dir>] | approve|deny <id> [--always] [--home <dir>]\n  decision-os ui [--home <dir>] [--port <n>]\n  decision-os audit verify <log> --key <pubkey-hex>... [--anchor-file <p>] [--python-compat] [--no-anchor]"
     );
     ExitCode::from(2)
 }
@@ -113,9 +113,19 @@ fn gate_path(flags: &[(String, String)]) -> Option<GatePath> {
     }
 }
 
+/// Every `--pass-env NAME`: variables of this process the upstream MCP server also gets
+/// (D-06: it starts from an empty environment plus `dos_exec::CHILD_ENV_ALLOW`).
+fn pass_env(flags: &[(String, String)]) -> Vec<String> {
+    flags
+        .iter()
+        .filter(|(k, _)| k == "--pass-env")
+        .map(|(_, v)| v.clone())
+        .collect()
+}
+
 /// Starts the gateway proxy over this process's stdin and stdout; the exit code is the server's.
-fn serve(s: GatewaySettings, path: GatePath, server: &[String]) -> ExitCode {
-    match build_proxy_with(s, path) {
+fn serve(s: GatewaySettings, path: GatePath, server: &[String], env: Vec<String>) -> ExitCode {
+    match build_proxy_with(s, path).and_then(|p| p.with_child_env(env)) {
         Ok(proxy) => {
             let code = proxy.run_stdio(server);
             u8::try_from(code).map_or(ExitCode::from(1), ExitCode::from)
@@ -163,6 +173,7 @@ fn proxy(args: impl Iterator<Item = String>) -> ExitCode {
             "--client",
             "--server-name",
             "--path",
+            "--pass-env",
         ],
     ) else {
         return usage();
@@ -216,13 +227,16 @@ fn proxy(args: impl Iterator<Item = String>) -> ExitCode {
         },
         path,
         &server,
+        pass_env(&flags),
     )
 }
 
 /// The entry `install` writes: everything comes from the gateway home.
 fn mcp_proxy(args: impl Iterator<Item = String>) -> ExitCode {
-    let Some((flags, server)) = parse_flags(args, &["--home", "--client", "--server", "--path"])
-    else {
+    let Some((flags, server)) = parse_flags(
+        args,
+        &["--home", "--client", "--server", "--path", "--pass-env"],
+    ) else {
         return usage();
     };
     let (false, Some(path)) = (server.is_empty(), gate_path(&flags)) else {
@@ -263,6 +277,7 @@ fn mcp_proxy(args: impl Iterator<Item = String>) -> ExitCode {
         },
         path,
         &server,
+        pass_env(&flags),
     )
 }
 

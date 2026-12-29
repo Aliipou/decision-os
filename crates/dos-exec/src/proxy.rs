@@ -101,6 +101,8 @@ pub struct Proxy {
     server: String,
     max_parallel_calls: usize,
     max_pending_asks: usize,
+    /// Extra variable names the upstream child gets besides [`crate::CHILD_ENV_ALLOW`].
+    child_env: Vec<String>,
 }
 
 impl Proxy {
@@ -114,7 +116,26 @@ impl Proxy {
             server: slug(server),
             max_parallel_calls: 8,
             max_pending_asks: DEFAULT_MAX_PENDING_ASKS,
+            child_env: Vec::new(),
         }
+    }
+
+    /// Also pass these variables of this process to the upstream MCP server (D-06: it starts
+    /// from an empty environment plus [`crate::CHILD_ENV_ALLOW`]). `Err` names the first
+    /// name that is not a plain variable name ([`crate::valid_env_name`]).
+    pub fn with_child_env<I, S>(mut self, names: I) -> Result<Self, String>
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        for n in names {
+            let n = n.into();
+            if !crate::valid_env_name(&n) {
+                return Err(format!("not a plain environment variable name: {n:?}"));
+            }
+            self.child_env.push(n);
+        }
+        Ok(self)
     }
 
     pub fn with_approvals(mut self, a: Arc<dyn Approvals>) -> Self {
@@ -167,8 +188,11 @@ impl Proxy {
         let Some((prog, args)) = argv.split_first() else {
             return 2;
         };
+        // D-06: the child gets an empty environment plus the allow-list, never ours.
         let mut child = match Command::new(prog)
             .args(args)
+            .env_clear()
+            .envs(crate::child_env(&self.child_env))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())

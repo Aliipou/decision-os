@@ -6,6 +6,7 @@
 mod approvals;
 pub mod consent;
 mod engine;
+pub mod hostenv;
 pub mod model;
 pub mod trusted;
 
