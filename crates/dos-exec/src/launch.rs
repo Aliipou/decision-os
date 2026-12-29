@@ -84,6 +84,75 @@ pub fn split_command(s: &str, posix: bool) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+/// D-06: the only variables of the gateway's environment the upstream MCP server gets
+/// (plus the names an operator passes explicitly, `--pass-env`). The child starts from an
+/// empty environment, so a secret in the gateway's environment (an API key, a token, the
+/// kernel's paths) never reaches a tool process by accident.
+pub const CHILD_ENV_ALLOW: &[&str] = &[
+    // Everywhere
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TERM",
+    "TMPDIR",
+    "TZ",
+    // Windows: what a process needs to start and find its per-user folders
+    "PATHEXT",
+    "SystemRoot",
+    "SystemDrive",
+    "windir",
+    "ComSpec",
+    "TEMP",
+    "TMP",
+    "USERPROFILE",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "USERNAME",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "ProgramData",
+    "ProgramFiles",
+    "ProgramFiles(x86)",
+    "ProgramW6432",
+    "CommonProgramFiles",
+    "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE",
+    "OS",
+];
+
+/// A name an operator may pass on: non-empty, at most 256 bytes, ASCII letters, digits,
+/// `_`, `(`, `)` and `.` only (never `=` or NUL).
+pub fn valid_env_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 256
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'(' | b')' | b'.'))
+}
+
+/// The upstream child's whole environment: each allow-listed name, then each of `extra`
+/// (already checked with [`valid_env_name`]), with its value in this process, if set.
+pub fn child_env(extra: &[String]) -> Vec<(String, std::ffi::OsString)> {
+    let mut out: Vec<(String, std::ffi::OsString)> = Vec::new();
+    for name in CHILD_ENV_ALLOW
+        .iter()
+        .map(|n| (*n).to_owned())
+        .chain(extra.iter().cloned())
+    {
+        if out.iter().any(|(k, _)| k.eq_ignore_ascii_case(&name)) {
+            continue;
+        }
+        if let Some(v) = std::env::var_os(&name) {
+            out.push((name, v));
+        }
+    }
+    out
+}
+
 /// Oracle `resolve_argv`: a single argument with a space that is not a file is
 /// a whole command line; the program is looked up on PATH (with PATHEXT on
 /// Windows, so `npx` finds `npx.cmd`).

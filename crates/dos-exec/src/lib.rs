@@ -19,5 +19,5 @@ pub use decision::{
     ApprovalOutcome, Approvals, AuditEvent, AuditSink, CallRequest, CancelToken, DecisionEngine,
     EngineError, Forward, MediationRefusal, Mediator, NoAudit, StaticVerdict, Verdict,
 };
-pub use launch::{resolve_argv, slug};
+pub use launch::{CHILD_ENV_ALLOW, child_env, resolve_argv, slug, valid_env_name};
 pub use proxy::{BLOCK_HINT, Proxy, REFUSED_CODE, tool_hints};
