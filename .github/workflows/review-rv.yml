@@ -1,0 +1,17 @@
+name: review-rv
+on:
+  push:
+    branches: ["review/rv61"]
+permissions:
+  contents: read
+jobs:
+  rv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup show active-toolchain || rustup toolchain install
+      - name: dos-llm probes
+        run: cargo test --locked -p dos-llm --test rv61_stream
+      - name: dos-gateway probes
+        if: always()
+        run: cargo test --locked -p dos-gateway --test rv61_args
