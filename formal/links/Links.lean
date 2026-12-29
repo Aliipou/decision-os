@@ -9464,7 +9464,7 @@ end StackClosed
 -- ===== END formal/stack/Closed.lean.in =====
 -- ===== END formal/stack/Closed.lean =====
 
--- ===== BEGIN verbatim formal/links/Links.lean.in (sha256 4b82754f6ed87b8ef7fc15e8d0008f4af06eac3e2c55ccd42903b3c28ca38eec) =====
+-- ===== BEGIN verbatim formal/links/Links.lean.in (sha256 50280cae7a5e6e70fe33973480a37b4403d4f6592903b1892cbbf15faf622aab) =====
 /-! # Link theorems: one per boundary of the live path (proofs/LINKS.toml)
 
 Everything above this point in the generated `formal/links/Links.lean` is the generated
@@ -9531,6 +9531,25 @@ the checks ran at. Requires of the store step: it is called with exactly
 passed (signature, composed verdicts, authority at the call, fingerprint). Ensures of the store
 (`PepDurable.step`): a grant means the expiry is above the store's own durable mark and above
 the clock, and the record is held afterwards. -/
+/-- `pepSpend` at no fault, unfolded (definitional). -/
+theorem pepSpend_none_eq {Sig : Type} [DecidableEq Sig] (kSign : Body → Sig)
+    (st : PepDurable.State) (te : Int) (d : Decision Sig) (av : Bool) (fa : Nat) :
+    pepSpend kSign st te d av fa .none =
+      (if d.sig = kSign d.body ∧ Pep.permitting (Pep.final (toPep d.body.verdict)
+          (toPep d.body.authority) [toPep d.body.legit]) = true ∧ av = true ∧ fa = d.body.fp
+        then PepDurable.step st te (PepDurable.Op.spend d.body.tok d.body.exp)
+        else (volRaise st te, false)) := rfl
+
+/-- The store's spend step, unfolded (definitional). -/
+theorem step_spend_eq (st : PepDurable.State) (te : Int) (id : Nat) (exp : Int) :
+    PepDurable.step st te (PepDurable.Op.spend id exp) =
+      (if exp ≤ max st.mark (PepDurable.now st te) then
+        (⟨st.spent, max st.mark (PepDurable.now st te), max st.vol (PepDurable.now st te)⟩, false)
+      else if PepDurable.present st.spent id = true then
+        (⟨st.spent, max st.mark (PepDurable.now st te), max st.vol (PepDurable.now st te)⟩, false)
+      else (⟨⟨id, exp⟩ :: st.spent, max st.mark (PepDurable.now st te),
+          max st.vol (PepDurable.now st te)⟩, true)) := rfl
+
 theorem link_check_store {Sig : Type} [DecidableEq Sig] (kSign : Body → Sig)
     (st : PepDurable.State) (te : Int) (d : Decision Sig) (av : Bool) (fa : Nat)
     (h : (pepSpend kSign st te d av fa .none).2 = true) :
@@ -9539,39 +9558,42 @@ theorem link_check_store {Sig : Type} [DecidableEq Sig] (kSign : Body → Sig)
       te < d.body.exp ∧ st.mark < d.body.exp ∧
       (⟨d.body.tok, d.body.exp⟩ : PepDurable.Rec) ∈
         (pepSpend kSign st te d av fa .none).1.spent := by
-  unfold pepSpend at h ⊢
-  split at h
-  · rename_i hc
-    rw [if_pos hc]
+  rw [pepSpend_none_eq] at h ⊢
+  by_cases hc : d.sig = kSign d.body ∧ Pep.permitting (Pep.final (toPep d.body.verdict)
+      (toPep d.body.authority) [toPep d.body.legit]) = true ∧ av = true ∧ fa = d.body.fp
+  · rw [if_pos hc] at h ⊢
     obtain ⟨hs, _, hav, hfa⟩ := hc
     refine ⟨hs, hav, hfa, rfl, ?_⟩
-    simp only [PepDurable.step] at h ⊢
+    have hn : te ≤ PepDurable.now st te := (rust_clock_admissible st te).1
+    have hm1 : st.mark ≤ max st.mark (PepDurable.now st te) := Int.le_max_left _ _
+    have hm2 : PepDurable.now st te ≤ max st.mark (PepDurable.now st te) :=
+      Int.le_max_right _ _
+    rw [step_spend_eq] at h ⊢
     by_cases h1 : d.body.exp ≤ max st.mark (PepDurable.now st te)
-    · rw [if_pos h1] at h; cases h
+    · rw [if_pos h1] at h
+      exact absurd h (by simp)
     · rw [if_neg h1] at h ⊢
       by_cases h2 : PepDurable.present st.spent d.body.tok = true
-      · rw [if_pos h2] at h; cases h
+      · rw [if_pos h2] at h
+        exact absurd h (by simp)
       · rw [if_neg h2]
-        have hn : te ≤ PepDurable.now st te := (rust_clock_admissible st te).1
-        have hm1 : st.mark ≤ max st.mark (PepDurable.now st te) := Int.le_max_left _ _
-        have hm2 : PepDurable.now st te ≤ max st.mark (PepDurable.now st te) :=
-          Int.le_max_right _ _
-        refine ⟨by omega, by omega, ?_⟩
-        exact List.mem_cons_self
-  · cases h
+        exact ⟨by omega, by omega, List.Mem.head _⟩
+  · rw [if_neg hc] at h
+    exact absurd h (by simp)
 
 /-- The store refuses a token it already holds, whatever the clock (L6, `AlreadySpent`). -/
 theorem link_check_store_held {Sig : Type} [DecidableEq Sig] (kSign : Body → Sig)
     (st : PepDurable.State) (te : Int) (d : Decision Sig) (av : Bool) (fa : Nat)
     (hp : PepDurable.present st.spent d.body.tok = true) :
     (pepSpend kSign st te d av fa .none).2 = false := by
-  unfold pepSpend
-  split
-  · simp only [PepDurable.step]
-    split
-    · rfl
-    · rw [if_pos hp]
-  · rfl
+  rw [pepSpend_none_eq]
+  by_cases hc : d.sig = kSign d.body ∧ Pep.permitting (Pep.final (toPep d.body.verdict)
+      (toPep d.body.authority) [toPep d.body.legit]) = true ∧ av = true ∧ fa = d.body.fp
+  · rw [if_pos hc, step_spend_eq]
+    by_cases h1 : d.body.exp ≤ max st.mark (PepDurable.now st te)
+    · rw [if_pos h1]
+    · rw [if_neg h1, if_pos hp]
+  · rw [if_neg hc]
 
 /-! ## L7: `Pep::execute_in_context` -> the effect closure (permit -> executor)
 
@@ -9598,11 +9620,12 @@ theorem link_pep_audit {Hash : Type} (M : Audit.Model (Nat × Nat) Hash) (l : Au
       Audit.Valid M (auditWrite M l (tok, fp) f).1.1 := by
   cases f with
   | none =>
-    refine ⟨fun _ => ?_, fun h => by cases h, (auditWrite M l (tok, fp) .none).1.2⟩
+    refine ⟨fun _ => ?_, fun h => absurd h (by simp [auditWrite]),
+      (auditWrite M l (tok, fp) .none).1.2⟩
     simp [auditWrite, auditAppend, Audit.mk]
-  | timeout => exact ⟨fun h => by cases h, fun _ => rfl, l.2⟩
-  | storage => exact ⟨fun h => by cases h, fun _ => rfl, l.2⟩
-  | cryptoErr => exact ⟨fun h => by cases h, fun _ => rfl, l.2⟩
+  | timeout => exact ⟨fun h => absurd h (by simp [auditWrite]), fun _ => rfl, l.2⟩
+  | storage => exact ⟨fun h => absurd h (by simp [auditWrite]), fun _ => rfl, l.2⟩
+  | cryptoErr => exact ⟨fun h => absurd h (by simp [auditWrite]), fun _ => rfl, l.2⟩
 
 /-! ## L4: `TrustedPath::execute_in_context` -> `Pep::execute_in_context` (ticket -> PEP)
 
