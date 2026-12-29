@@ -173,7 +173,8 @@ selftest, audit, jcs, meet, sign, policy, llm and install (merged from `task/ada
 | `formal/audit/Verdict.lean` | verdict lattice of `dos-core` | 12 |
 | `formal/authority/Authority.lean` | attenuation, delegation, expiry, epoch, revocation | 23 |
 | `formal/pep/Pep.lean` | verdict composition and one-time spend | 21 |
-| **Total (Lean 4.36.0)** | | **68** |
+| `formal/os-boundary/Boundary.lean` | OS boundary: confined effects only via the PEP channel | 21 |
+| **Total (Lean 4.36.0)** | | **89** |
 
 On `ws/consent` (not merged): `formal/core-v2/CoreV2.lean` gains a `ConsentV2` block of 39
 theorems (161 `theorem` declarations in the file, 2026-12-16) (consent v2 validity rule, `decideC_allow_iff`, WYSIWYS, inalienable, fraud,
@@ -218,6 +219,13 @@ canonicalization and complete mediation are OPEN. Status and the F3 list are in
   wired in, because it weakens a security gate and the owner decides that.
 - **Merged into `rust/integrate` (local, not pushed):** `fix/pep-gateway`, `task/owner-domain`
   (with its Lean theorem), `task/strict`. `review/rt-pep` is inside `fix/pep-gateway`.
+- **MEDIATION-01 (OS boundary, PR #37):** Linux boundary for tool processes in `dos-exec`, and
+  (round 4) agent mode: `decision-os confine-agent` confines the agent itself (Linux: own uid,
+  network namespace with only the gate's egress relays, Landlock, seccomp, no_new_privs;
+  Windows: Low integrity, reads and network NOT confined). CLI: `mcp-proxy`/`proxy
+  --os-boundary`, `<home>/os-boundary.json`; launcher shipped beside `decision-os`
+  (`design/os-boundary.md`, `status/os-boundary.md`). TESTED in CI as root on a real kernel
+  (agent mode not in the Lean model); needs a fresh red-team and verifier round.
 - **PR #17** (`task/trusted-path-1`): red-team round 1 (RT-TP1-01..04: forged and reused
   approval ids, float arguments, model route variants) fixed with the repros kept; approvals
   lift an Ask only through a human-resolved record and are spent once. Verifier round 1
