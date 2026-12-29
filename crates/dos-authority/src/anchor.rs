@@ -130,4 +130,74 @@ mod proofs {
             "root outside refused"
         );
     }
+
+    // ---- EXPERIMENT (exp/e15-kani-mem only, not for merge): the same harness split into
+    // cases. `owner_check_case(len, kind)` is the body above with `len` fixed, and `kind`
+    // fixed when `Some`.
+    fn owner_check_case(len: usize, fixed_kind: Option<OwnerKind>) {
+        let (mut b0, mut b1, mut b2) = ([0u8; N], [0u8; N], [0u8; N]);
+        let (Some(d0), Some(d1), Some(r0)) =
+            (any_ascii(&mut b0), any_ascii(&mut b1), any_ascii(&mut b2))
+        else {
+            return;
+        };
+        let all = [String::from(d0), String::from(d1)];
+        let Some(domain) = all.get(..len) else {
+            return;
+        };
+        let root = [String::from(r0)];
+        let kind = match fixed_kind {
+            Some(k) => k,
+            None => any_kind(),
+        };
+        let ok = check_owner(kind, domain, &root).is_ok();
+        let covered = domain.iter().any(|d| covers(d, r0));
+        if ok {
+            assert!(kind == OwnerKind::Human);
+            assert!(!domain.is_empty());
+            assert!(covered);
+        }
+        if kind == OwnerKind::Human && covered && domain.iter().all(|d| resource_is_valid(d)) {
+            assert!(ok);
+        }
+        kani::cover!(ok, "owned root accepted");
+        kani::cover!(
+            kind == OwnerKind::Machine && covered,
+            "machine anchor refused"
+        );
+        kani::cover!(
+            kind == OwnerKind::Human && !covered && len > 0,
+            "root outside refused"
+        );
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn exp_len0() {
+        owner_check_case(0, None);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn exp_len1() {
+        owner_check_case(1, None);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn exp_len2() {
+        owner_check_case(2, None);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn exp_len2_human() {
+        owner_check_case(2, Some(OwnerKind::Human));
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn exp_len2_machine() {
+        owner_check_case(2, Some(OwnerKind::Machine));
+    }
 }

@@ -1,0 +1,91 @@
+name: exp-kani-e15
+# EXPERIMENT ONLY (branch exp/e15-kani-mem, never merged). Why does the E15 Kani harness
+# anchor::proofs::owner_check_accepts_exactly_human_covered_roots kill the runner in formal/kani
+# (PR #65; also #13 runs 47395962765 and 49838490107)? Every variant runs alone in its own job
+# under a memory sampler. The sampler prints MemAvailable and the largest process every 10 s.
+# A watchdog kills cbmc below 800 MB available, so an out-of-memory run ends with a WATCHDOG
+# line instead of a dead runner. /usr/bin/time -v reports the peak RSS.
+on:
+  push:
+    branches: [exp/e15-kani-mem]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  KANI_VERSION: "0.68.0"
+
+jobs:
+  kani:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: base-minisat-alone
+            solver: ""
+            harnesses: "anchor::proofs::owner_check_accepts_exactly_human_covered_roots"
+          - variant: cadical-alone
+            solver: cadical
+            harnesses: "anchor::proofs::owner_check_accepts_exactly_human_covered_roots"
+          - variant: kissat-alone
+            solver: kissat
+            harnesses: "anchor::proofs::owner_check_accepts_exactly_human_covered_roots"
+          - variant: split-minisat
+            solver: ""
+            harnesses: "anchor::proofs::exp_len0 anchor::proofs::exp_len1 anchor::proofs::exp_len2_machine anchor::proofs::exp_len2_human anchor::proofs::exp_len2"
+    name: kani ${{ matrix.variant }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Runner resources
+        run: |
+          nproc; free -m; df -h / | tail -1
+          grep -E 'MemTotal|SwapTotal' /proc/meminfo
+          [ -x /usr/bin/time ] || { sudo apt-get update -qq && sudo apt-get install -y -qq time; }
+      - name: Install Kani
+        run: |
+          cargo install --locked kani-verifier --version "${KANI_VERSION}"
+          cargo kani setup
+      - name: Solver attribute on the original harness (solver variants only)
+        if: matrix.solver != ''
+        run: |
+          f=crates/dos-authority/src/anchor.rs
+          sed -i "/fn owner_check_accepts_exactly_human_covered_roots()/i\    #[kani::solver(${{ matrix.solver }})]" "$f"
+          grep -n -B3 'fn owner_check_accepts_exactly_human_covered_roots()' "$f"
+      - name: Run the harness(es) under the memory sampler
+        shell: bash
+        run: |
+          set -u
+          (
+            i=0; peak=0
+            while true; do
+              avail=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo)
+              read -r rss comm < <(ps -eo rss=,comm= --sort=-rss | head -1)
+              rss=$((rss / 1024)); [ "$rss" -gt "$peak" ] && peak=$rss
+              if [ $((i % 5)) -eq 0 ]; then
+                echo "MEM $(date +%T) avail=${avail}MB top=${comm}:${rss}MB peak_top=${peak}MB"
+              fi
+              if [ "$avail" -lt 800 ]; then
+                echo "WATCHDOG $(date +%T): MemAvailable ${avail}MB < 800MB, top=${comm}:${rss}MB; killing cbmc"
+                pkill -9 -f cbmc || true
+              fi
+              i=$((i + 1)); sleep 2
+            done
+          ) &
+          mon=$!
+          fail=0
+          for h in ${{ matrix.harnesses }}; do
+            echo "=== HARNESS $h (solver: ${{ matrix.solver || 'default (minisat)' }}) start $(date +%T)"
+            /usr/bin/time -v timeout 50m cargo kani -p dos-authority --harness "$h" --exact --verbose \
+              > "$RUNNER_TEMP/kani.log" 2> "$RUNNER_TEMP/time.log"
+            rc=$?
+            grep -E 'Generated [0-9]+ VCC|Running propositional|Solving with|Runtime (Symex|Solver|Postprocess|Convert SSA|decision procedure)|VERIFICATION|Verification Time|SUCCESS|FAILURE|out of memory|std::bad_alloc|Killed|error' "$RUNNER_TEMP/kani.log" | tail -40
+            grep -E 'Maximum resident set size|Elapsed \(wall clock\)|Exit status' "$RUNNER_TEMP/time.log"
+            echo "=== HARNESS $h rc=$rc end $(date +%T)"
+            [ $rc -eq 0 ] || fail=1
+          done
+          kill $mon || true
+          exit $fail
