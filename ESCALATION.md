@@ -621,3 +621,13 @@ holds the bucket is still an escape. Design: `design/audit-s3-anchor.md` (an `S3
 `dos_audit::Anchor`, entries plus signed heads, put-only role, MinIO object-lock test in CI as
 a stand-in, real AWS as a manual owner step). Not implemented yet; condition (b) of E-GU-1
 item 5 stays OPEN until it is implemented and the release-gate test passes.
+
+### E9 resolution note (2026-12-29, D-10, append-only)
+
+`oracle/sluicegate-py` was removed from this repository together with its five workflows
+(`oracle-sluicegate-{ci,formal,sandbox,seccomp,tcb-tests}.yml`). It was a copy of
+Aliipou/sluicegate `c731f31e23a64363d2128b989d0422fdcf8a1797` (383 of 386 blobs identical; the
+other three, `authgate-kernel/{Cargo.toml,Cargo.lock,deny.toml}`, carried the wasmtime bumps
+that sluicegate main also has, at equal or newer versions). The RUSTSEC-2026-0573 exception
+(never wired) and the supply-chain job it would have relaxed are gone with it. E9 is closed for
+this repository; sluicegate's own CI owns the advisory.

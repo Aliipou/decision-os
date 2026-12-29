@@ -5,7 +5,7 @@ still works. This index groups them. Statements in oracle documents describe the
 oracle at import time; where they disagree with the code, the code and tests win,
 and `spec/KNOWN_GAPS.md` records the disagreement.
 
-`SG` = `../oracle/sluicegate-py/`, `DM` = `../oracle/decision-os-min/`,
+`SG` = `Aliipou/sluicegate@c731f31` (external; the in-repo copy was removed, D-10), `DM` = `../oracle/decision-os-min/`,
 `CS` = `../oracle/contracts-spec/`.
 
 ## Normative (this repository)
@@ -27,24 +27,24 @@ and `spec/KNOWN_GAPS.md` records the disagreement.
 
 ## Security model
 
-- SG: [threat model](../oracle/sluicegate-py/THREAT_MODEL.md), [threat and defense pairs](../oracle/sluicegate-py/THREAT_DEFENSE_PAIRS.md), [assumptions](../oracle/sluicegate-py/ASSUMPTIONS.md), [semantics](../oracle/sluicegate-py/SEMANTICS.md), [TCB](../oracle/sluicegate-py/TCB.md), [TCB discipline](../oracle/sluicegate-py/TCB_DISCIPLINE.md), [key management](../oracle/sluicegate-py/KEY_MANAGEMENT.md), [label propagation](../oracle/sluicegate-py/LABEL_PROPAGATION.md), [security](../oracle/sluicegate-py/SECURITY.md), [findings](../oracle/sluicegate-py/FINDINGS.md)
+- SG: [threat model](https://github.com/Aliipou/sluicegate/blob/c731f31e23a64363d2128b989d0422fdcf8a1797/THREAT_MODEL.md), [threat and defense pairs](https://github.com/Aliipou/sluicegate/blob/c731f31e23a64363d2128b989d0422fdcf8a1797/THREAT_DEFENSE_PAIRS.md), [assumptions](https://github.com/Aliipou/sluicegate/blob/c731f31e23a64363d2128b989d0422fdcf8a1797/ASSUMPTIONS.md), [semantics](https://github.com/Aliipou/sluicegate/blob/c731f31e23a64363d2128b989d0422fdcf8a1797/SEMANTICS.md), [TCB](https://github.com/Aliipou/sluicegate/blob/c731f31e23a64363d2128b989d0422fdcf8a1797/TCB.md), [TCB discipline](https://github.com/Aliipou/sluicegate/blob/c731f31e23a64363d2128b989d0422fdcf8a1797/TCB_DISCIPLINE.md), [key management](https://github.com/Aliipou/sluicegate/blob/c731f31e23a64363d2128b989d0422fdcf8a1797/KEY_MANAGEMENT.md), [label propagation](https://github.com/Aliipou/sluicegate/blob/c731f31e23a64363d2128b989d0422fdcf8a1797/LABEL_PROPAGATION.md), [security](https://github.com/Aliipou/sluicegate/blob/c731f31e23a64363d2128b989d0422fdcf8a1797/SECURITY.md), [findings](https://github.com/Aliipou/sluicegate/blob/c731f31e23a64363d2128b989d0422fdcf8a1797/FINDINGS.md)
 - DM: [security](../oracle/decision-os-min/SECURITY.md), [docs folder](../oracle/decision-os-min/docs/)
 
 ## Formal
 
 - This repository: [formal/audit/](../formal/audit/) (Lean 4 models of the audit chain and the verdict logic).
-- SG: [formal/](../oracle/sluicegate-py/formal/) (Lean 4, TLA+, Kani), [axiomatic foundation](../oracle/sluicegate-py/AXIOMATIC_FOUNDATION.md)
+- SG: [formal/](https://github.com/Aliipou/sluicegate/blob/c731f31e23a64363d2128b989d0422fdcf8a1797/formal/) (Lean 4, TLA+, Kani), [axiomatic foundation](https://github.com/Aliipou/sluicegate/blob/c731f31e23a64363d2128b989d0422fdcf8a1797/AXIOMATIC_FOUNDATION.md)
 
 ## Decisions and positioning
 
-- SG: [status](../oracle/sluicegate-py/STATUS.md), [decisions](../oracle/sluicegate-py/DECISIONS.md), [non-goals](../oracle/sluicegate-py/NON_GOALS.md), [why not OPA](../oracle/sluicegate-py/WHY_NOT_OPA.md), [why not DLP](../oracle/sluicegate-py/WHY_NOT_DLP.md), [green team](../oracle/sluicegate-py/GREEN_TEAM_authgate.md), [real agent test](../oracle/sluicegate-py/REAL_AGENT_TEST.md), [MCP standardization](../oracle/sluicegate-py/MCP_STANDARDIZATION.md), [positioning](../oracle/sluicegate-py/POSITIONING.md), [prior art](../oracle/sluicegate-py/PRIOR_ART.md), [first adopter](../oracle/sluicegate-py/FIRST_ADOPTER.md)
+- SG: [status](https://github.com/Aliipou/sluicegate/blob/c731f31e23a64363d2128b989d0422fdcf8a1797/STATUS.md), [decisions](https://github.com/Aliipou/sluicegate/blob/c731f31e23a64363d2128b989d0422fdcf8a1797/DECISIONS.md), [non-goals](https://github.com/Aliipou/sluicegate/blob/c731f31e23a64363d2128b989d0422fdcf8a1797/NON_GOALS.md), [why not OPA](https://github.com/Aliipou/sluicegate/blob/c731f31e23a64363d2128b989d0422fdcf8a1797/WHY_NOT_OPA.md), [why not DLP](https://github.com/Aliipou/sluicegate/blob/c731f31e23a64363d2128b989d0422fdcf8a1797/WHY_NOT_DLP.md), [green team](https://github.com/Aliipou/sluicegate/blob/c731f31e23a64363d2128b989d0422fdcf8a1797/GREEN_TEAM_authgate.md), [real agent test](https://github.com/Aliipou/sluicegate/blob/c731f31e23a64363d2128b989d0422fdcf8a1797/REAL_AGENT_TEST.md), [MCP standardization](https://github.com/Aliipou/sluicegate/blob/c731f31e23a64363d2128b989d0422fdcf8a1797/MCP_STANDARDIZATION.md), [positioning](https://github.com/Aliipou/sluicegate/blob/c731f31e23a64363d2128b989d0422fdcf8a1797/POSITIONING.md), [prior art](https://github.com/Aliipou/sluicegate/blob/c731f31e23a64363d2128b989d0422fdcf8a1797/PRIOR_ART.md), [first adopter](https://github.com/Aliipou/sluicegate/blob/c731f31e23a64363d2128b989d0422fdcf8a1797/FIRST_ADOPTER.md)
 - CS: [positioning](../oracle/contracts-spec/POSITIONING.md), [claim audit](../oracle/contracts-spec/CLAIM_AUDIT.md)
 
 ## Operations (oracle era; to be rewritten for the Rust service)
 
-- SG: [deployment](../oracle/sluicegate-py/DEPLOYMENT.md), [infra](../oracle/sluicegate-py/INFRA.md), [disaster recovery](../oracle/sluicegate-py/DISASTER_RECOVERY.md), [incident response](../oracle/sluicegate-py/INCIDENT_RESPONSE.md), [migration](../oracle/sluicegate-py/MIGRATION.md)
+- SG: [deployment](https://github.com/Aliipou/sluicegate/blob/c731f31e23a64363d2128b989d0422fdcf8a1797/DEPLOYMENT.md), [infra](https://github.com/Aliipou/sluicegate/blob/c731f31e23a64363d2128b989d0422fdcf8a1797/INFRA.md), [disaster recovery](https://github.com/Aliipou/sluicegate/blob/c731f31e23a64363d2128b989d0422fdcf8a1797/DISASTER_RECOVERY.md), [incident response](https://github.com/Aliipou/sluicegate/blob/c731f31e23a64363d2128b989d0422fdcf8a1797/INCIDENT_RESPONSE.md), [migration](https://github.com/Aliipou/sluicegate/blob/c731f31e23a64363d2128b989d0422fdcf8a1797/MIGRATION.md)
 - DM: [README](../oracle/decision-os-min/README.md), [infra](../oracle/decision-os-min/INFRA.md), [benchmarks](../oracle/decision-os-min/BENCHMARKS.md)
 
 ## History (not current status)
 
-- SG: master plan, TODO, infrastructure plan, branches, industry and deployment readiness, feature freeze, changelog, comparative evaluation, team: all at the root of `oracle/sluicegate-py/`.
+- SG: master plan, TODO, infrastructure plan, branches, industry and deployment readiness, feature freeze, changelog, comparative evaluation, team: all at the root of Aliipou/sluicegate@c731f31.

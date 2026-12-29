@@ -14,7 +14,7 @@ done is `CLAUDE.md`.
 | Path | What |
 |---|---|
 | `oracle/decision-os-min/` | The Python kernel, executor and gateway (shipped as `decision-os-min`). Frozen reference. |
-| `oracle/sluicegate-py/` | sluicegate: capability authority, Rust TCB, Lean and TLA+ models. Frozen reference. |
+| (external) [`Aliipou/sluicegate@c731f31`](https://github.com/Aliipou/sluicegate/tree/c731f31e23a64363d2128b989d0422fdcf8a1797) | sluicegate: capability authority, Rust TCB, Lean and TLA+ models. The in-repo copy was removed (D-10); its own repo and CI are the reference. |
 | `oracle/contracts-spec/` | The Authority Enforcement Profile (AE-1..AE-10) and its conformance suite. Frozen reference. |
 | `spec/` | The normative spec. `spec/KNOWN_GAPS.md` lists every gap found in the oracles and what Rust must do instead. |
 | `conformance/` | Language-neutral test vectors and the runner that checks any implementation against them (arrives with the first Rust tasks; `dos-audit` exists). |
