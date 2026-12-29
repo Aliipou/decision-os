@@ -10,6 +10,6 @@ Measures; changes no production code. Runs only in GitHub Actions (`.github/work
 - `crates/dos-cli/tests/perf_e2e.rs`: end-to-end `tools/call` through `decision-os mcp-proxy`
   (legacy and trusted paths, allowed and denied) in front of `dos-exec-fake-mcp`, closed loop,
   the stub alone as reference, cold start and gateway peak RSS (Linux `/proc`).
-- `summarize.py`: Markdown tables from one or more run directories, with p50 spread across runs.
+- `summarize.rs`: standalone Rust (no deps, built with plain `rustc`), Markdown tables from one or more run directories, with p50 spread across runs.
 
 All perf tests are `#[ignore]`: the normal test suites do not run them.

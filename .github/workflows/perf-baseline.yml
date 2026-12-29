@@ -40,46 +40,27 @@ jobs:
           done
           cargo test --release --locked -p dos-cli --test perf_e2e --no-run
       - name: Record environment
+        env:
+          MATRIX_RUN: ${{ matrix.run }}
         run: |
           mkdir -p perf-out
-          python3 - <<'EOF'
-          import json, os, subprocess
-          def sh(c):
-              try:
-                  return subprocess.run(c, shell=True, capture_output=True, text=True).stdout.strip()
-              except Exception as e:
-                  return f"error: {e}"
-          env = {
-            "sha": os.environ.get("GITHUB_SHA"),
-            "ref": os.environ.get("GITHUB_REF"),
-            "run_id": os.environ.get("GITHUB_RUN_ID"),
-            "run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT"),
-            "matrix_run": "${{ matrix.run }}",
-            "runner_name": os.environ.get("RUNNER_NAME"),
-            "runner_image": os.environ.get("ImageOS", "") + " " + os.environ.get("ImageVersion", ""),
-            "cpu": sh("lscpu | sed -n 's/^Model name:[[:space:]]*//p' | head -1"),
-            "lscpu": sh("lscpu"),
-            "nproc": sh("nproc"),
-            "mem": sh("free -m | sed -n 2p"),
-            "kernel": sh("uname -r"),
-            "os": sh(". /etc/os-release && echo $PRETTY_NAME"),
-            "rustc": sh("rustc -V"),
-            "rustc_vv": sh("rustc -vV"),
-            "cargo": sh("cargo -V"),
-            "rustflags_config": sh("cat .cargo/config.toml | grep -v '^#'"),
-            "rustflags_env": os.environ.get("RUSTFLAGS", ""),
-            "profile": "release (workspace default: no [profile.release] overrides)",
-            "disk_dir": os.environ.get("RUNNER_TEMP"),
-            "disk_fs": sh("df -T \"$RUNNER_TEMP\" | tail -1"),
-            "tmpfs_fs": sh("df -T /dev/shm | tail -1"),
-            "python": sh("python3 -V"),
-            "iterations": os.environ.get("PERF_N"),
-            "warmup": os.environ.get("PERF_WARMUP"),
-            "cold_reps": os.environ.get("PERF_COLD_N"),
-          }
-          json.dump(env, open("perf-out/env.json", "w"), indent=1)
-          print(json.dumps({k: v for k, v in env.items() if k != "lscpu"}, indent=1))
-          EOF
+          lscpu > perf-out/lscpu.txt
+          rustc -vV > perf-out/rustc-vV.txt
+          jq -cn \
+            --arg sha "$GITHUB_SHA" --arg ref "$GITHUB_REF" \
+            --arg run_id "$GITHUB_RUN_ID" --arg run_attempt "$GITHUB_RUN_ATTEMPT" \
+            --arg matrix_run "$MATRIX_RUN" --arg runner_name "$RUNNER_NAME" \
+            --arg runner_image "${ImageOS:-} ${ImageVersion:-}" \
+            --arg cpu "$(lscpu | sed -n 's/^Model name:[[:space:]]*//p' | head -1)" \
+            --arg nproc "$(nproc)" --arg mem "$(free -m | sed -n 2p)" \
+            --arg kernel "$(uname -r)" --arg os "$(. /etc/os-release && echo "$PRETTY_NAME")" \
+            --arg rustc "$(rustc -V)" --arg cargo "$(cargo -V)" \
+            --arg rustflags_env "${RUSTFLAGS:-}" \
+            --arg rustflags_config "$(grep -v '^#' .cargo/config.toml | tr '\n' ' ')" \
+            --arg profile "release (workspace has no [profile.release] overrides)" \
+            --arg disk_fs "$(df -T "$RUNNER_TEMP" | tail -1)" --arg tmpfs_fs "$(df -T /dev/shm | tail -1)" \
+            --arg iterations "$PERF_N" --arg warmup "$PERF_WARMUP" --arg cold_reps "$PERF_COLD_N" \
+            '$ARGS.named' | tee perf-out/env.json
       - name: Binary sizes
         run: |
           for b in target/release/decision-os target/release/dos-exec-fake-mcp; do
@@ -108,7 +89,8 @@ jobs:
       - name: Summary
         if: always()
         run: |
-          python3 perf/summarize.py perf-out | tee perf-out/summary.md
+          rustc --edition 2021 -O perf/summarize.rs -o "$RUNNER_TEMP/perf-summarize"
+          "$RUNNER_TEMP/perf-summarize" perf-out | tee perf-out/summary.md
           cat perf-out/summary.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
@@ -123,6 +105,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+      - name: Install the pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
       - uses: actions/download-artifact@v4
         with:
           pattern: perf-run-*
@@ -130,7 +114,8 @@ jobs:
       - name: Aggregate table
         run: |
           ls runs
-          python3 perf/summarize.py runs/perf-run-* | tee aggregate.md
+          rustc --edition 2021 -O perf/summarize.rs -o "$RUNNER_TEMP/perf-summarize"
+          "$RUNNER_TEMP/perf-summarize" runs/perf-run-* | tee aggregate.md
           cat aggregate.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
