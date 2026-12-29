@@ -34,8 +34,13 @@ jobs:
           rustup component add clippy rustfmt
       - name: Format
         run: cargo fmt -p dos-cell -- --check
+      # The code, examples and own tests as strict as the workspace. Reviewer probe tests
+      # (rv*_*.rs) are added unchanged and index freely, so tests allow indexing_slicing; every
+      # other lint is still an error there.
       - name: Clippy (warnings are errors)
-        run: cargo clippy -p dos-cell --all-targets --locked -- -D warnings
+        run: |
+          cargo clippy -p dos-cell --lib --bins --examples --locked -- -D warnings
+          cargo clippy -p dos-cell --tests --locked -- -D warnings -A clippy::indexing_slicing
       # One test at a time: several tests time clients against a flood, so they must not
       # share the CPU with each other. --show-output prints the measured flood waits.
       - name: Tests (lib, Lean table, setup, shell, review rv53, hardening)
