@@ -17,7 +17,8 @@ name: formal-stack
 # this workflow until sluicegate is reachable from decision-os CI.
 on:
   push:
-    branches: [main]
+    # rust/integrate is the integration line (PR #2): merges into it are checked too.
+    branches: [main, rust/integrate]
     paths: ["formal/**", ".github/workflows/formal-stack.yml", "scripts/proof-gates/**"]
   pull_request:
     paths: ["formal/**", ".github/workflows/formal-stack.yml", "scripts/proof-gates/**"]
