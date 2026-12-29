@@ -33,7 +33,7 @@
 # out of scope of this file.
 
 [meta]
-base = "proof/links on proof/closed-discharge eff2b66 (origin/rust/integrate ad3bda0)"
+base = "proof/links on proof/closed-discharge 6f0f67d (merges origin/rust/integrate 6a0bbc4); live-path blobs unchanged since ad3bda0"
 composed_file = "formal/links/Stack.lean"
 composed_theorem = "LinksStack.links_f1"
 composed_obligations = ["L1-CL-TOP", "L1-F1-TOP"]

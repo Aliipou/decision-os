@@ -1,6 +1,6 @@
 # proof/links: status
 
-Branch `proof/links`, based on `proof/closed-discharge` (PR #53, eff2b66) on `rust/integrate` ad3bda0.
+Branch `proof/links`, based on `proof/closed-discharge` (PR #53, 6f0f67d), which merges `rust/integrate` 6a0bbc4. Every live-path blob in LINKS.toml is unchanged since ad3bda0.
 Design: `design/proof-links.md`. Obligation ids: `assurance/obligations.toml` (PR #54).
 
 ## What exists
