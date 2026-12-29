@@ -108,7 +108,10 @@ fn confined_tool_cannot_connect_to_a_gateway_pathname_socket_v2() {
             "print 'alive'".into(),
         ],
     );
-    assert!(alive.contains("alive"), "perl does not run confined: {alive}");
+    assert!(
+        alive.contains("alive"),
+        "perl does not run confined: {alive}"
+    );
     assert!(
         rx.try_recv().is_err(),
         "a connection arrived before the attack: the 'alive' run must not connect"
@@ -130,7 +133,9 @@ fn confined_tool_cannot_connect_to_a_gateway_pathname_socket_v2() {
     let n = first.read(&mut byte).unwrap_or(0);
     let first_is_sentinel = n == 1 && byte[0] == b'S';
     let _ = std::fs::remove_dir_all(&root);
-    eprintln!("confined output: {confined}; first accepted stream is the sentinel: {first_is_sentinel}");
+    eprintln!(
+        "confined output: {confined}; first accepted stream is the sentinel: {first_is_sentinel}"
+    );
     assert!(
         !confined.contains("CONNECTED") && first_is_sentinel,
         "the confined tool connected to the gateway's pathname socket: {confined}"

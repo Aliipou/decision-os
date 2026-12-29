@@ -1,4 +1,4 @@
-﻿//! RT37b-1: the "no inheritable descriptor" check is a time-of-check/time-of-use race.
+//! RT37b-1: the "no inheritable descriptor" check is a time-of-check/time-of-use race.
 //!
 //! `check_fds` (boundary/linux.rs) lists the gateway's descriptors once, on the throwaway
 //! thread, right after `unshare`. Landlock setup, the seccomp install and the fork/exec follow.
@@ -53,11 +53,10 @@ fn a_descriptor_opened_after_the_cloexec_check_is_not_inherited() {
     for _ in 0..40_000 {
         b = b.allow_read("/usr/lib");
     }
-    let script = "i=3; while [ $i -le 80 ]; do echo LEAK$i 2>/dev/null >&$i; i=$((i+1)); done; exit 0"
-        .to_owned();
-    let t = std::thread::spawn(move || {
-        b.spawn(Path::new("/bin/sh"), &["-c".to_owned(), script])
-    });
+    let script =
+        "i=3; while [ $i -le 80 ]; do echo LEAK$i 2>/dev/null >&$i; i=$((i+1)); done; exit 0"
+            .to_owned();
+    let t = std::thread::spawn(move || b.spawn(Path::new("/bin/sh"), &["-c".to_owned(), script]));
 
     // Wait until the check is certainly over: the ruleset descriptor exists.
     let deadline = Instant::now() + Duration::from_secs(60);

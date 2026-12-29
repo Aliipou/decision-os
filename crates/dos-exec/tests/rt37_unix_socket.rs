@@ -102,7 +102,10 @@ fn confined_tool_cannot_connect_to_a_gateway_pathname_socket() {
             "print 'alive'".into(),
         ],
     );
-    assert!(alive.contains("alive"), "perl does not run confined: {alive}");
+    assert!(
+        alive.contains("alive"),
+        "perl does not run confined: {alive}"
+    );
 
     let before = accepted.load(Ordering::SeqCst);
     let confined = run_probe_confined(&b, &probe, &sargs);
