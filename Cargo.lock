@@ -332,6 +332,7 @@ dependencies = [
 name = "dos-pep"
 version = "0.1.0"
 dependencies = [
+ "dos-audit",
  "dos-core",
  "dos-store",
  "proptest",
