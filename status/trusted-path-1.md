@@ -28,8 +28,8 @@ edited the existing `crates/dos-gateway/tests/wire.rs` (forbidden): reverted wit
     spent store `kernel/spent.sqlite` (or any `SpentStore` via `open_with_spent_store`), and
     `PepSink`. API: `propose(target, args, hints, approval)`, `execute(ticket, effect)`,
     `submit`. The ticket carries the authority and evaluators it was minted under.
-  - `PepSink`: `dos-pep`'s intent entry has `kid`, which `dos_audit::FileSink` reserves and
-    refuses, so every PEP intent was `audit_unavailable`. Written as `decision_kid`.
+  - `PepSink`: forwards to `dos_audit::FileSink` unchanged. (It used to rename the PEP's `kid`;
+    since DOS-TR-1 / PR #44 `dos-pep` writes `decision_kid` itself.)
   - `model.rs`: `TrustedGate` only proposes (`TrustedPath::submit`); `ModelProxy` relay.
   - `lib.rs`: `GatePath` (default `Legacy`, see ESCALATION E33), `build_proxy_with`,
     `build_model_proxy`; the engine is built once and shared with the minter.
@@ -140,8 +140,8 @@ Clippy (gate flags, `-D warnings`) on dos-kernel, dos-exec, dos-gateway, dos-cli
 
   Earlier branch runs overlapped other builds and failed more often (5 of 11). One gate run on
   f87d8cb failed only on this test; see the final gate run below.
-- `PepSink` renames a field the PEP writes; a verifier of PEP entries must read
-  `decision_kid`.
+- A verifier of PEP intent entries must read `decision_kid` (written by `dos-pep` since
+  DOS-TR-1; `PepSink` no longer rewrites entries).
 - Observe mode now enforces. A user who relied on observe to run everything will see refusals
   (the reason text says observe does not lift it).
 
