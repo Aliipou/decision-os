@@ -1,0 +1,67 @@
+name: proof-links
+
+# Composition of the per-layer proofs through the real call sites (LAYER_PLAN.md "Composition"):
+#   - formal/links/assemble.py --check: the generated link files are verbatim copies + sources;
+#   - the axiom gate (scripts/proof-gates/lean-axiom-gate.sh) on formal/links/Links.lean and
+#     formal/links/Stack.lean: they elaborate with the pinned Lean, only standard axioms, every
+#     declaration replayed by the kernel, exact theorem counts (formal/theorem-floors.txt);
+#   - scripts/check-links.py --lean: every LINKS.toml row's call site and blob sha are current, no
+#     unlisted caller of a proved entry point (side-path scan), every link theorem exists and
+#     #print axioms shows only propext / Classical.choice / Quot.sound;
+#   - scripts/check-links.py --self-test: planted mutants (dropped check at a call site, unlisted
+#     callers, sorry'd / missing link theorem, custom axiom, REFINED claim on another sha) must
+#     each fail, counted only after the unmutated base and an unmutated copy pass in this run.
+# Runs on every change to code a row points at (crates/**), to the proofs, or to this file.
+on:
+  push:
+    branches: [main, rust/integrate]
+  pull_request:
+    paths:
+      - "crates/**"
+      - "formal/**"
+      - "proofs/**"
+      - "scripts/check-links.py"
+      - "scripts/proof-gates/**"
+      - ".github/workflows/proof-links.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  LEAN_VERSION: "4.36.0"
+
+defaults:
+  run:
+    shell: bash -eo pipefail {0}
+
+jobs:
+  links:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Lean
+        run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+            | sh -s -- -y --default-toolchain "leanprover/lean4:v${LEAN_VERSION}"
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Lean version is the pinned one
+        run: lean --version | tee /dev/stderr | grep -q "version ${LEAN_VERSION}"
+      - name: Generated files are up to date
+        run: |
+          python3 formal/stack/assemble.py --check
+          python3 formal/links/assemble.py --check
+      - name: Axiom gate on the link files (exact theorem counts)
+        run: |
+          bash scripts/proof-gates/lean-axiom-gate.sh --floors formal/theorem-floors.txt \
+            --allowlist formal/axiom-allowlist.txt \
+            formal/links/Links.lean formal/links/Stack.lean | tee "$RUNNER_TEMP/gate.log"
+          grep -q 'PROOF-GATE files=2 .* result=pass' "$RUNNER_TEMP/gate.log"
+      - name: check-links (rows, side paths, link theorems, #print axioms)
+        run: python3 scripts/check-links.py --lean "$(command -v lean)"
+      - name: check-links self-test (planted mutants must fail)
+        run: python3 scripts/check-links.py --self-test

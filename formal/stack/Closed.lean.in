@@ -1,0 +1,512 @@
+/-!
+# The stack with no open obligation
+
+`StackDischarge.model_no_unauthorized_effect` leaves four obligations as hypotheses: the kernel
+(`KernelOblig`), the executor (`ExecOblig`), canonicalization (`CanonOblig`) and complete
+mediation (`Mediation`). This file discharges the four and composes them:
+
+* kernel: `mint` follows `dos-kernel` `Kernel::decide_in_context` line by line (time window,
+  meet of authority and evaluators, sign only ALLOW, token lifetime). Token freshness is not
+  assumed of the kernel (the Rust token is 128 random bits): it becomes the per-run hypothesis
+  `TokNoRepeat`, and `reach_guarded` proves that this loses nothing.
+* executor: `runs` follows `dos-pep` `check::run` rows 11 to 13 and the choice of payload.
+  `transformed_escapes` shows that `ExecOblig` is FALSE for a decision that carries a
+  `transformed_payload`; `mint` never produces one, and `exec_closed` covers what it produces.
+* canonicalization: the fingerprint is `Canon.fingerprint` over the action's view, and the
+  executor may receive the payload members in any order (`canon_closed`).
+* mediation: from the eleven checkable facts of `Bypass` (`mediation_closed`).
+
+`closed_no_unauthorized_effect` is the result. What is left are named facts about the world, not
+gaps in the argument: signatures cannot be forged (`EufCma`), three per-run events do not happen
+(SHA-256 collision on the action bytes, hash collision in the journal, repeated token), no effect
+keeps running after its process died (`NoLateRemote`), and the deployment satisfies
+`Bypass.Holds`. `closed_witness` exhibits an instance of all of them in which an effect runs.
+
+It is a theorem about these models. The link to the Rust code is stated per layer in
+`status/proof-matrix.md`.
+-/
+
+namespace StackClosed
+
+open Stack StackDischarge
+
+/-! ## Kernel -/
+
+/-- `TOKEN_LIFETIME_MS` -/
+def lifetime : Int := 30000
+/-- `MAX_SAFE_MS` -/
+def maxSafe : Int := 9007199254740991
+
+/-- `Minter::mint` and `Kernel::decide_in_context`: the evaluators are the policy's own answer,
+    the legitimacy verdict and any extra ones; nothing but ALLOW is signed. -/
+def mint (fp : Nat) (authority legit : Stack.Verdict) (extra : List Stack.Verdict) (now : Int)
+    (tok : Nat) : Option Body :=
+  if now < 0 ∨ maxSafe < now + lifetime then none
+  else if Pep.composeWith (toPep authority) (toPep authority :: toPep legit :: extra.map toPep)
+      = .allow then some ⟨fp, legit, authority, .allow, tok, now + lifetime⟩
+  else none
+
+theorem composeWith_allow (a : Pep.Verdict) (evs : List Pep.Verdict)
+    (h : Pep.composeWith a evs = .allow) : a = .allow ∧ ∀ e ∈ evs, e = .allow := by
+  have hr := Pep.composeWith_rank a evs
+  rw [h] at hr
+  refine ⟨?_, fun e he => ?_⟩
+  · have := hr.1; cases a <;> simp_all [Pep.rank]
+  · have := hr.2 e he; cases e <;> simp_all [Pep.rank]
+
+/-- What a minted body looks like: every verdict that went in was ALLOW. -/
+theorem mint_spec {fp : Nat} {au l : Stack.Verdict} {extra : List Stack.Verdict} {now : Int}
+    {tok : Nat} {b : Body} (h : mint fp au l extra now tok = some b) :
+    b = ⟨fp, l, au, .allow, tok, now + lifetime⟩ ∧ au = .allow ∧ l = .allow ∧
+      (∀ e ∈ extra, e = .allow) ∧ 0 ≤ now ∧ now + lifetime ≤ maxSafe := by
+  unfold mint at h
+  split at h
+  · cases h
+  · rename_i hn
+    split at h
+    · rename_i hc
+      obtain ⟨ha, he⟩ := composeWith_allow _ _ hc
+      have inj : ∀ v : Stack.Verdict, toPep v = .allow → v = .allow := fun v hv => by
+        cases v <;> first | rfl | cases hv
+      refine ⟨(Option.some.inj h).symm, inj _ ha, inj _ (he _ (by simp)), ?_, by omega, by omega⟩
+      intro e hm
+      exact inj _ (he _ (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ (List.mem_map_of_mem hm))))
+    · cases h
+
+/-- the kernel signs nothing but ALLOW, whatever the evaluators say -/
+theorem mint_refuses {fp : Nat} {au l : Stack.Verdict} {extra : List Stack.Verdict} {now : Int}
+    {tok : Nat} (h : au ≠ .allow ∨ l ≠ .allow ∨ ∃ e ∈ extra, e ≠ .allow) :
+    mint fp au l extra now tok = none := by
+  cases hm : mint fp au l extra now tok with
+  | none => rfl
+  | some b =>
+    obtain ⟨_, ha, hl, he, _⟩ := mint_spec hm
+    rcases h with h | h | ⟨e, hx, h⟩
+    · exact absurd ha h
+    · exact absurd hl h
+    · exact absurd (he e hx) h
+
+/-- The kernel as a relation on traces: it signs what `mint` returns for an action whose
+    legitimacy check and authority check are in the trace. Nothing is said about freshness. -/
+def minter {Act Cred Sig : Type} (fp : Act → Nat) (tr : List (Ev Act Cred Sig)) (b : Body) : Prop :=
+  ∃ a f l cr t f' ok extra now tok,
+    Ev.legit a f l ∈ tr ∧ Ev.auth a cr t f' ok ∈ tr ∧
+    mint (fp a) (if ok then .allow else .deny) l extra now tok = some b
+
+/-- a kernel restricted to tokens it has not used -/
+def guard {Act Cred Sig : Type} (k : List (Ev Act Cred Sig) → Body → Prop)
+    (tr : List (Ev Act Cred Sig)) (b : Body) : Prop :=
+  k tr b ∧ ∀ d : Decision Sig, Ev.sign d ∈ tr → d.body.tok ≠ b.tok
+
+/-- Per-run hypothesis (ledger A-TOK): no two signed decisions of this run carry the same token
+    id. The Rust token is 128 bits from the operating system's generator. -/
+def TokNoRepeat {Act Cred Sig : Type} (tr : List (Ev Act Cred Sig)) : Prop :=
+  ∀ post pre d, tr = post ++ Ev.sign d :: pre → ∀ d', Ev.sign d' ∈ pre → d'.body.tok ≠ d.body.tok
+
+theorem TokNoRepeat.tail {Act Cred Sig : Type} {e : Ev Act Cred Sig} {tr : List (Ev Act Cred Sig)}
+    (h : TokNoRepeat (e :: tr)) : TokNoRepeat tr :=
+  fun post pre d he d' hd => h (e :: post) pre d (by rw [he]; rfl) d' hd
+
+variable {S : Spec}
+
+/-- the same implementation with the kernel guarded -/
+def Guarded (I : Impl S) : Impl S := { I with kernel := guard I.kernel }
+
+def toG (I : Impl S) (c : Cfg I) : Cfg (Guarded I) :=
+  ⟨c.tr, c.pep, c.log, c.recon, c.ready, c.staged⟩
+
+/-- A run without a repeated token is a run of the guarded kernel. -/
+theorem reach_guarded (I : Impl S) {c : Cfg I} (hr : Reach I c) :
+    TokNoRepeat c.tr → Reach (Guarded I) (toG I c) := by
+  induction hr with
+  | init => intro _; exact Reach.init (I := Guarded I)
+  | request c a cr _ ih => intro h; exact Reach.request (I := Guarded I) _ a cr (ih h.tail)
+  | legit c a cr f _ hm ih => intro h; exact Reach.legit (I := Guarded I) _ a cr f (ih h.tail) hm
+  | revoke c i _ ih => intro h; exact Reach.revoke (I := Guarded I) _ i (ih h.tail)
+  | auth c a cr t f _ hm ih => intro h; exact Reach.auth (I := Guarded I) _ a cr t f (ih h.tail) hm
+  | sign c b _ hk ih =>
+    intro h
+    exact Reach.sign (I := Guarded I) _ b (ih h.tail)
+      ⟨hk, fun d hd => h [] c.tr ⟨b, I.kSign b⟩ rfl d hd⟩
+  | spend c pid d a cr t f te av g st _ hkn hte hav hsp ih =>
+    intro h
+    exact Reach.spend (I := Guarded I) (toG I c) pid d a cr t f te av g st (ih h.tail.tail)
+      hkn hte hav hsp
+  | tick c t o _ ih => intro h; exact Reach.tick (I := Guarded I) (toG I c) t o (ih h)
+  | crash c _ ih => intro h; exact Reach.crash (I := Guarded I) (toG I c) (ih h.tail)
+  | prepare c d a _ hd he ih =>
+    intro h; exact Reach.prepare (I := Guarded I) (toG I c) d a (ih h.tail) hd he
+  | effect c d a _ hd ih =>
+    intro h; exact Reach.effect (I := Guarded I) (toG I c) d a (ih h.tail) hd
+  | auditOk c x f l _ hx hw ih =>
+    intro h; exact Reach.auditOk (I := Guarded I) (toG I c) x f l (ih h.tail) hx hw
+  | auditFail c x f l _ hx hw ih =>
+    intro h; exact Reach.auditFail (I := Guarded I) (toG I c) x f l (ih h.tail) hx hw
+  | agent c op a _ hp hw ih =>
+    intro h; exact Reach.agent (I := Guarded I) (toG I c) op a (ih h.tail) hp hw
+  | truncate c l r _ h1 h2 h3 ih =>
+    intro h; exact Reach.truncate (I := Guarded I) (toG I c) l r (ih h.tail) h1 h2 h3
+  | rewrite c l r _ h1 h2 h3 ih =>
+    intro h; exact Reach.rewrite (I := Guarded I) (toG I c) l r (ih h.tail) h1 h2 h3
+  | insert c l r _ h1 h2 h3 ih =>
+    intro h; exact Reach.insert (I := Guarded I) (toG I c) l r (ih h.tail) h1 h2 h3
+
+/-- DISCHARGED: `KernelOblig` for the guarded minter. -/
+theorem kernel_closed (I : Impl S) (h : I.kernel = minter S.fp) : KernelOblig (Guarded I) := by
+  intro tr b hk
+  obtain ⟨hk, hfr⟩ := hk
+  rw [h] at hk
+  obtain ⟨a, f, l, cr, t, f', ok, extra, now, tok, hl, ha, hm⟩ := hk
+  obtain ⟨rfl, hau, _⟩ := mint_spec hm
+  refine ⟨⟨a, f, rfl, hl, fun _ => ⟨cr, t, f', ?_⟩⟩, hfr⟩
+  cases ok with
+  | true => exact ha
+  | false => cases hau
+
+/-! ## Executor -/
+
+/-- what the PEP reads off a verified decision for the executor -/
+structure Wire (P : Type) where
+  binding : Nat
+  /-- `transformed_payload`: a minimized payload the kernel may sign for LIMIT -/
+  transformed : Option P
+
+/-- `check::run`: the action is parsed once, its fingerprint must be the signed binding, and the
+    effect gets the signed `transformed_payload` if there is one, else the action's own payload. -/
+def runs {Act P : Type} (fpE : Act → Nat) (setP : P → Act → Act) (w : Wire P) (a : Act) :
+    Option Act :=
+  if fpE a = w.binding then
+    some (match w.transformed with | some p => setP p a | none => a)
+  else none
+
+/-- With no transformed payload, what runs is the action that was bound. -/
+theorem runs_bound {Act P : Type} {fpE : Act → Nat} {setP : P → Act → Act} {w : Wire P}
+    {a a' : Act} (hw : w.transformed = none) (h : runs fpE setP w a = some a') :
+    a' = a ∧ fpE a' = w.binding := by
+  unfold runs at h
+  split at h
+  · rename_i he
+    rw [hw] at h
+    cases h
+    exact ⟨rfl, he⟩
+  · cases h
+
+/-- FINDING. A decision with a `transformed_payload` runs an action whose fingerprint is not the
+    one that was signed as `action_binding`: `ExecOblig` as stated does not hold for LIMIT. -/
+theorem transformed_escapes :
+    ∃ (w : Wire Nat) (a a' : Nat), runs id (fun p _ => p) w a = some a' ∧ id a' ≠ w.binding :=
+  ⟨⟨7, some 8⟩, 7, 8, by decide, by decide⟩
+
+/-- the wire form of a decision the minter signs: `decide_in_context` writes no
+    `transformed_payload` member -/
+def wireOf {Sig P : Type} (d : Decision Sig) : Wire P := ⟨d.body.fp, none⟩
+
+def execOf {Sig Act P : Type} (fpE : Act → Nat) (setP : P → Act → Act) (d : Decision Sig)
+    (a' : Act) : Prop := ∃ a, runs fpE setP (wireOf d) a = some a'
+
+/-- DISCHARGED: `ExecOblig` for decisions of the minter. -/
+theorem exec_closed (I : Impl S) {P : Type} (setP : P → S.Act → S.Act)
+    (h : I.exec = execOf I.fpExec setP) : ExecOblig I := by
+  intro d a hx
+  rw [h] at hx
+  obtain ⟨a0, hr⟩ := hx
+  exact (runs_bound rfl hr).2
+
+/-! ## Canonicalization -/
+
+/-- CoreV2's legitimacy with the real fingerprint: the hash of the canonical bytes of the action's
+    view (in `coreSpec` the fingerprint is the action's id). -/
+def jcsSpec (db : CoreV2.DB) {N : Type} (F : Canon.NumFmt N) (hash : Canon.Str → Nat)
+    (enc : CoreV2.Action → Canon.View N) : Spec :=
+  { coreSpec db with fp := fun a => Canon.fingerprint F hash (enc a) }
+
+/-- the executor's fingerprint: of the view with the payload as it arrived -/
+def fpWire {N : Type} (F : Canon.NumFmt N) (hash : Canon.Str → Nat)
+    (enc : CoreV2.Action → Canon.View N) (arrived : CoreV2.Action → Canon.Ms N)
+    (a : CoreV2.Action) : Nat :=
+  Canon.fingerprint F hash { enc a with payload := arrived a }
+
+/-- DISCHARGED: `CanonOblig`, for any order in which the payload members arrive. -/
+theorem canon_closed (db : CoreV2.DB) {N : Type} (F : Canon.NumFmt N) (hash : Canon.Str → Nat)
+    (enc : CoreV2.Action → Canon.View N) (arrived : CoreV2.Action → Canon.Ms N)
+    (h : ∀ a, Canon.SameM (enc a).payload (arrived a)) (a : CoreV2.Action) :
+    fpWire F hash enc arrived a = (jcsSpec db F hash enc).fp a :=
+  (Canon.fingerprint_respects_order F hash (enc a) (h a)).symm
+
+/-- `FpNoCollision` from the hash alone: if different canonical byte strings of this run's
+    actions have different hashes, and the view determines the action, then no two actions of
+    the run share a fingerprint. -/
+theorem fp_no_collision {S : Spec} (I : Impl S) (bytes : S.Act → Canon.Str) (hash : Canon.Str → Nat)
+    (hfp : ∀ a, S.fp a = hash (bytes a)) (tr : List I.E)
+    (hinj : ∀ a b, ActsIn I tr a → ActsIn I tr b → bytes a = bytes b → a = b)
+    (hh : ∀ a b, ActsIn I tr a → ActsIn I tr b → hash (bytes a) = hash (bytes b) →
+      bytes a = bytes b) : FpNoCollision I tr := by
+  intro a b ha hb h
+  rw [hfp, hfp] at h
+  exact hinj a b ha hb (hh a b ha hb h)
+
+/-! ## Mediation -/
+
+section
+variable {Proc Obj Cred Cfg' Req Op Act : Type}
+
+/-- Everything the agent can do to the service without a token of ours: call it with a credential,
+    call it without one, or have another deputy (CI, a second MCP server, a person) do it
+    unapproved. -/
+inductive Attempt (Proc Cred Cfg' Req Op : Type)
+  | call (p : Proc) (c : Cred) (op : Op)
+  | anon (p : Proc) (op : Op)
+  | ask (d : Proc) (k : Cfg') (r : Req) (c : Cred)
+
+/-- the attempt can succeed in some run of the deployment -/
+def Possible (D : Bypass.Sys Proc Obj Cred Cfg' Req Op) (d0 : Bypass.St Proc Obj Cred Cfg' Req Op) :
+    Attempt Proc Cred Cfg' Req Op → Prop
+  | .call p c op => ∃ s, Bypass.Reach D d0 s ∧ D.adv p ∧ s.knows p c ∧ D.accepts p c op
+  | .anon p op => D.adv p ∧ D.anon p op
+  | .ask d k r c => ∃ s, Bypass.Reach D d0 s ∧ ¬ D.adv d ∧ s.cfg d k ∧ D.allows d k r ∧
+      s.knows d c ∧ D.accepts d c (D.eff r)
+
+def opOf (D : Bypass.Sys Proc Obj Cred Cfg' Req Op) : Attempt Proc Cred Cfg' Req Op → Op
+  | .call _ _ op => op
+  | .anon _ op => op
+  | .ask _ _ r _ => D.eff r
+
+noncomputable def permitsB (D : Bypass.Sys Proc Obj Cred Cfg' Req Op)
+    (d0 : Bypass.St Proc Obj Cred Cfg' Req Op) (x : Attempt Proc Cred Cfg' Req Op) : Bool :=
+  @decide (Possible D d0 x) (Classical.propDecidable _)
+
+open Classical in
+/-- the protected effect of an attempt, if it has one -/
+noncomputable def worldB (D : Bypass.Sys Proc Obj Cred Cfg' Req Op) (act : Op → Act)
+    (x : Attempt Proc Cred Cfg' Req Op) : Option Act :=
+  if D.prot (opOf D x) then some (act (opOf D x)) else none
+
+/-- DISCHARGED: `Mediation`, from the eleven facts. No attempt that can succeed, in any run of
+    the deployment, has a protected effect. -/
+theorem mediation_closed (D : Bypass.Sys Proc Obj Cred Cfg' Req Op)
+    (d0 : Bypass.St Proc Obj Cred Cfg' Req Op) (act : Op → Act)
+    (hB : ∀ f, Bypass.Holds D d0 f) (hF : Bypass.Fresh d0) (x : Attempt Proc Cred Cfg' Req Op)
+    (hp : permitsB D d0 x = true) : worldB D act x = none := by
+  have hp' : Possible D d0 x := @of_decide_eq_true _ (Classical.propDecidable _) hp
+  have hn : ¬ D.prot (opOf D x) := by
+    cases x with
+    | call p c op =>
+      obtain ⟨s, hr, ha, hk, hacc⟩ := hp'
+      exact Bypass.agent_never_learns hB hF hr p c ha hk p op ha hacc
+    | anon p op => exact hB .authenticated p op hp'.1 hp'.2
+    | ask d k r c =>
+      obtain ⟨s, hr, hd, hcf, hal, hk, hacc⟩ := hp'
+      have hi := Bypass.inv_reach hB hF hr
+      exact hB .sound d k r c hd (hi.cfg d k hd hcf) hal (hi.held d c hd hk) hacc
+  simp only [worldB, ite_eq_right hn]
+end
+
+/-! ## Composition -/
+
+section
+variable (db : CoreV2.DB) (env : Authority.Env) (rightOf : Nat → Authority.Right)
+  {Hash : Type} (M : Audit.Model (Nat × Nat) Hash) (Sig : Type) [DecidableEq Sig]
+  (kSign aSign : Body → Sig)
+  {N : Type} (F : Canon.NumFmt N) (hash : Canon.Str → Nat) (enc : CoreV2.Action → Canon.View N)
+  (arrived : CoreV2.Action → Canon.Ms N)
+  {P : Type} (setP : P → CoreV2.Action → CoreV2.Action)
+  {Proc Obj Cred Cfg' Req Op : Type} (D : Bypass.Sys Proc Obj Cred Cfg' Req Op)
+  (d0 : Bypass.St Proc Obj Cred Cfg' Req Op) (act : Op → CoreV2.Action)
+
+/-- the discharged layers of `StackDischarge.modelImpl` -/
+abbrev layers : Impl (coreSpec db) :=
+  modelImpl db env rightOf M Sig kSign aSign (fun _ _ => False) (fun _ _ => False) (fun _ => 0)
+    Unit (fun _ => false) (fun _ => none) false
+
+/-- The whole stack: those layers, with the minter, the executor, the canonical fingerprint and
+    the deployment boundary of this file. -/
+noncomputable def closedImpl : Impl (jcsSpec db F hash enc) where
+  fdk := coreFdk db
+  Cred := List Authority.Cap
+  authEval := dosAuthEval (jcsSpec db F hash enc) env rightOf
+  leaf := dosLeaf env rightOf
+  Sig := Sig
+  kSign := kSign
+  aSign := aSign
+  kernel := minter (jcsSpec db F hash enc).fp
+  PSt := (layers db env rightOf M Sig kSign aSign).PSt
+  pInit := (layers db env rightOf M Sig kSign aSign).pInit
+  pMark := (layers db env rightOf M Sig kSign aSign).pMark
+  pVol := (layers db env rightOf M Sig kSign aSign).pVol
+  pNow := (layers db env rightOf M Sig kSign aSign).pNow
+  pSpend := pepSpend kSign
+  POp := (layers db env rightOf M Sig kSign aSign).POp
+  pTick := (layers db env rightOf M Sig kSign aSign).pTick
+  pRecover := (layers db env rightOf M Sig kSign aSign).pRecover
+  pHas := (layers db env rightOf M Sig kSign aSign).pHas
+  exec := execOf (fpWire F hash enc arrived) setP
+  fpExec := fpWire F hash enc arrived
+  LSt := AuditLog M
+  lInit := ⟨[], Audit.Valid.nil⟩
+  lWrite := auditWrite M
+  lEntries := fun l => l.1.map (fun e => e.body)
+  Anc := Nat × Hash
+  jAnchor := (journalJH M).digest
+  jVerify := fun l a => (journalJH M).digest l = a
+  Hash := Hash
+  jH := journalJH M
+  AOp := Attempt Proc Cred Cfg' Req Op
+  permits := permitsB D d0
+  world := worldB D act
+  lateRemote := false
+
+/-- END TO END, NO OPEN OBLIGATION. In every reachable state of the stack, every effect has a
+    signed decision for exactly that action, legitimate, authorized by a chain valid at that
+    moment, granted once, run once, and audited or alarmed.
+
+    Hypotheses: the kernel key cannot be forged (`hE`); the payload arrives with its members in
+    some order (`hA`); the deployment satisfies the eleven facts (`hB`, `hF`); and for this run
+    no fingerprint, journal hash or token repeats. -/
+theorem closed_no_unauthorized_effect
+    (hE : (∀ b b', kSign b = kSign b' → b = b') ∧ ∀ b b', kSign b ≠ aSign b')
+    (hA : ∀ a, Canon.SameM (enc a).payload (arrived a))
+    (hB : ∀ f, Bypass.Holds D d0 f) (hF : Bypass.Fresh d0) :
+    ∀ c, Reach (closedImpl db env rightOf M Sig kSign aSign F hash enc arrived setP D d0 act) c →
+      FpNoCollision (closedImpl db env rightOf M Sig kSign aSign F hash enc arrived setP D d0 act) c.tr →
+      JNoCollision (closedImpl db env rightOf M Sig kSign aSign F hash enc arrived setP D d0 act) c.tr →
+      TokNoRepeat c.tr →
+      NoUnauthorizedEffect
+        (closedImpl db env rightOf M Sig kSign aSign F hash enc arrived setP D d0 act) c := by
+  intro c hr hNC hJ hT
+  have hg := reach_guarded _ hr hT
+  have hp := pep_oblig db env rightOf M Sig kSign aSign (fun _ _ => False) (fun _ _ => False)
+    (fun _ => 0) Unit (fun _ => false) (fun _ => none) false
+  have hpers := persist_model db env rightOf M Sig kSign aSign (fun _ _ => False)
+    (fun _ _ => False) (fun _ => 0) Unit (fun _ => false) (fun _ => none) false
+  have hfc := failclosed_model db env rightOf M Sig kSign aSign (fun _ _ => False)
+    (fun _ _ => False) (fun _ => 0) Unit (fun _ => false) (fun _ => none) false
+  have hanc := journal_chain_anchor db env rightOf M Sig kSign aSign (fun _ _ => False)
+    (fun _ _ => False) (fun _ => 0) Unit (fun _ => false) (fun _ => none) false
+  have haud := audit_oblig db env rightOf M Sig kSign aSign (fun _ _ => False)
+    (fun _ _ => False) (fun _ => 0) Unit (fun _ => false) (fun _ => none) false
+  exact no_unauthorized_effect
+    (Guarded (closedImpl db env rightOf M Sig kSign aSign F hash enc arrived setP D d0 act))
+    (fdk_core_oblig db) (auth_dos_oblig (jcsSpec db F hash enc) env rightOf)
+    (kernel_closed _ rfl)
+    ⟨hp.grant, hp.clock, hp.held_new, hp.keep_spend, hp.keep_tick, hp.refuse, hp.mark_raise,
+      hp.mark_spend, hp.mark_tick, hp.mark_store, hp.vol_raise, hp.vol_spend, hp.vol_tick⟩
+    hpers hfc
+    (exec_closed (Guarded (closedImpl db env rightOf M Sig kSign aSign F hash enc arrived setP D
+      d0 act)) setP rfl)
+    rfl hanc (mediation_closed D d0 act hB hF) (canon_closed db F hash enc arrived hA) haud hE
+    _ hg hNC hJ
+end
+
+/-! ## Non-vacuity: every hypothesis holds at once, and an effect runs -/
+
+/-- one capability: a trusted root that grants reading anything until time 1000000 -/
+def wCap : Authority.Cap :=
+  ⟨1, 2, [Authority.Res.pat []], [Authority.Right.read], 1000000, 0, Authority.Link.root⟩
+
+/-- A concrete stack: CoreV2's sample facts and action, one root capability, a symbolic
+    signature, and the sample deployment of `Bypass` (token in a vault, honest gate). -/
+noncomputable abbrev W : Impl (jcsSpec CoreV2.db0 Canon.digit (fun _ => 0) (fun _ => ⟨[], [], [], [], [], .nil⟩)) :=
+  closedImpl CoreV2.db0 Authority.wEnv (fun _ => Authority.Right.read) shaM (Sum Body Body)
+    Sum.inl Sum.inr Canon.digit (fun _ => 0) (fun _ => ⟨[], [], [], [], [], .nil⟩) (fun _ => .nil)
+    (P := Unit) (fun _ a => a) Bypass.base Bypass.start (fun _ => CoreV2.a0)
+
+def wBody : Body := ⟨0, .allow, .allow, .allow, 1, 30010⟩
+def wDec : Decision (Sum Body Body) := ⟨wBody, Sum.inl wBody⟩
+
+theorem wDec_minted : mint 0 .allow .allow [] 10 1 = some wBody := by decide
+
+theorem wNow : PepDurable.now ⟨[], volReset, volReset⟩ 10 = 10 := by decide
+
+theorem wSpend : pepSpend (Sum.inl : Body → Sum Body Body) ⟨[], volReset, volReset⟩ 10 wDec true 0
+    .none = ((⟨[⟨1, 30010⟩], 10, 10⟩ : PepDurable.State), true) := by rfl
+
+/-- the hypotheses of `closed_no_unauthorized_effect` about the world hold for `W` -/
+theorem witness_hypotheses :
+    ((∀ b b' : Body, (Sum.inl b : Sum Body Body) = Sum.inl b' → b = b') ∧
+      ∀ b b' : Body, (Sum.inl b : Sum Body Body) ≠ Sum.inr b') ∧
+    (∀ f, Bypass.Holds Bypass.base Bypass.start f) ∧ Bypass.Fresh Bypass.start :=
+  ⟨⟨fun _ _ h => Sum.inl.inj h, fun _ _ h => by cases h⟩, Bypass.base_holds, Bypass.start_fresh⟩
+
+/-- the run, newest event first -/
+def wTr : List (Ev CoreV2.Action (List Authority.Cap) (Sum Body Body)) :=
+  [.effect CoreV2.a0 (some 1), .prep 1 0, .spend 0 wDec 10 .none true,
+    .auth CoreV2.a0 [wCap] 10 .none true, .sign wDec, .auth CoreV2.a0 [wCap] 10 .none true,
+    .legit CoreV2.a0 .none .allow, .request CoreV2.a0 [wCap]]
+
+/-- the action an event mentions, if any -/
+def evAct : Ev CoreV2.Action (List Authority.Cap) (Sum Body Body) → Option CoreV2.Action
+  | .legit a _ _ => some a
+  | .auth a _ _ _ _ => some a
+  | .effect a _ => some a
+  | _ => none
+
+def isTamper : Ev CoreV2.Action (List Authority.Cap) (Sum Body Body) → Bool
+  | .tamper _ _ => true
+  | _ => false
+
+theorem wTr_acts : ∀ e ∈ wTr, evAct e = none ∨ evAct e = some CoreV2.a0 := by
+  simp [wTr, evAct]
+
+theorem wTr_fp : FpNoCollision W wTr := by
+  have hs : ∀ a, ActsIn W wTr a → a = CoreV2.a0 := by
+    intro a h
+    rcases h with ⟨f, v, h⟩ | ⟨cr, t, f, ok, h⟩ | ⟨o, h⟩ <;>
+      rcases wTr_acts _ h with e | e <;> first | exact Option.some.inj e | cases e
+  exact fun a a' h h' _ => (hs a h).trans (hs a' h').symm
+
+theorem wTr_j : JNoCollision W wTr := by
+  have hn : ∀ e ∈ wTr, isTamper e = false := by simp [wTr, isTamper]
+  intro j j' h
+  cases hn _ h
+
+theorem wTr_tok : TokNoRepeat wTr := by
+  intro post pre d he d' hd
+  let sg : Ev CoreV2.Action (List Authority.Cap) (Sum Body Body) → Bool := fun e =>
+    match e with | .sign _ => true | _ => false
+  have h1 : (wTr.filter sg).length = 1 := rfl
+  have h2 : 0 < (pre.filter sg).length :=
+    List.length_pos_of_mem (List.mem_filter.mpr ⟨hd, rfl⟩)
+  rw [he, List.filter_append, List.length_append,
+    List.filter_cons_of_pos (by rfl : sg (.sign d) = true), List.length_cons] at h1
+  omega
+
+/-- NON-VACUITY. A run of `W` in which no fingerprint, journal hash or token repeats ends in an
+    effect, so the theorem speaks about something that happens. -/
+theorem closed_witness : ∃ c, Reach W c ∧ Ev.effect CoreV2.a0 (some 1) ∈ c.tr ∧
+    FpNoCollision W c.tr ∧ JNoCollision W c.tr ∧ TokNoRepeat c.tr ∧
+    NoUnauthorizedEffect W c := by
+  have r1 := Reach.request _ CoreV2.a0 [wCap] (Reach.init (I := W))
+  have r2 := Reach.legit _ CoreV2.a0 [wCap] .none r1 (List.mem_cons_self ..)
+  have r3 := Reach.auth _ CoreV2.a0 [wCap] 10 .none r2
+    (List.mem_cons_of_mem _ (List.mem_cons_self ..))
+  have hl : W.fdk CoreV2.a0 .none = .allow := by decide
+  have ha : W.authEval [] [wCap] 10 CoreV2.a0 .none = true := by decide
+  have r4 := Reach.sign _ wBody r3 ⟨CoreV2.a0, .none, .allow, [wCap], 10, .none, true, [], 10, 1,
+    List.mem_cons_of_mem _ (by rw [← hl]; exact List.mem_cons_self ..),
+    (by rw [← ha]; exact List.mem_cons_self ..), wDec_minted⟩
+  have hf : W.fpExec CoreV2.a0 = 0 := rfl
+  have hs : W.pSpend W.pInit 10 wDec true (W.fpExec CoreV2.a0) .none =
+      ((⟨[⟨1, 30010⟩], 10, 10⟩ : PepDurable.State), true) := by rw [hf]; exact wSpend
+  have r5 := Reach.spend _ 0 wDec CoreV2.a0 [wCap] 10 .none 10 true true
+    (⟨[⟨1, 30010⟩], 10, 10⟩ : PepDurable.State) r4 (Or.inl ⟨wDec, List.mem_cons_self .., rfl⟩)
+    wNow.symm (by simp only [revs]; exact ha.symm) hs
+  have r6 := Reach.prepare _ wDec CoreV2.a0 r5 (List.mem_cons_self ..) ⟨CoreV2.a0, by rfl⟩
+  have r7 := Reach.effect _ wDec CoreV2.a0 r6 (List.mem_cons_self ..)
+  simp only [revs] at r7
+  rw [hl, ha, hf] at r7
+  exact ⟨_, r7, List.mem_cons_self .., wTr_fp, wTr_j, wTr_tok,
+    closed_no_unauthorized_effect _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ witness_hypotheses.1
+      (fun _ => .nil) witness_hypotheses.2.1 witness_hypotheses.2.2 _ r7 wTr_fp wTr_j wTr_tok⟩
+
+end StackClosed
+
+#print axioms StackClosed.closed_no_unauthorized_effect
+#print axioms StackClosed.closed_witness
+#print axioms StackClosed.kernel_closed
+#print axioms StackClosed.reach_guarded
+#print axioms StackClosed.mint_spec
+#print axioms StackClosed.exec_closed
+#print axioms StackClosed.transformed_escapes
+#print axioms StackClosed.canon_closed
+#print axioms StackClosed.fp_no_collision
+#print axioms StackClosed.mediation_closed
