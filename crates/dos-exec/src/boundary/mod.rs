@@ -200,7 +200,9 @@ impl EgressTarget {
             let p = PathBuf::from(p);
             // has_root: `/run/x.sock` counts on every host (Windows refuses egress anyway).
             if !p.has_root() {
-                return Err(format!("egress target {s}: the socket path must be absolute"));
+                return Err(format!(
+                    "egress target {s}: the socket path must be absolute"
+                ));
             }
             return Ok(Self::Unix(p));
         }
@@ -413,6 +415,8 @@ pub fn reap_ended_tools() {
     }
 }
 
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+mod agent_unit_tests;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod linux;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -421,8 +425,6 @@ mod linux_agent;
 mod seccomp;
 #[cfg(windows)]
 mod windows_agent;
-#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
-mod agent_unit_tests;
 
 #[cfg(test)]
 mod tests {

@@ -126,12 +126,12 @@ fn terminating_a_medium_process_fails() {
     let g = gate("kill");
     let mut victim = Command::new(PROBE).args(["sleep", "60"]).spawn().unwrap();
     let vp = victim.id().to_string();
-    let line = confined(
-        &g,
-        &["exec", &system32("taskkill.exe"), "/F", "/PID", &vp],
-    );
+    let line = confined(&g, &["exec", &system32("taskkill.exe"), "/F", "/PID", &vp]);
     eprintln!("confined taskkill: {line}");
-    assert!(!line.starts_with("OK 0"), "the Low agent killed a Medium process: {line}");
+    assert!(
+        !line.starts_with("OK 0"),
+        "the Low agent killed a Medium process: {line}"
+    );
     assert!(victim.try_wait().unwrap().is_none(), "victim died");
     let c = control(&g, &["exec", &system32("taskkill.exe"), "/F", "/PID", &vp]);
     assert!(c.starts_with("OK 0"), "control: {c}");
@@ -151,8 +151,14 @@ fn not_enforced_on_windows_reads_and_network() {
     eprintln!("NOT ENFORCED on Windows: the Low agent read the gate's token file");
     let r = boundary(&g)
         .egress(8788, EgressTarget::parse("127.0.0.1:8788").unwrap())
-        .launch(Path::new(PROBE), &["write".to_owned(), s(&g.work.join("m"))]);
-    assert!(matches!(r, Err(BoundaryError::Unsupported(_))), "egress accepted");
+        .launch(
+            Path::new(PROBE),
+            &["write".to_owned(), s(&g.work.join("m"))],
+        );
+    assert!(
+        matches!(r, Err(BoundaryError::Unsupported(_))),
+        "egress accepted"
+    );
     assert!(!g.work.join("m").exists());
 }
 
@@ -165,11 +171,17 @@ fn configurations_that_cannot_hold_refuse_and_start_nothing() {
     let r = AgentBoundary::new(&g.home, 0, 0)
         .protect(&g.home)
         .launch(Path::new(PROBE), &args);
-    assert!(matches!(r, Err(BoundaryError::Config(_))), "overlap accepted");
+    assert!(
+        matches!(r, Err(BoundaryError::Config(_))),
+        "overlap accepted"
+    );
     let r = AgentBoundary::new(&g.root, 0, 0)
         .protect(&g.home)
         .launch(Path::new(PROBE), &args);
-    assert!(matches!(r, Err(BoundaryError::Config(_))), "overlap accepted");
+    assert!(
+        matches!(r, Err(BoundaryError::Config(_))),
+        "overlap accepted"
+    );
     // A protected path that already carries a Low label (a Low agent could write it).
     let low = g.root.join("low-home");
     std::fs::create_dir_all(&low).unwrap();
@@ -180,7 +192,10 @@ fn configurations_that_cannot_hold_refuse_and_start_nothing() {
         .unwrap();
     assert!(st.status.success());
     let r = boundary(&g).protect(&low).launch(Path::new(PROBE), &args);
-    assert!(matches!(r, Err(BoundaryError::Config(_))), "Low-labelled protected path accepted");
+    assert!(
+        matches!(r, Err(BoundaryError::Config(_))),
+        "Low-labelled protected path accepted"
+    );
     // Not an .exe, or a relative path.
     let r = boundary(&g).launch(&g.policy, &args);
     assert!(matches!(r, Err(BoundaryError::Config(_))));

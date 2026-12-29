@@ -225,16 +225,13 @@ fn main() {
             (Some("write"), Some(p)) => std::fs::write(p, b"probe\n")
                 .map(|()| "OK".to_owned())
                 .unwrap_or_else(e),
-            (Some("read"), Some(p)) => std::fs::read(p)
-                .map(|_| "OK".to_owned())
-                .unwrap_or_else(e),
+            (Some("read"), Some(p)) => std::fs::read(p).map(|_| "OK".to_owned()).unwrap_or_else(e),
             (Some("tcp"), Some(a)) => match a.parse() {
-                Ok(addr) => std::net::TcpStream::connect_timeout(
-                    &addr,
-                    std::time::Duration::from_secs(3),
-                )
-                .map(|_| "OK".to_owned())
-                .unwrap_or_else(e),
+                Ok(addr) => {
+                    std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(3))
+                        .map(|_| "OK".to_owned())
+                        .unwrap_or_else(e)
+                }
                 Err(_) => "ERR -1".to_owned(),
             },
             (Some("sleep"), Some(n)) => {

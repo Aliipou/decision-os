@@ -33,7 +33,10 @@ fn agent_keeps_the_escape_refusals() {
         libc::SYS_chown,
         libc::SYS_mknod,
     ] {
-        assert!(!m.contains_key(&s), "syscall {s} must not be allowed for the agent");
+        assert!(
+            !m.contains_key(&s),
+            "syscall {s} must not be allowed for the agent"
+        );
     }
 }
 

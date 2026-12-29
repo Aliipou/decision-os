@@ -158,7 +158,10 @@ fn errno(line: &str) -> i32 {
 
 fn assert_denied(line: &str, allowed: &[i32]) {
     let e = errno(line);
-    assert!(allowed.contains(&e), "errno {e} not in {allowed:?}: {line:?}");
+    assert!(
+        allowed.contains(&e),
+        "errno {e} not in {allowed:?}: {line:?}"
+    );
 }
 
 #[test]
@@ -180,10 +183,7 @@ fn allowed_actions_succeed_for_the_confined_agent() {
     assert_eq!(confined(&g, &["read", &f]), "OK");
     assert_eq!(confined(&g, &["read", "/etc/hostname"]), "OK");
     // An agent may run a shell and system tools (they stay confined: see the other tests).
-    assert_eq!(
-        confined(&g, &["exec", "/bin/sh", "-c", "echo hi"]),
-        "OK hi"
-    );
+    assert_eq!(confined(&g, &["exec", "/bin/sh", "-c", "echo hi"]), "OK hi");
 }
 
 #[test]
@@ -201,12 +201,23 @@ fn reading_the_gate_token_file_fails() {
         .find(|k| {
             !matches!(
                 k.as_str(),
-                "PATH" | "HOME" | "TMPDIR" | "TERM" | "COLORTERM" | "LANG" | "LC_ALL"
-                    | "LC_CTYPE" | "TZ"
+                "PATH"
+                    | "HOME"
+                    | "TMPDIR"
+                    | "TERM"
+                    | "COLORTERM"
+                    | "LANG"
+                    | "LC_ALL"
+                    | "LC_CTYPE"
+                    | "TZ"
             )
         })
         .expect("the test process has an environment");
-    assert_eq!(confined(&g, &["env", &name]), "OK UNSET", "gate env {name} leaked");
+    assert_eq!(
+        confined(&g, &["env", &name]),
+        "OK UNSET",
+        "gate env {name} leaked"
+    );
     assert_eq!(control_root(&g, &["env", &name]), "OK SET");
 }
 
@@ -234,7 +245,10 @@ fn raw_socket_and_direct_internet_fail() {
 fn a_setuid_binary_gains_nothing() {
     let g = gate("suid");
     let line = confined(&g, &["exec", &s(&g.suid), "euid"]);
-    assert_eq!(line, "OK OK euid=61900", "setuid took effect under the boundary");
+    assert_eq!(
+        line, "OK OK euid=61900",
+        "setuid took effect under the boundary"
+    );
     // Control: the same uid, unconfined, becomes root through the setuid bit.
     assert_eq!(control_uid(&g, &g.suid, &["euid"]), "OK euid=0");
 }
@@ -252,7 +266,12 @@ fn writing_the_policy_file_fails() {
     );
     let line = confined(
         &g,
-        &["exec", "/bin/sh", "-c", &format!("echo x >> {}", s(&g.policy))],
+        &[
+            "exec",
+            "/bin/sh",
+            "-c",
+            &format!("echo x >> {}", s(&g.policy)),
+        ],
     );
     eprintln!("shell append: {line}");
     assert_eq!(std::fs::read_to_string(&g.policy).unwrap(), "[policy]\n");
@@ -266,7 +285,10 @@ fn ptrace_of_the_gate_fails() {
     let me = std::process::id().to_string();
     assert_denied(&confined(&g, &["ptrace", &me]), DENY);
     assert_denied(&confined(&g, &["open", &format!("/proc/{me}/mem")]), DENY);
-    assert_denied(&confined(&g, &["open", &format!("/proc/{me}/environ")]), DENY);
+    assert_denied(
+        &confined(&g, &["open", &format!("/proc/{me}/environ")]),
+        DENY,
+    );
     let mut victim = Command::new("sleep").arg("30").spawn().unwrap();
     let vp = victim.id().to_string();
     assert_denied(&confined(&g, &["ptrace", &vp]), DENY);
@@ -321,12 +343,15 @@ fn configurations_that_cannot_hold_refuse_and_start_nothing() {
     let marker = s(&g.work.join("marker"));
     let args = vec!["write".to_owned(), marker.clone()];
     let cases: Vec<(&str, AgentBoundary)> = vec![
-        ("uid 0", AgentBoundary::new(&g.work, 0, AGENT).allow_exec(&g.bin)),
-        ("gid 0", AgentBoundary::new(&g.work, AGENT, 0).allow_exec(&g.bin)),
         (
-            "protected workdir",
-            boundary(&g).protect(&g.work),
+            "uid 0",
+            AgentBoundary::new(&g.work, 0, AGENT).allow_exec(&g.bin),
         ),
+        (
+            "gid 0",
+            AgentBoundary::new(&g.work, AGENT, 0).allow_exec(&g.bin),
+        ),
+        ("protected workdir", boundary(&g).protect(&g.work)),
         (
             "protected exec root",
             boundary(&g).protect(g.bin.join("probe")),
@@ -357,7 +382,10 @@ fn configurations_that_cannot_hold_refuse_and_start_nothing() {
     let r = boundary(&g).launch(&g.probe, &args);
     let _ = holder.kill();
     let _ = holder.wait();
-    assert!(matches!(r, Err(BoundaryError::Config(_))), "busy uid not refused");
+    assert!(
+        matches!(r, Err(BoundaryError::Config(_))),
+        "busy uid not refused"
+    );
     assert!(!Path::new(&marker).exists());
     // Non-vacuity: the same launch with nothing wrong runs.
     assert_eq!(confined(&g, &["write", &marker]), "OK");

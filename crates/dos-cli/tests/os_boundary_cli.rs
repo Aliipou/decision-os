@@ -78,7 +78,8 @@ fn is_root() -> bool {
 
 fn tool_cfg(d: &Dir) -> PathBuf {
     let f = d.0.join("os-boundary.json");
-    let cfg = serde_json::json!({"uids": [61000, 61001], "gid": 61000, "workdir": s(&d.0.join("work"))});
+    let cfg =
+        serde_json::json!({"uids": [61000, 61001], "gid": 61000, "workdir": s(&d.0.join("work"))});
     std::fs::write(&f, cfg.to_string()).unwrap();
     f
 }
@@ -103,7 +104,16 @@ fn mcp_proxy_with_a_home_config_refuses_where_it_cannot_enforce() {
     std::fs::copy(tool_cfg(&d), home.join("os-boundary.json")).unwrap();
     let marker = d.0.join("marker.key");
     let o = run(&[
-        "mcp-proxy", "--home", &s(&home), "--client", "c", "--server", "s", "--", BIN, "keygen",
+        "mcp-proxy",
+        "--home",
+        &s(&home),
+        "--client",
+        "c",
+        "--server",
+        "s",
+        "--",
+        BIN,
+        "keygen",
         &s(&marker),
     ]);
     eprintln!("{}", String::from_utf8_lossy(&o.stderr));
@@ -121,18 +131,44 @@ fn mcp_proxy_flag_refuses_and_a_bad_file_is_a_usage_error() {
     let marker = d.0.join("marker.key");
     if !enforceable() {
         let o = run(&[
-            "mcp-proxy", "--home", &s(&home), "--client", "c", "--server", "s",
-            "--os-boundary", &s(&tool_cfg(&d)), "--", BIN, "keygen", &s(&marker),
+            "mcp-proxy",
+            "--home",
+            &s(&home),
+            "--client",
+            "c",
+            "--server",
+            "s",
+            "--os-boundary",
+            &s(&tool_cfg(&d)),
+            "--",
+            BIN,
+            "keygen",
+            &s(&marker),
         ]);
         assert_eq!(code(&o), 126, "{}", String::from_utf8_lossy(&o.stderr));
         assert!(!marker.exists());
     }
     let bad = d.0.join("bad.json");
-    std::fs::write(&bad, r#"{"uid": 61000, "gid": 61000, "workdir": "/w", "protec": []}"#).unwrap();
+    std::fs::write(
+        &bad,
+        r#"{"uid": 61000, "gid": 61000, "workdir": "/w", "protec": []}"#,
+    )
+    .unwrap();
     for cfg in [s(&bad), s(&d.0.join("missing.json"))] {
         let o = run(&[
-            "mcp-proxy", "--home", &s(&home), "--client", "c", "--server", "s",
-            "--os-boundary", &cfg, "--", BIN, "keygen", &s(&marker),
+            "mcp-proxy",
+            "--home",
+            &s(&home),
+            "--client",
+            "c",
+            "--server",
+            "s",
+            "--os-boundary",
+            &cfg,
+            "--",
+            BIN,
+            "keygen",
+            &s(&marker),
         ]);
         assert_eq!(code(&o), 2, "{}", String::from_utf8_lossy(&o.stderr));
         assert!(!marker.exists());
@@ -140,7 +176,16 @@ fn mcp_proxy_flag_refuses_and_a_bad_file_is_a_usage_error() {
     // A bad home config also refuses: once present it is mandatory.
     std::fs::copy(&bad, home.join("os-boundary.json")).unwrap();
     let o = run(&[
-        "mcp-proxy", "--home", &s(&home), "--client", "c", "--server", "s", "--", BIN, "keygen",
+        "mcp-proxy",
+        "--home",
+        &s(&home),
+        "--client",
+        "c",
+        "--server",
+        "s",
+        "--",
+        BIN,
+        "keygen",
         &s(&marker),
     ]);
     assert_eq!(code(&o), 2);
@@ -148,7 +193,16 @@ fn mcp_proxy_flag_refuses_and_a_bad_file_is_a_usage_error() {
     // Control: without any configuration the same server runs.
     std::fs::remove_file(home.join("os-boundary.json")).unwrap();
     let o = run(&[
-        "mcp-proxy", "--home", &s(&home), "--client", "c", "--server", "s", "--", BIN, "keygen",
+        "mcp-proxy",
+        "--home",
+        &s(&home),
+        "--client",
+        "c",
+        "--server",
+        "s",
+        "--",
+        BIN,
+        "keygen",
         &s(&marker),
     ]);
     assert_eq!(code(&o), 0, "{}", String::from_utf8_lossy(&o.stderr));
@@ -165,8 +219,17 @@ fn proxy_flag_refuses_where_it_cannot_enforce() {
     assert_eq!(code(&run(&["keygen", &s(&key)])), 0);
     let marker = d.0.join("marker.key");
     let o = run(&[
-        "proxy", "--key-file", &s(&key), "--audit", &s(&d.0.join("home").join("a.jsonl")),
-        "--os-boundary", &s(&tool_cfg(&d)), "--", BIN, "keygen", &s(&marker),
+        "proxy",
+        "--key-file",
+        &s(&key),
+        "--audit",
+        &s(&d.0.join("home").join("a.jsonl")),
+        "--os-boundary",
+        &s(&tool_cfg(&d)),
+        "--",
+        BIN,
+        "keygen",
+        &s(&marker),
     ]);
     assert_eq!(code(&o), 126, "{}", String::from_utf8_lossy(&o.stderr));
     assert!(!marker.exists());
@@ -179,15 +242,66 @@ fn confine_agent_usage_errors_start_nothing() {
     let work = s(&d.0.join("work"));
     let home = s(&d.0.join("home"));
     for args in [
-        vec!["confine-agent", "--home", &home, "--", BIN, "keygen", &s(&marker)],
-        vec!["confine-agent", "--workdir", &work, "--home", &home, "--egress", "x", "--", BIN],
-        vec!["confine-agent", "--workdir", &work, "--home", &home, "--env", "=v", "--", BIN],
-        vec!["confine-agent", "--workdir", &work, "--home", &home, "--uid", "x", "--", BIN],
+        vec![
+            "confine-agent",
+            "--home",
+            &home,
+            "--",
+            BIN,
+            "keygen",
+            &s(&marker),
+        ],
+        vec![
+            "confine-agent",
+            "--workdir",
+            &work,
+            "--home",
+            &home,
+            "--egress",
+            "x",
+            "--",
+            BIN,
+        ],
+        vec![
+            "confine-agent",
+            "--workdir",
+            &work,
+            "--home",
+            &home,
+            "--env",
+            "=v",
+            "--",
+            BIN,
+        ],
+        vec![
+            "confine-agent",
+            "--workdir",
+            &work,
+            "--home",
+            &home,
+            "--uid",
+            "x",
+            "--",
+            BIN,
+        ],
         vec!["confine-agent", "--workdir", &work, "--home", &home],
-        vec!["confine-agent", "--workdir", &work, "--bogus", "1", "--", BIN],
+        vec![
+            "confine-agent",
+            "--workdir",
+            &work,
+            "--bogus",
+            "1",
+            "--",
+            BIN,
+        ],
     ] {
         let o = run(&args);
-        assert_eq!(code(&o), 2, "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        assert_eq!(
+            code(&o),
+            2,
+            "{args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
     }
     assert!(!marker.exists());
 }
@@ -202,8 +316,19 @@ fn confine_agent_refuses_where_it_cannot_enforce() {
     let d = dir("agent-refuse");
     let marker = d.0.join("work").join("marker.key");
     let o = run(&[
-        "confine-agent", "--uid", "61900", "--gid", "61900", "--workdir", &s(&d.0.join("work")),
-        "--home", &s(&d.0.join("home")), "--", BIN, "keygen", &s(&marker),
+        "confine-agent",
+        "--uid",
+        "61900",
+        "--gid",
+        "61900",
+        "--workdir",
+        &s(&d.0.join("work")),
+        "--home",
+        &s(&d.0.join("home")),
+        "--",
+        BIN,
+        "keygen",
+        &s(&marker),
     ]);
     assert_eq!(code(&o), 126, "{}", String::from_utf8_lossy(&o.stderr));
     assert!(!marker.exists(), "the agent ran unconfined");
@@ -217,14 +342,24 @@ fn confine_agent_on_windows_runs_low_and_cannot_write_the_gate_home() {
     let (work, home) = (d.0.join("work"), d.0.join("home"));
     let agent = |target: &Path| {
         run(&[
-            "confine-agent", "--workdir", &s(&work), "--home", &s(&home), "--", BIN, "keygen",
+            "confine-agent",
+            "--workdir",
+            &s(&work),
+            "--home",
+            &s(&home),
+            "--",
+            BIN,
+            "keygen",
             &s(target),
         ])
     };
     let o = agent(&home.join("stolen.key"));
     eprintln!("{}", String::from_utf8_lossy(&o.stderr));
     assert_ne!(code(&o), 0);
-    assert!(!home.join("stolen.key").exists(), "the Low agent wrote the gate home");
+    assert!(
+        !home.join("stolen.key").exists(),
+        "the Low agent wrote the gate home"
+    );
     let o = agent(&work.join("ok.key"));
     assert_eq!(code(&o), 0, "{}", String::from_utf8_lossy(&o.stderr));
     assert!(work.join("ok.key").exists());

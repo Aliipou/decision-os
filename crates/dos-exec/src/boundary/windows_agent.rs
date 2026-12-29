@@ -77,7 +77,10 @@ fn canon_lenient(p: &Path) -> Result<PathBuf, BoundaryError> {
     let mut cur = p;
     loop {
         if let Ok(c) = std::fs::canonicalize(cur) {
-            return Ok(tail.iter().rev().fold(plain(&c), |acc: PathBuf, n| acc.join(n)));
+            return Ok(tail
+                .iter()
+                .rev()
+                .fold(plain(&c), |acc: PathBuf, n| acc.join(n)));
         }
         match (cur.file_name(), cur.parent()) {
             (Some(n), Some(up)) => {

@@ -29,7 +29,8 @@ const LAUNCHER: &str = "dos-confine-launch";
 const LAUNCHER_CLI: &str = "decision-os-confine-launch";
 
 /// Read-only system roots, used when they exist. Secrets must not live here.
-pub(super) const SYSTEM_READ: &[&str] = &["/usr", "/lib", "/lib64", "/lib32", "/bin", "/sbin", "/etc"];
+pub(super) const SYSTEM_READ: &[&str] =
+    &["/usr", "/lib", "/lib64", "/lib32", "/bin", "/sbin", "/etc"];
 /// Device files: read-write, then read-only.
 pub(super) const DEV_RW: &[&str] = &["/dev/null"];
 pub(super) const DEV_R: &[&str] = &["/dev/zero", "/dev/urandom", "/dev/random"];

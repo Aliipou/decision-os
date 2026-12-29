@@ -10,8 +10,11 @@
 //! by a snapshot check.
 //!
 //! Modes (argv from the gateway only):
-//!   exec <uid> <gid> <prog> [args...]   close fds >= 3, check ids and groups, exec prog
-//!   reap <uid>                          run as <uid>: SIGKILL every process of <uid>
+//!
+//! ```text
+//! exec <uid> <gid> <prog> [args...]   close fds >= 3, check ids and groups, exec prog
+//! reap <uid>                          run as <uid>: SIGKILL every process of <uid>
+//! ```
 //!
 //! Every failure exits 126 with one line on stderr (the tool's log channel); the tool never
 //! runs after a failed step.

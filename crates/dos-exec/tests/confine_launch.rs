@@ -48,7 +48,10 @@ fn an_inherited_descriptor_never_reaches_the_tool() {
     let stdout = String::from_utf8_lossy(&o.stdout);
     let stderr = String::from_utf8_lossy(&o.stderr);
     eprintln!("status {:?} stdout {stdout:?} stderr {stderr:?}", o.status);
-    assert!(leaked.is_empty(), "the tool wrote into an inherited fd: {leaked:?}");
+    assert!(
+        leaked.is_empty(),
+        "the tool wrote into an inherited fd: {leaked:?}"
+    );
     let groups = nix::unistd::getgroups().unwrap();
     if groups.iter().all(|x| x.as_raw() == gid) {
         // The tool ran and its write failed: the descriptor was closed.
@@ -69,7 +72,10 @@ fn an_inherited_descriptor_never_reaches_the_tool() {
     drop(w2);
     let mut ctl = String::new();
     std::fs::File::from(r2).read_to_string(&mut ctl).unwrap();
-    assert!(c.success() && ctl.trim() == "LEAK", "control did not leak: {ctl:?}");
+    assert!(
+        c.success() && ctl.trim() == "LEAK",
+        "control did not leak: {ctl:?}"
+    );
 }
 
 #[test]
@@ -77,13 +83,22 @@ fn wrong_ids_refuse_before_exec() {
     let (uid, gid) = ids();
     let marker = std::env::temp_dir().join(format!("dos-launch-{}", std::process::id()));
     let touch = format!("touch {}", marker.display());
-    for (u, g) in [(uid.wrapping_add(1), gid), (uid, gid.wrapping_add(1)), (0, gid)] {
+    for (u, g) in [
+        (uid.wrapping_add(1), gid),
+        (uid, gid.wrapping_add(1)),
+        (0, gid),
+    ] {
         let (us, gs) = (u.to_string(), g.to_string());
         let o = run(&["exec", &us, &gs, "/bin/sh", "-c", &touch]);
         assert_eq!(o.status.code(), Some(126), "ids {u}/{g}: {o:?}");
         assert!(!marker.exists(), "the program ran with wrong ids {u}/{g}");
     }
-    for bad in [&["exec"][..], &["exec", "x", "1", "/bin/true"], &["nope"], &[]] {
+    for bad in [
+        &["exec"][..],
+        &["exec", "x", "1", "/bin/true"],
+        &["nope"],
+        &[],
+    ] {
         assert_eq!(run(bad).status.code(), Some(126), "{bad:?}");
     }
 }

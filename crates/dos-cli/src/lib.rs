@@ -434,8 +434,9 @@ fn confine_agent(args: impl Iterator<Item = String>) -> ExitCode {
     let mut b = match flag(&flags, "--config") {
         Some(f) => match std::fs::read_to_string(f)
             .map_err(|e| format!("cannot read {f}: {e}"))
-            .and_then(|t| boundary_config::agent_boundary_from_json(&t).map_err(|e| format!("{f}: {e}")))
-        {
+            .and_then(|t| {
+                boundary_config::agent_boundary_from_json(&t).map_err(|e| format!("{f}: {e}"))
+            }) {
             Ok(b) => b,
             Err(e) => return fail(e),
         },
@@ -482,7 +483,10 @@ fn confine_agent(args: impl Iterator<Item = String>) -> ExitCode {
     if let Some(l) = flag(&flags, "--launcher") {
         b = b.launcher(l);
     }
-    match flag(&flags, "--home").map(PathBuf::from).or_else(default_home) {
+    match flag(&flags, "--home")
+        .map(PathBuf::from)
+        .or_else(default_home)
+    {
         Some(h) => b = b.protect(h),
         None => return fail("no gate home to protect (set HOME or pass --home)".into()),
     }

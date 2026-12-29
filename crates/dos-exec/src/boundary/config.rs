@@ -23,13 +23,17 @@ fn obj(text: &str) -> Result<Map<String, Value>, String> {
     match serde_json::from_str::<Value>(text) {
         Ok(Value::Object(m)) => Ok(m),
         Ok(_) => Err("the OS boundary configuration must be a JSON object".into()),
-        Err(e) => Err(format!("the OS boundary configuration is not valid JSON: {e}")),
+        Err(e) => Err(format!(
+            "the OS boundary configuration is not valid JSON: {e}"
+        )),
     }
 }
 
 fn check_keys(m: &Map<String, Value>, allowed: &[&str]) -> Result<(), String> {
     match m.keys().find(|k| !allowed.contains(&k.as_str())) {
-        Some(k) => Err(format!("unknown key {k:?} in the OS boundary configuration")),
+        Some(k) => Err(format!(
+            "unknown key {k:?} in the OS boundary configuration"
+        )),
         None => Ok(()),
     }
 }
