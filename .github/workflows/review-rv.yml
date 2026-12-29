@@ -1,0 +1,20 @@
+name: review-rv
+on:
+  push:
+    branches: ["review/rv58"]
+permissions:
+  contents: read
+jobs:
+  rv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup show active-toolchain || rustup toolchain install
+      - name: decision probes
+        run: cargo test --locked -p dos-decision --test rv58_free_text
+      - name: gateway probe
+        if: always()
+        run: cargo test --locked -p dos-gateway --test rv58_gateway
+      - name: clippy on the PR's edited test (same lint level as full-gate)
+        if: always()
+        run: cargo clippy --locked -p dos-gateway --test trusted_wire -- -D warnings
