@@ -32,7 +32,7 @@ the rest:
 | `allowed` | **proved for all inputs on the compiled machine code** (`verif/cell-binary/prove.py`: symbolic execution, x86-64, the probe's copy of the function), and equal on a 1344-row table the Lean definition computes |
 | `consented`, `load`, `parse` | tests (all 125 signer combinations for three holders, 2 million random edits), 16 of 16 mutants caught |
 | `load`: a holder named twice for one thing | `tests/setup.rs` |
-| `main.rs`: log, restart, deletion, socket | `room/test.sh`, and `tests/shell.rs` (Linux, ordinary user): directory checks, deletion through the checked handle, log repair after a failed write, slow clients. Not yet run: this branch could not reach CI |
+| `main.rs`: log, restart, deletion, socket | `room/test.sh`, and `tests/shell.rs` (Linux, ordinary user): directory checks, deletion through the checked handle, log repair after a failed write, slow clients. TESTED: 11 of 11 passed on Linux in workflow `dos-cell`, run 52448380257 (commit 509df84); failed 10 of 11 before the fix (run 52414705372). macOS not yet run |
 
 Next: prove `consented`, `parse` and the bookkeeping of `main.rs` against `step` with Verus or
 Aeneas in CI. `main.rs` touches the operating system, so part of it stays an assumption.

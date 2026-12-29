@@ -1,0 +1,23 @@
+# Decision OS gate: the only way the agent reaches its tools.
+#
+# Each connection starts one dos-gate@<n>.service with the connection as its stdin and
+# stdout (Accept=yes, inetd style), so the unchanged `decision-os mcp-proxy` serves it.
+# The socket is owned by dos-gate and group-accessible by dos-agent only (0660).
+# Install guide: docs/gate-setup.md (Linux only).
+
+[Unit]
+Description=Decision OS gate socket (agent -> gate)
+Documentation=https://github.com/Aliipou/decision-os/blob/main/docs/gate-setup.md
+
+[Socket]
+ListenStream=/run/dos-gate/gate.sock
+SocketUser=dos-gate
+SocketGroup=dos-agent
+SocketMode=0660
+DirectoryMode=0755
+Accept=yes
+MaxConnections=16
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target
