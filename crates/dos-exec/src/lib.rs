@@ -20,4 +20,4 @@ pub use decision::{
     EngineError, Forward, MediationRefusal, Mediator, NoAudit, StaticVerdict, Verdict,
 };
 pub use launch::{resolve_argv, slug};
-pub use proxy::{BLOCK_HINT, Proxy, REFUSED_CODE, tool_hints};
+pub use proxy::{BLOCK_HINT, NO_PEP, Proxy, REFUSED_CODE, tool_hints};

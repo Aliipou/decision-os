@@ -183,7 +183,7 @@ fn proxy_gates_calls_audits_every_outcome_and_the_log_verifies() {
             .unwrap_or_else(|| panic!("{t} not audited: {text}"))
     };
     assert_eq!(find("read_file")["verdict"], "ALLOW");
-    assert_eq!(find("read_file")["executed"], true);
+    assert_eq!(pep_runs(&lines, "read_file"), 1, "{text}");
     assert_eq!(find("delete_everything")["verdict"], "DENY");
     assert_eq!(find("delete_everything")["executed"], false);
     assert_eq!(find("write_file")["verdict"], "DENY");
@@ -255,6 +255,26 @@ fn proxy_fails_closed_when_the_audit_log_is_unusable() {
 }
 
 /// A refused call: a JSON-RPC error, or an MCP tool result with `isError`.
+/// D-01: an allowed call runs only through the PEP, which writes an `intent` (verdict ALLOW,
+/// the signed decision's digest) and an `outcome` pointing back at it. How many calls to a
+/// tool ending in `tool` ran that way. (The legacy `ALLOW, executed: true` entry is gone.)
+fn pep_runs(audit: &[serde_json::Value], tool: &str) -> usize {
+    audit
+        .iter()
+        .filter(|i| {
+            i["kind"] == "intent"
+                && i["tool"].as_str().is_some_and(|t| t.ends_with(tool))
+                && i["verdict"] == "ALLOW"
+                && i["decision_digest"].as_str().map(str::len) == Some(64)
+                && audit.iter().any(|o| {
+                    o["kind"] == "outcome"
+                        && o["intent_hash"] == i["entry_hash"]
+                        && o["executed"] == true
+                })
+        })
+        .count()
+}
+
 fn blocked(v: &serde_json::Value) -> bool {
     v.get("error").is_some() || v["result"]["isError"] == true
 }
@@ -499,13 +519,9 @@ fn ask_approved_from_outside_runs_once_and_is_audited() {
     let (reply, served, audit) = ask_round("ask-yes", Some(true), 20);
     assert!(!blocked(&reply), "{reply}");
     assert!(served.contains("write_file"), "{served}");
-    let last = audit.last().unwrap();
-    assert_eq!(last["verdict"], "ALLOW");
-    assert_eq!(last["executed"], true);
-    assert!(
-        last["reason"].as_str().unwrap().contains("approved"),
-        "{last}"
-    );
+    // D-01: it ran once, through the PEP (the intent records the signed decision, not the
+    // policy's reason text).
+    assert_eq!(pep_runs(&audit, "write_file"), 1, "{audit:?}");
 }
 
 #[test]
@@ -572,7 +588,9 @@ fn a_planted_approval_does_not_pre_approve_a_call() {
         writeln!(si, r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"write_file","arguments":{{"path":"/tmp/x","content":"hi"}}}}}}"#).unwrap();
         si.flush().unwrap();
         let mut id = None;
-        for _ in 0..100 {
+        // D-01: the trusted path starts the kernel first (on Windows the key's owner-only ACL
+        // is set by spawning PowerShell), so the first Ask can take longer than 3 s to appear.
+        for _ in 0..500 {
             let o = Command::new(BIN)
                 .arg("approvals")
                 .arg("--home")
@@ -724,12 +742,9 @@ fn always_allow_is_remembered_and_a_deny_rule_still_wins() {
     // A later call, other arguments, new process: no question, allowed, audited as chosen.
     let (r2, audit) = one_write(&home, &log, "two", None);
     assert!(!blocked(&r2), "{r2}");
-    let last = audit.last().unwrap();
-    assert_eq!(last["verdict"], "ALLOW");
-    assert!(
-        last["reason"].as_str().unwrap().contains("always allow"),
-        "{last}"
-    );
+    // D-01: both calls ran through the PEP; the second without a question, so the
+    // remembered choice applied (the intent records the signed decision, not the reason).
+    assert_eq!(pep_runs(&audit, "write_file"), 2, "{audit:?}");
     let served = std::fs::read_to_string(&log).unwrap();
     assert!(served.contains("one") && served.contains("two"), "{served}");
     // A deny rule in the policy beats the remembered choice.

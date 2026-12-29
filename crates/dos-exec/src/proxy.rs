@@ -127,8 +127,9 @@ impl Proxy {
         self
     }
 
-    /// Runs every allowed call through `m` (the trusted path). Without a mediator an allowed
-    /// call is audited here and forwarded directly (the legacy path).
+    /// Runs every allowed call through `m` (the PEP of the trusted path). Without a mediator
+    /// every allowed call is refused (fail-closed, D-01): nothing is forwarded on the policy
+    /// verdict alone.
     pub fn with_mediator(mut self, m: Arc<dyn Mediator>) -> Self {
         self.mediator = Some(m);
         self
@@ -401,6 +402,11 @@ enum Refusal {
 
 /// JSON-RPC error code for a call the trusted path refused or deferred.
 pub const REFUSED_CODE: i64 = -32001;
+
+/// The refusal for an allowed call when no enforcement point (PEP) is wired. D-01 removed
+/// the legacy path that forwarded on the policy verdict alone, so this is all it gets.
+pub const NO_PEP: &str =
+    "no enforcement point (PEP) is wired, so nothing is forwarded (fail-closed, D-01)";
 
 impl Inner {
     // ---------------------------------------------------------------- io
@@ -761,13 +767,12 @@ impl Inner {
                 self.internal(&cap, &format!("decision engine error: {e}"))
             ))),
             Ok(Verdict::Deny { reason }) => Step::Done(Some(Err(self.refuse(&cap, &reason)))),
-            Ok(Verdict::Allow { reason }) => Step::Done(Some(self.release(
+            Ok(Verdict::Allow { .. }) => Step::Done(Some(self.release(
                 msg,
                 &params,
                 is_resource,
                 &req,
                 &cap,
-                &reason,
                 None,
                 k,
             ))),
@@ -804,13 +809,12 @@ impl Inner {
         let reason = match self.approvals.wait(&req, &approval_id, &reason, cancel) {
             ApprovalOutcome::Approved => {
                 return match self.engine.decide(&req, Some(&approval_id)) {
-                    Ok(Verdict::Allow { reason }) => self.release(
+                    Ok(Verdict::Allow { .. }) => self.release(
                         msg,
                         &params,
                         is_resource,
                         &req,
                         &cap,
-                        &reason,
                         Some(approval_id.as_str()),
                         k,
                     ),
@@ -867,7 +871,11 @@ impl Inner {
         Refusal::Internal(reason.to_owned())
     }
 
-    /// The effect: forward the decided call and wait for the server's reply.
+    /// The effect: hand the decided call to the enforcement point (PEP), which decides,
+    /// spends, audits and calls the forward step at most once with the arguments it signed.
+    /// Without a mediator nothing is forwarded (D-01: the legacy path that forwarded on the
+    /// policy verdict alone is removed, so L4-PROXY-BYPASS cannot happen): `forward` is only
+    /// ever called from inside the mediator's admit.
     #[allow(clippy::too_many_arguments)]
     fn release(
         &self,
@@ -876,35 +884,24 @@ impl Inner {
         is_resource: bool,
         req: &CallRequest,
         cap: &str,
-        reason: &str,
         approval: Option<&str>,
         k: &str,
     ) -> Result<Value, Refusal> {
-        if let Some(m) = &self.mediator {
-            // The trusted path: the mediator decides, spends, audits, and calls the forward
-            // step at most once with the arguments it signed.
-            let mut fwd =
-                |args: &Map<String, Value>| self.forward(msg, params, is_resource, args, k);
-            return m.mediate_approved(req, approval, &mut fwd).map_err(|r| {
-                let (code, why, msg) = match r {
-                    MediationRefusal::Denied { code, message }
-                    | MediationRefusal::Deferred { code, message } => (REFUSED_CODE, code, message),
-                    MediationRefusal::Indeterminate { code, message } => (-32603, code, message),
-                };
-                Refusal::Rpc(
-                    code,
-                    format!("Decision OS refused `{cap}` ({why}): {msg}. {BLOCK_HINT}"),
-                )
-            });
-        }
-        // Audit first: no record, no effect.
-        if let Err(e) = self.audit(cap, "ALLOW", reason, true) {
-            return Err(Refusal::Blocked(format!(
-                "audit write failed (fail-closed): {e}"
-            )));
-        }
-        self.forward(msg, params, is_resource, &req.arguments, k)
-            .map_err(Refusal::Internal)
+        let Some(m) = &self.mediator else {
+            return Err(self.internal(cap, NO_PEP));
+        };
+        let mut fwd = |args: &Map<String, Value>| self.forward(msg, params, is_resource, args, k);
+        m.mediate_approved(req, approval, &mut fwd).map_err(|r| {
+            let (code, why, msg) = match r {
+                MediationRefusal::Denied { code, message }
+                | MediationRefusal::Deferred { code, message } => (REFUSED_CODE, code, message),
+                MediationRefusal::Indeterminate { code, message } => (-32603, code, message),
+            };
+            Refusal::Rpc(
+                code,
+                format!("Decision OS refused `{cap}` ({why}): {msg}. {BLOCK_HINT}"),
+            )
+        })
     }
 
     /// Sends the call upstream with `args` and waits for the server's reply.
