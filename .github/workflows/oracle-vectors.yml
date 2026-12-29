@@ -74,3 +74,35 @@ jobs:
           [ -z "$(git status --porcelain -- "$f")" ] || { echo "llm generator did not rewrite $f from the oracle" >&2; exit 1; }
           test -z "$(git status --porcelain --untracked-files=all -- conformance oracle)"
           echo "self-test: planted drift is caught"
+
+  differential:
+    # Old Python and new Rust on the same, fresh inputs: 20000 policy cases recombined from the
+    # committed evaluate/pdp cases, answered by the oracle, then run through the Rust adapter
+    # with the normal runner. Any FAIL = Rust and the oracle disagree (decision, purpose,
+    # reason, redact or error). The report is uploaded either way.
+    name: Random differential, oracle vs Rust (policy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Oracle import dependency
+        run: python -m pip install "cryptography>=42"
+      - name: Oracle answers 20000 recombined policy cases
+        run: python3 -B -P conformance/gen/policy_differential.py "$RUNNER_TEMP/diff" 20000
+      - name: Build runner and Rust adapter
+        run: cargo build --quiet --locked -p dos-conformance -p dos-core-adapter --bins
+      - name: Rust answers the same cases
+        run: |
+          cargo run --quiet --locked -p dos-conformance --bin dos-conformance -- \
+            --manifest conformance/adapters/rust-dos-core/manifest.json \
+            --vectors "$RUNNER_TEMP/diff" --area policy --json "$RUNNER_TEMP/differential.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: policy-differential
+          path: ${{ runner.temp }}/differential.json
+          if-no-files-found: ignore
