@@ -250,10 +250,18 @@ pub fn check_owner_only(path: &Path) -> Result<(), String> {
 /// Removing only inherited entries is not enough: a file created where nothing is
 /// inheritable gets explicit entries from the creator's default DACL (SYSTEM,
 /// Administrators), as the CI run of 2026-12-22 showed.
+///
+/// One PowerShell process does both: it sets the descriptor, then reads it back from the
+/// file exactly as `READ_SD_PS` does, and the report is checked here as before. A failed
+/// set stops the script (`$ErrorActionPreference='Stop'`, non-zero exit); any other output
+/// fails [`owner_only_report`]. Each process costs about a second on Windows and the
+/// gateway starts here (D-01), so the second process is not worth its cost.
 #[cfg(windows)]
 pub fn restrict_to_owner(path: &Path) -> Result<(), String> {
-    powershell(OWNER_ONLY_PS, path)?;
-    check_owner_only(path)
+    owner_only_report(&powershell(
+        &format!("{OWNER_ONLY_PS}; {READ_SD_PS}"),
+        path,
+    )?)
 }
 
 /// The DACL of `path` as SDDL, for diagnostics and tests (printed to stdout by
