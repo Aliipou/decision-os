@@ -17,3 +17,5 @@ sha2 = { version = "=0.10.9", default-features = false }
 [dev-dependencies]
 proptest = "1"
 dos-store = { path = "../dos-store" }
+# the real audit sink, for the DOS-TR-1 regression test (tests/finding_pep_filesink_kid.rs)
+dos-audit = { path = "../dos-audit" }
