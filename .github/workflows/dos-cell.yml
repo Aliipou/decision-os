@@ -36,5 +36,7 @@ jobs:
         run: cargo fmt -p dos-cell -- --check
       - name: Clippy (warnings are errors)
         run: cargo clippy -p dos-cell --all-targets --locked -- -D warnings
-      - name: Tests (lib, Lean table, setup, shell)
-        run: cargo test -p dos-cell --locked --no-fail-fast -- --test-threads=4
+      # One test at a time: several tests time clients against a flood, so they must not
+      # share the CPU with each other. --show-output prints the measured flood waits.
+      - name: Tests (lib, Lean table, setup, shell, review rv53, hardening)
+        run: cargo test -p dos-cell --locked --no-fail-fast -- --test-threads=1 --show-output
