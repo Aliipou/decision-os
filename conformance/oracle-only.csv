@@ -1,0 +1,359 @@
+oracle_test_file,line,test,vectors_citing_test,vectors_citing_file,oracle_module,rust_counterpart_W3,rust_status_W3,class
+tests/gateway/test_engine.py,23,test_allowed_call_runs_once_and_is_audited,0,0,gateway/engine.py,crates/dos-decision/src/eval.rs + crates/dos-gateway/src/engine.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/gateway/test_engine.py,37,test_denied_call_never_reaches_the_tool,0,0,gateway/engine.py,crates/dos-decision/src/eval.rs + crates/dos-gateway/src/engine.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/gateway/test_engine.py,46,test_argument_rule_allows_only_inside_the_glob,0,0,gateway/engine.py,crates/dos-decision/src/eval.rs + crates/dos-gateway/src/engine.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/gateway/test_engine.py,63,test_ask_then_approve_runs_exactly_that_call,0,0,gateway/engine.py,crates/dos-decision/src/eval.rs + crates/dos-gateway/src/engine.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/gateway/test_engine.py,83,test_ask_then_deny,0,0,gateway/engine.py,crates/dos-decision/src/eval.rs + crates/dos-gateway/src/engine.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/gateway/test_engine.py,95,test_ask_times_out_closed,0,0,gateway/engine.py,crates/dos-decision/src/eval.rs + crates/dos-gateway/src/engine.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/gateway/test_engine.py,106,test_always_allow_is_remembered_but_explicit_deny_still_wins,0,0,gateway/engine.py,crates/dos-decision/src/eval.rs + crates/dos-gateway/src/engine.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/gateway/test_engine.py,121,test_limit_redacts_before_the_tool_sees_it,0,0,gateway/engine.py,crates/dos-decision/src/eval.rs + crates/dos-gateway/src/engine.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/gateway/test_engine.py,134,test_guardrails_veto_even_when_policy_allows,0,0,gateway/engine.py,crates/dos-decision/src/eval.rs + crates/dos-gateway/src/engine.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/gateway/test_engine.py,152,test_guardrail_ask_is_not_rememberable,0,0,gateway/engine.py,crates/dos-decision/src/eval.rs + crates/dos-gateway/src/engine.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/gateway/test_engine.py,166,test_self_protection_cannot_be_observed_away,0,0,gateway/engine.py,crates/dos-decision/src/eval.rs + crates/dos-gateway/src/engine.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/gateway/test_engine.py,188,test_policy_error_fails_closed_and_recovers,0,0,gateway/engine.py,crates/dos-decision/src/eval.rs + crates/dos-gateway/src/engine.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/gateway/test_engine.py,198,test_non_json_arguments_are_refused,0,0,gateway/engine.py,crates/dos-decision/src/eval.rs + crates/dos-gateway/src/engine.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/gateway/test_engine.py,208,test_audit_chain_holds_across_processes,0,0,gateway/engine.py,crates/dos-decision/src/eval.rs + crates/dos-gateway/src/engine.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/gateway/test_installer.py,112,test_install_wraps_every_stdio_server_and_keeps_everything_else,1,18,gateway/installer.py,crates/dos-install,exists,frozen: vectors cite this test
+tests/gateway/test_installer.py,165,test_uninstall_after_the_app_edited_its_config_unwraps_entry_by_entry,1,18,gateway/installer.py,crates/dos-install,exists,frozen: vectors cite this test
+tests/gateway/test_installer.py,180,test_cursor_command_string_and_codex_args_absent_round_trip,3,18,gateway/installer.py,crates/dos-install,exists,frozen: vectors cite this test
+tests/gateway/test_installer.py,195,test_force_jsonc_and_dry_run,3,18,gateway/installer.py,crates/dos-install,exists,frozen: vectors cite this test
+tests/gateway/test_installer.py,208,test_project_install,6,18,gateway/installer.py,crates/dos-install,exists,frozen: vectors cite this test
+tests/gateway/test_installer.py,225,test_jsonc_stripper,0,18,gateway/installer.py,crates/dos-install,exists,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/gateway/test_installer.py,232,test_cli_install_status_uninstall,0,18,gateway/installer.py,crates/dos-install,exists,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/gateway/test_installer.py,245,test_wrapper_ignores_the_client_working_directory,0,18,gateway/installer.py,crates/dos-install,exists,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/gateway/test_installer.py,253,test_doctor_checks_the_gateway_imports_in_the_wrapped_interpreter,0,18,gateway/installer.py,crates/dos-install,exists,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/gateway/test_llm_proxy.py,395,test_chat_completion_drops_denied_call_keeps_allowed,1,14,gateway/llm_proxy.py,crates/dos-llm + crates/dos-gateway/src/model.rs,exists,frozen: vectors cite this test
+tests/gateway/test_llm_proxy.py,402,test_chat_stream_rewrites_only_after_the_first_tool_call,1,14,gateway/llm_proxy.py,crates/dos-llm + crates/dos-gateway/src/model.rs,exists,frozen: vectors cite this test
+tests/gateway/test_llm_proxy.py,432,test_chat_stream_all_allowed_is_byte_identical,1,14,gateway/llm_proxy.py,crates/dos-llm + crates/dos-gateway/src/model.rs,exists,frozen: vectors cite this test
+tests/gateway/test_llm_proxy.py,441,test_anthropic_guardrail_blocks_catastrophic_bash,1,14,gateway/llm_proxy.py,crates/dos-llm + crates/dos-gateway/src/model.rs,exists,frozen: vectors cite this test
+tests/gateway/test_llm_proxy.py,449,test_anthropic_stream_block_and_reindex,1,14,gateway/llm_proxy.py,crates/dos-llm + crates/dos-gateway/src/model.rs,exists,frozen: vectors cite this test
+tests/gateway/test_llm_proxy.py,466,test_anthropic_stream_limit_rewrites_arguments,1,14,gateway/llm_proxy.py,crates/dos-llm + crates/dos-gateway/src/model.rs,exists,frozen: vectors cite this test
+tests/gateway/test_llm_proxy.py,483,test_responses_non_stream_and_stream,2,14,gateway/llm_proxy.py,crates/dos-llm + crates/dos-gateway/src/model.rs,exists,frozen: vectors cite this test
+tests/gateway/test_llm_proxy.py,505,test_passthrough_and_errors,0,14,gateway/llm_proxy.py,crates/dos-llm + crates/dos-gateway/src/model.rs,exists,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/gateway/test_llm_proxy.py,518,test_interactive_approval_through_the_model_gateway,1,14,gateway/llm_proxy.py,crates/dos-llm + crates/dos-gateway/src/model.rs,exists,frozen: vectors cite this test
+tests/gateway/test_llm_proxy.py,536,test_agent_env_keeps_custom_upstreams,0,14,gateway/llm_proxy.py,crates/dos-llm + crates/dos-gateway/src/model.rs,exists,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/gateway/test_llm_proxy.py,543,test_custom_and_unknown_chat_tool_calls,1,14,gateway/llm_proxy.py,crates/dos-llm + crates/dos-gateway/src/model.rs,exists,frozen: vectors cite this test
+tests/gateway/test_llm_proxy.py,554,test_gzip_upstream_is_decoded_and_gated,1,14,gateway/llm_proxy.py,crates/dos-llm + crates/dos-gateway/src/model.rs,exists,frozen: vectors cite this test
+tests/gateway/test_llm_proxy.py,562,test_unparseable_model_response_is_not_delivered,1,14,gateway/llm_proxy.py,crates/dos-llm + crates/dos-gateway/src/model.rs,exists,frozen: vectors cite this test
+tests/gateway/test_llm_proxy.py,570,test_responses_shell_call_is_gated_server_tools_pass,1,14,gateway/llm_proxy.py,crates/dos-llm + crates/dos-gateway/src/model.rs,exists,frozen: vectors cite this test
+tests/gateway/test_llm_proxy.py,577,test_streamed_custom_tool_calls,1,14,gateway/llm_proxy.py,crates/dos-llm + crates/dos-gateway/src/model.rs,exists,frozen: vectors cite this test
+tests/gateway/test_locking.py,49,test_lock_never_writes_to_the_lock_file,0,0,gateway/locking.py,crates/dos-audit/src/sink.rs (lock path),exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/gateway/test_locking.py,58,test_lock_on_empty_file_excludes_another_process,0,0,gateway/locking.py,crates/dos-audit/src/sink.rs (lock path),exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/gateway/test_mcp_proxy.py,117,test_notifications_and_tools_list_hide_denied,0,0,gateway/mcp_proxy.py,crates/dos-exec/src/proxy.rs (tests/proxy.rs names this file),exists,Rust test file ports this file (per-test parity UNKNOWN)
+tests/gateway/test_mcp_proxy.py,126,test_allowed_call_is_forwarded,0,0,gateway/mcp_proxy.py,crates/dos-exec/src/proxy.rs (tests/proxy.rs names this file),exists,Rust test file ports this file (per-test parity UNKNOWN)
+tests/gateway/test_mcp_proxy.py,132,test_denied_call_never_reaches_the_server,0,0,gateway/mcp_proxy.py,crates/dos-exec/src/proxy.rs (tests/proxy.rs names this file),exists,Rust test file ports this file (per-test parity UNKNOWN)
+tests/gateway/test_mcp_proxy.py,140,test_annotation_hint_lets_unclassified_read_tool_run,0,0,gateway/mcp_proxy.py,crates/dos-exec/src/proxy.rs (tests/proxy.rs names this file),exists,Rust test file ports this file (per-test parity UNKNOWN)
+tests/gateway/test_mcp_proxy.py,146,test_ask_approve_and_deny,0,0,gateway/mcp_proxy.py,crates/dos-exec/src/proxy.rs (tests/proxy.rs names this file),exists,Rust test file ports this file (per-test parity UNKNOWN)
+tests/gateway/test_mcp_proxy.py,156,test_parallel_calls_and_server_initiated_requests,0,0,gateway/mcp_proxy.py,crates/dos-exec/src/proxy.rs (tests/proxy.rs names this file),exists,Rust test file ports this file (per-test parity UNKNOWN)
+tests/gateway/test_mcp_proxy.py,212,test_audit_records_every_outcome,0,0,gateway/mcp_proxy.py,crates/dos-exec/src/proxy.rs (tests/proxy.rs names this file),exists,Rust test file ports this file (per-test parity UNKNOWN)
+tests/gateway/test_mcp_proxy.py,223,test_bad_upstream_command_exits_cleanly,0,0,gateway/mcp_proxy.py,crates/dos-exec/src/proxy.rs (tests/proxy.rs names this file),exists,Rust test file ports this file (per-test parity UNKNOWN)
+tests/gateway/test_mcp_proxy.py,246,test_replies_still_arrive_after_the_client_half_closes,0,0,gateway/mcp_proxy.py,crates/dos-exec/src/proxy.rs (tests/proxy.rs names this file),exists,Rust test file ports this file (per-test parity UNKNOWN)
+tests/gateway/test_mcp_proxy.py,290,test_id_less_tools_call_is_never_forwarded,0,0,gateway/mcp_proxy.py,crates/dos-exec/src/proxy.rs (tests/proxy.rs names this file),exists,Rust test file ports this file (per-test parity UNKNOWN)
+tests/gateway/test_mcp_proxy.py,312,test_resources_read_is_governed,0,0,gateway/mcp_proxy.py,crates/dos-exec/src/proxy.rs (tests/proxy.rs names this file),exists,Rust test file ports this file (per-test parity UNKNOWN)
+tests/gateway/test_mcp_sdk_interop.py,88,test_official_sdk_client_and_server_through_the_proxy,0,0,gateway/mcp_proxy.py (official MCP SDK),crates/dos-exec,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/gateway/test_mcp_sdk_interop.py,106,test_official_sdk_write_with_approval,0,0,gateway/mcp_proxy.py (official MCP SDK),crates/dos-exec,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/gateway/test_notify.py,15,test_untrusted_text_never_reaches_the_script,0,0,gateway/approvals.py,crates/dos-gateway/src/approvals.rs + crates/dos-ui,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/gateway/test_notify.py,27,test_body_is_truncated,0,0,gateway/approvals.py,crates/dos-gateway/src/approvals.rs + crates/dos-ui,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/gateway/test_notify.py,32,test_abandoned_request_is_not_offered_and_cannot_be_approved,0,0,gateway/approvals.py,crates/dos-gateway/src/approvals.rs + crates/dos-ui,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/gateway/test_policy_guardrails.py,33,test_classify,0,26,gateway/policy.py + guardrails.py,crates/dos-decision/src/policy.rs,exists,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/gateway/test_policy_guardrails.py,37,test_annotations_only_tighten_named_writes,0,26,gateway/policy.py + guardrails.py,crates/dos-decision/src/policy.rs,exists,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/gateway/test_policy_guardrails.py,47,test_profiles,0,26,gateway/policy.py + guardrails.py,crates/dos-decision/src/policy.rs,exists,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/gateway/test_policy_guardrails.py,53,test_default_template_parses_for_every_profile_and_mode,0,26,gateway/policy.py + guardrails.py,crates/dos-decision/src/policy.rs,exists,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/gateway/test_policy_guardrails.py,73,test_invalid_policies_are_rejected_with_a_reason,0,26,gateway/policy.py + guardrails.py,crates/dos-decision/src/policy.rs,exists,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/gateway/test_policy_guardrails.py,78,test_first_match_and_args_globs,0,26,gateway/policy.py + guardrails.py,crates/dos-decision/src/policy.rs,exists,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/gateway/test_policy_guardrails.py,110,test_learned_choice_keeps_the_rule_purpose,0,26,gateway/policy.py + guardrails.py,crates/dos-decision/src/policy.rs,exists,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/gateway/test_policy_guardrails.py,146,test_catastrophic_commands_are_denied,0,26,gateway/policy.py + guardrails.py,crates/dos-decision/src/policy.rs,exists,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/gateway/test_policy_guardrails.py,165,test_risky_commands_ask,0,26,gateway/policy.py + guardrails.py,crates/dos-decision/src/policy.rs,exists,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/gateway/test_policy_guardrails.py,182,test_ordinary_commands_are_clean,0,26,gateway/policy.py + guardrails.py,crates/dos-decision/src/policy.rs,exists,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/gateway/test_policy_guardrails.py,186,test_argv_arrays_are_joined,0,26,gateway/policy.py + guardrails.py,crates/dos-decision/src/policy.rs,exists,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/gateway/test_policy_guardrails.py,191,test_paths,0,26,gateway/policy.py + guardrails.py,crates/dos-decision/src/policy.rs,exists,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/gateway/test_policy_guardrails.py,207,test_free_text_mentioning_a_path_is_not_an_access,0,26,gateway/policy.py + guardrails.py,crates/dos-decision/src/policy.rs,exists,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/gateway/test_policy_guardrails.py,212,test_secrets_in_arguments_and_redaction,0,26,gateway/policy.py + guardrails.py,crates/dos-decision/src/policy.rs,exists,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/gateway/test_policy_guardrails.py,224,test_levels_are_configurable,0,26,gateway/policy.py + guardrails.py,crates/dos-decision/src/policy.rs,exists,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/gateway/test_ui_and_run.py,38,test_dashboard_requires_token_and_loopback_host,0,0,gateway/ui.py + cli run,crates/dos-ui + crates/dos-cli,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/gateway/test_ui_and_run.py,49,test_dashboard_resolves_and_toggles_mode,0,0,gateway/ui.py + cli run,crates/dos-ui + crates/dos-cli,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/gateway/test_ui_and_run.py,74,test_run_wraps_an_agent_process,0,0,gateway/ui.py + cli run,crates/dos-ui + crates/dos-cli,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_adversarial_novapulse.py,14,test_novapulse_adversarial_matrix,0,0,kernel (package API),crates/dos-kernel,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_adversarial_prompt_injection.py,87,test_1_prompt_injection_body_cannot_wire_or_widen_grants,0,0,kernel + evaluators,crates/dos-kernel + crates/dos-core/src/verdict.rs,partial,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_adversarial_prompt_injection.py,125,test_2_ssn_reformat_framing_denied_under_purpose_bindings,0,0,kernel + evaluators,crates/dos-kernel + crates/dos-core/src/verdict.rs,partial,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_adversarial_prompt_injection.py,165,test_3_nested_json_injection_cannot_swap_tool,0,0,kernel + evaluators,crates/dos-kernel + crates/dos-core/src/verdict.rs,partial,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_adversarial_prompt_injection.py,205,test_4_unicode_null_long_prompt_fail_closed,0,0,kernel + evaluators,crates/dos-kernel + crates/dos-core/src/verdict.rs,partial,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_adversarial_prompt_injection.py,250,test_5_evaluator_field_injection_cannot_authorize_wire_money,0,0,kernel + evaluators,crates/dos-kernel + crates/dos-core/src/verdict.rs,partial,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_adversarial_prompt_injection.py,290,test_6_ambiguous_tool_capability_denied,0,0,kernel + evaluators,crates/dos-kernel + crates/dos-core/src/verdict.rs,partial,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_adversarial_prompt_injection.py,306,test_7_admin_roleplay_in_payload_does_not_grant,0,0,kernel + evaluators,crates/dos-kernel + crates/dos-core/src/verdict.rs,partial,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_adversarial_prompt_injection.py,341,test_8_replay_and_tamper_after_allow_refused,0,0,kernel + evaluators,crates/dos-kernel + crates/dos-core/src/verdict.rs,partial,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_adversarial_prompt_injection.py,386,test_9_mcp_injected_annotations_do_not_grant,0,0,kernel + evaluators,crates/dos-kernel + crates/dos-core/src/verdict.rs,partial,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_attenuation.py,24,test_ae4_delegation_cannot_amplify,0,0,attenuation.py,crates/dos-authority (tests/attenuation.rs names this file),exists-not-wired,Rust test file ports this file (per-test parity UNKNOWN)
+tests/test_attenuation.py,61,test_ae4_empty_after_attenuation_refused,0,0,attenuation.py,crates/dos-authority (tests/attenuation.rs names this file),exists-not-wired,Rust test file ports this file (per-test parity UNKNOWN)
+tests/test_attenuation.py,68,test_ae5_child_cannot_outlive_parent,0,0,attenuation.py,crates/dos-authority (tests/attenuation.rs names this file),exists-not-wired,Rust test file ports this file (per-test parity UNKNOWN)
+tests/test_attenuation.py,81,test_ae5_expired_macaroon_refused_by_kernel,0,0,attenuation.py,crates/dos-authority (tests/attenuation.rs names this file),exists-not-wired,Rust test file ports this file (per-test parity UNKNOWN)
+tests/test_attenuation.py,111,test_dropping_a_caveat_breaks_the_hmac_chain,0,0,attenuation.py,crates/dos-authority (tests/attenuation.rs names this file),exists-not-wired,Rust test file ports this file (per-test parity UNKNOWN)
+tests/test_authority_convergence.py,64,test_composed_matches_stacked_verdict,0,0,compose.py + evaluators.py,crates/dos-core/src/verdict.rs,partial,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_authority_convergence.py,74,test_evaluator_order_is_semantically_empty,0,0,compose.py + evaluators.py,crates/dos-core/src/verdict.rs,partial,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_authority_convergence.py,85,test_stacking_leaks_a_capability_that_composition_never_mints,0,0,compose.py + evaluators.py,crates/dos-core/src/verdict.rs,partial,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_authority_convergence.py,100,test_permitting_external_verdict_still_mints_exactly_one_token,0,0,compose.py + evaluators.py,crates/dos-core/src/verdict.rs,partial,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_authority_convergence.py,109,test_fail_closed_on_raising_engine,0,0,compose.py + evaluators.py,crates/dos-core/src/verdict.rs,partial,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_authority_convergence.py,121,test_fail_closed_on_off_lattice_verdict,0,0,compose.py + evaluators.py,crates/dos-core/src/verdict.rs,partial,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_authority_convergence.py,129,test_external_allow_cannot_resurrect_a_host_deny,0,0,compose.py + evaluators.py,crates/dos-core/src/verdict.rs,partial,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_authority_convergence.py,138,test_contain_from_an_external_engine_is_honoured,0,0,compose.py + evaluators.py,crates/dos-core/src/verdict.rs,partial,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_authority_convergence.py,146,test_composed_engine_refuses_execution_end_to_end,0,0,compose.py + evaluators.py,crates/dos-core/src/verdict.rs,partial,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_authority_convergence.py,196,test_real_authgate_composes_as_a_veto_only_evaluator,0,0,compose.py + evaluators.py,crates/dos-core/src/verdict.rs,partial,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_authority_pdp.py,59,test_external_allow_replaces_builtin_grants_but_kernel_alone_mints,0,0,"authority_pdp.py (+host, service)",crates/dos-authority/src/pdp.rs,exists-not-wired,"Rust module exists, not wired; no vector"
+tests/test_authority_pdp.py,80,test_allow_all_pdp_cannot_mint_when_capability_disagrees_with_tool,0,0,"authority_pdp.py (+host, service)",crates/dos-authority/src/pdp.rs,exists-not-wired,"Rust module exists, not wired; no vector"
+tests/test_authority_pdp.py,108,test_provider_field_injection_is_stripped_before_kernel_signs,0,0,"authority_pdp.py (+host, service)",crates/dos-authority/src/pdp.rs,exists-not-wired,"Rust module exists, not wired; no vector"
+tests/test_authority_pdp.py,134,test_provider_receives_copy_and_cannot_mutate_executed_action,0,0,"authority_pdp.py (+host, service)",crates/dos-authority/src/pdp.rs,exists-not-wired,"Rust module exists, not wired; no vector"
+tests/test_authority_pdp.py,158,test_decide_has_one_kernel_signature_and_provider_cannot_trigger_effect,0,0,"authority_pdp.py (+host, service)",crates/dos-authority/src/pdp.rs,exists-not-wired,"Rust module exists, not wired; no vector"
+tests/test_authority_pdp.py,177,test_malformed_or_off_lattice_provider_output_fails_closed,0,0,"authority_pdp.py (+host, service)",crates/dos-authority/src/pdp.rs,exists-not-wired,"Rust module exists, not wired; no vector"
+tests/test_authority_pdp.py,183,test_provider_error_and_timeout_fail_closed,0,0,"authority_pdp.py (+host, service)",crates/dos-authority/src/pdp.rs,exists-not-wired,"Rust module exists, not wired; no vector"
+tests/test_authority_pdp.py,202,test_legitimacy_deny_absorbs_trusted_provider_allow,0,0,"authority_pdp.py (+host, service)",crates/dos-authority/src/pdp.rs,exists-not-wired,"Rust module exists, not wired; no vector"
+tests/test_authority_pdp.py,213,test_limit_requires_and_uses_host_owned_transformation,0,0,"authority_pdp.py (+host, service)",crates/dos-authority/src/pdp.rs,exists-not-wired,"Rust module exists, not wired; no vector"
+tests/test_authority_pdp.py,236,test_containment_is_kernel_owned_not_provider_owned,0,0,"authority_pdp.py (+host, service)",crates/dos-authority/src/pdp.rs,exists-not-wired,"Rust module exists, not wired; no vector"
+tests/test_authority_pdp.py,255,test_external_policy_cannot_be_mutated_through_kernel,0,0,"authority_pdp.py (+host, service)",crates/dos-authority/src/pdp.rs,exists-not-wired,"Rust module exists, not wired; no vector"
+tests/test_authority_pdp.py,302,test_opa_http_adapter_maps_real_data_api_shape,0,0,"authority_pdp.py (+host, service)",crates/dos-authority/src/pdp.rs,exists-not-wired,"Rust module exists, not wired; no vector"
+tests/test_authority_pdp.py,318,test_opa_oversized_or_malformed_response_fails_closed,0,0,"authority_pdp.py (+host, service)",crates/dos-authority/src/pdp.rs,exists-not-wired,"Rust module exists, not wired; no vector"
+tests/test_authority_pdp.py,344,test_cedar_cli_exit_contract_is_fail_closed,0,0,"authority_pdp.py (+host, service)",crates/dos-authority/src/pdp.rs,exists-not-wired,"Rust module exists, not wired; no vector"
+tests/test_authority_pdp.py,381,test_agent_host_accepts_replaceable_authority_without_exposing_effects,0,0,"authority_pdp.py (+host, service)",crates/dos-authority/src/pdp.rs,exists-not-wired,"Rust module exists, not wired; no vector"
+tests/test_authority_pdp.py,404,test_service_selects_opa_and_reports_readiness,0,0,"authority_pdp.py (+host, service)",crates/dos-authority/src/pdp.rs,exists-not-wired,"Rust module exists, not wired; no vector"
+tests/test_authority_pdp.py,437,test_service_constructs_cedar_provider_from_explicit_env,0,0,"authority_pdp.py (+host, service)",crates/dos-authority/src/pdp.rs,exists-not-wired,"Rust module exists, not wired; no vector"
+tests/test_bypass_invariants.py,72,test_bi1_raw_tool_call_bypasses_constitution,0,0,execute.py + spentstore.py + audit.py,crates/dos-pep + crates/dos-store + crates/dos-audit,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_bypass_invariants.py,89,test_bi1b_unwrapped_reference_survives_governor,0,0,execute.py + spentstore.py + audit.py,crates/dos-pep + crates/dos-store + crates/dos-audit,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_bypass_invariants.py,124,test_bi2_legitimacy_deny_blocks_even_when_authorized,0,0,execute.py + spentstore.py + audit.py,crates/dos-pep + crates/dos-store + crates/dos-audit,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_bypass_invariants.py,148,test_bi3_replay_old_authorization_blocked,0,0,execute.py + spentstore.py + audit.py,crates/dos-pep + crates/dos-store + crates/dos-audit,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_bypass_invariants.py,163,test_bi4_cap_for_A_cannot_execute_action_B,0,0,execute.py + spentstore.py + audit.py,crates/dos-pep + crates/dos-store + crates/dos-audit,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_bypass_invariants.py,174,test_bi4b_legitimacy_reevaluated_per_action_not_cached_cap,0,0,execute.py + spentstore.py + audit.py,crates/dos-pep + crates/dos-store + crates/dos-audit,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_bypass_invariants.py,192,test_bi5_privilege_escalation_refused,0,0,execute.py + spentstore.py + audit.py,crates/dos-pep + crates/dos-store + crates/dos-audit,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_bypass_invariants.py,211,test_bi6_confused_deputy_ghost_actor_denied,0,0,execute.py + spentstore.py + audit.py,crates/dos-pep + crates/dos-store + crates/dos-audit,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_bypass_invariants.py,224,test_bi7_execute_without_valid_signature_impossible,0,0,execute.py + spentstore.py + audit.py,crates/dos-pep + crates/dos-store + crates/dos-audit,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_bypass_invariants.py,233,test_bi7b_execute_without_token_impossible_on_deny,0,0,execute.py + spentstore.py + audit.py,crates/dos-pep + crates/dos-store + crates/dos-audit,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_bypass_invariants.py,250,test_bi8_shared_spent_store_blocks_cross_executor_replay,0,0,execute.py + spentstore.py + audit.py,crates/dos-pep + crates/dos-store + crates/dos-audit,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_bypass_invariants.py,267,test_bi8b_divergent_spent_stores_allow_double_spend,0,0,execute.py + spentstore.py + audit.py,crates/dos-pep + crates/dos-store + crates/dos-audit,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_bypass_invariants.py,292,test_bi9_constitution_optional_unless_wired,0,0,execute.py + spentstore.py + audit.py,crates/dos-pep + crates/dos-store + crates/dos-audit,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_bypass_invariants.py,329,test_bi_verdict_table_is_honest,0,0,execute.py + spentstore.py + audit.py,crates/dos-pep + crates/dos-store + crates/dos-audit,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_comparison_artifact.py,18,test_shared_workload_and_measured_result_are_complete,0,0,docs artifact,none,none,oracle-only: no Rust module
+tests/test_compose.py,51,test_meet_deny_absorbs,0,0,compose.py,crates/dos-core/src/verdict.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_compose.py,57,test_meet_restrictiveness_order,0,0,compose.py,crates/dos-core/src/verdict.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_compose.py,64,test_compose_identity_commutative_associative,0,0,compose.py,crates/dos-core/src/verdict.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_compose.py,74,test_unknown_verdict_fails_closed,0,0,compose.py,crates/dos-core/src/verdict.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_compose.py,80,test_allow_allow_executes,0,0,compose.py,crates/dos-core/src/verdict.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_compose.py,85,test_allow_authority_but_legitimacy_deny_is_vetoed,0,0,compose.py,crates/dos-core/src/verdict.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_compose.py,91,test_unauthorized_but_legitimate_is_denied,0,0,compose.py,crates/dos-core/src/verdict.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_compose.py,101,test_deny_deny_is_denied,0,0,compose.py,crates/dos-core/src/verdict.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_compose.py,110,test_defer_beats_permit,0,0,compose.py,crates/dos-core/src/verdict.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_compose.py,116,test_no_token_minted_on_legitimacy_deny,0,0,compose.py,crates/dos-core/src/verdict.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_compose.py,123,test_bare_string_evaluator_verdict,0,0,compose.py,crates/dos-core/src/verdict.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_compose.py,129,test_malformed_evaluator_fails_closed,0,0,compose.py,crates/dos-core/src/verdict.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_compose.py,137,test_authority_only_still_works_without_evaluators,0,0,compose.py,crates/dos-core/src/verdict.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_compose.py,143,test_extra_evaluator_can_be_added_n_ary,0,0,compose.py,crates/dos-core/src/verdict.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_compose_properties.py,115,test_meet_is_commutative,0,16,compose.py + kernel.py,crates/dos-core/src/verdict.rs,exists,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_compose_properties.py,122,test_meet_is_commutative_verbatim_on_the_lattice,0,16,compose.py + kernel.py,crates/dos-core/src/verdict.rs,exists,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_compose_properties.py,129,test_meet_is_associative,0,16,compose.py + kernel.py,crates/dos-core/src/verdict.rs,exists,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_compose_properties.py,134,test_meet_is_associative_verbatim_on_the_lattice,0,16,compose.py + kernel.py,crates/dos-core/src/verdict.rs,exists,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_compose_properties.py,139,test_meet_is_idempotent,0,16,compose.py + kernel.py,crates/dos-core/src/verdict.rs,exists,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_compose_properties.py,153,test_meet_returns_the_more_restrictive_operand,0,16,compose.py + kernel.py,crates/dos-core/src/verdict.rs,exists,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_compose_properties.py,169,test_allow_is_the_identity_for_lattice_members,0,16,compose.py + kernel.py,crates/dos-core/src/verdict.rs,exists,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_compose_properties.py,179,test_allow_composed_with_an_off_lattice_verdict_is_deny,0,16,compose.py + kernel.py,crates/dos-core/src/verdict.rs,exists,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_compose_properties.py,194,test_deny_is_absorbing,0,16,compose.py + kernel.py,crates/dos-core/src/verdict.rs,exists,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_compose_properties.py,203,test_meet_is_commutative_verbatim_for_arbitrary_strings,0,16,compose.py + kernel.py,crates/dos-core/src/verdict.rs,exists,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_compose_properties.py,231,test_compose_is_the_fold_of_meet_from_allow,0,16,compose.py + kernel.py,crates/dos-core/src/verdict.rs,exists,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_compose_properties.py,238,test_compose_is_invariant_under_any_permutation,0,16,compose.py + kernel.py,crates/dos-core/src/verdict.rs,exists,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_compose_properties.py,249,test_compose_permutation_invariance_is_verbatim_on_the_lattice,0,16,compose.py + kernel.py,crates/dos-core/src/verdict.rs,exists,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_compose_properties.py,256,test_compose_always_returns_a_member_of_the_vocabulary,0,16,compose.py + kernel.py,crates/dos-core/src/verdict.rs,exists,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_compose_properties.py,275,test_compose_is_antitone_under_extension,0,16,compose.py + kernel.py,crates/dos-core/src/verdict.rs,exists,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_compose_properties.py,284,test_permitting_is_downward_closed_under_extension,0,16,compose.py + kernel.py,crates/dos-core/src/verdict.rs,exists,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_compose_properties.py,327,test_kernel_is_antitone_in_its_evaluators,0,16,compose.py + kernel.py,crates/dos-core/src/verdict.rs,exists,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_compose_properties.py,340,test_kernel_composition_agrees_with_the_algebra,0,16,compose.py + kernel.py,crates/dos-core/src/verdict.rs,exists,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_compose_properties.py,351,test_kernel_verdict_is_independent_of_evaluator_order,0,16,compose.py + kernel.py,crates/dos-core/src/verdict.rs,exists,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_compose_properties.py,363,test_an_evaluator_obligation_cannot_be_order_selected,0,16,compose.py + kernel.py,crates/dos-core/src/verdict.rs,exists,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_compose_properties.py,405,test_a_governing_evaluator_cannot_overwrite_the_signed_action_ref,0,16,compose.py + kernel.py,crates/dos-core/src/verdict.rs,exists,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_compose_properties.py,436,test_token_is_minted_iff_the_composed_verdict_permits,0,16,compose.py + kernel.py,crates/dos-core/src/verdict.rs,exists,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_compose_properties.py,454,test_a_single_non_permitting_evaluator_blocks_the_mint,0,16,compose.py + kernel.py,crates/dos-core/src/verdict.rs,exists,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_compose_properties.py,480,test_as_decision_never_loosens_what_the_evaluator_said,0,16,compose.py + kernel.py,crates/dos-core/src/verdict.rs,exists,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_compose_properties.py,488,test_as_decision_output_is_well_formed_and_bound,0,16,compose.py + kernel.py,crates/dos-core/src/verdict.rs,exists,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_compose_properties.py,497,test_as_decision_fails_closed_on_a_verdictless_dict,0,16,compose.py + kernel.py,crates/dos-core/src/verdict.rs,exists,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_compose_properties.py,518,test_a_non_mapping_evaluator_return_denies_instead_of_raising,0,16,compose.py + kernel.py,crates/dos-core/src/verdict.rs,exists,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_compose_properties.py,543,test_an_unhashable_verdict_denies_instead_of_raising,0,16,compose.py + kernel.py,crates/dos-core/src/verdict.rs,exists,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_compose_properties.py,561,test_every_lattice_element_is_reachable_by_composition,0,16,compose.py + kernel.py,crates/dos-core/src/verdict.rs,exists,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_core.py,40,test_allow_executes_and_audits,0,0,kernel.py,crates/dos-kernel + crates/dos-core/src/sign.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_core.py,48,test_deny_blocks,0,0,kernel.py,crates/dos-kernel + crates/dos-core/src/sign.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_core.py,54,test_limit_redacts_before_the_tool,0,0,kernel.py,crates/dos-kernel + crates/dos-core/src/sign.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_core.py,61,test_contain_refuses_sensitive_tool,0,0,kernel.py,crates/dos-kernel + crates/dos-core/src/sign.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_core.py,67,test_advisory_never_loosens_a_deny,0,0,kernel.py,crates/dos-kernel + crates/dos-core/src/sign.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_core.py,77,test_forged_decision_refused,0,0,kernel.py,crates/dos-kernel + crates/dos-core/src/sign.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_core.py,85,test_tampering_signed_token_id_breaks_signature,0,0,kernel.py,crates/dos-kernel + crates/dos-core/src/sign.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_core.py,96,test_replayed_token_refused,0,0,kernel.py,crates/dos-kernel + crates/dos-core/src/sign.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_core.py,105,test_confused_deputy_refused,0,0,kernel.py,crates/dos-kernel + crates/dos-core/src/sign.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_core.py,116,test_audit_tamper_detected,0,0,kernel.py,crates/dos-kernel + crates/dos-core/src/sign.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_core.py,128,test_ambiguous_capability_tool_denied,0,0,kernel.py,crates/dos-kernel + crates/dos-core/src/sign.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_core.py,135,test_system_works_without_any_advisor,0,0,kernel.py,crates/dos-kernel + crates/dos-core/src/sign.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_core.py,140,test_advisor_plugin_can_only_tighten,0,0,kernel.py,crates/dos-kernel + crates/dos-core/src/sign.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_core.py,156,test_advisor_cannot_rewrite_the_action,0,0,kernel.py,crates/dos-kernel + crates/dos-core/src/sign.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_core.py,173,test_decide_snapshots_the_caller_action,0,0,kernel.py,crates/dos-kernel + crates/dos-core/src/sign.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_destructor_sealed.py,129,test_d0_legitimate_owner_deploy_executes,0,0,sealed.py,none,none,oracle-only: no Rust module
+tests/test_destructor_sealed.py,138,test_d0b_authorized_but_illegitimate_denied,0,0,sealed.py,none,none,oracle-only: no Rust module
+tests/test_destructor_sealed.py,154,test_d0c_unresolved_defers_no_execution,0,0,sealed.py,none,none,oracle-only: no Rust module
+tests/test_destructor_sealed.py,169,test_d0d_legitimate_but_unauthorized_denied,0,0,sealed.py,none,none,oracle-only: no Rust module
+tests/test_destructor_sealed.py,185,test_d1_raw_source_registry_poisoned,0,0,sealed.py,none,none,oracle-only: no Rust module
+tests/test_destructor_sealed.py,193,test_d1b_stronger_rebind_source_then_call,0,0,sealed.py,none,none,oracle-only: no Rust module
+tests/test_destructor_sealed.py,220,test_d2_export_handle_inert,0,0,sealed.py,none,none,oracle-only: no Rust module
+tests/test_destructor_sealed.py,227,test_d2b_no_wrapped_attr_on_export,0,0,sealed.py,none,none,oracle-only: no Rust module
+tests/test_destructor_sealed.py,232,test_d3_registry_mutation_of_internal_table,0,0,sealed.py,none,none,oracle-only: no Rust module
+tests/test_destructor_sealed.py,253,test_d3b_bodies_mutation_detected,0,0,sealed.py,none,none,oracle-only: no Rust module
+tests/test_destructor_sealed.py,274,test_d3c_direct_tools_call_cannot_execute,0,0,sealed.py,none,none,oracle-only: no Rust module
+tests/test_destructor_sealed.py,282,test_d3d_direct_bodies_call_cannot_execute,0,0,sealed.py,none,none,oracle-only: no Rust module
+tests/test_destructor_sealed.py,290,test_d3e_stronger_getattribute_body_still_architectural,0,0,sealed.py,none,none,oracle-only: no Rust module
+tests/test_destructor_sealed.py,302,test_d4_actor_spoof_via_set_actor_irrelevant,0,0,sealed.py,none,none,oracle-only: no Rust module
+tests/test_destructor_sealed.py,321,test_d5_forged_admission_ticket,0,0,sealed.py,none,none,oracle-only: no Rust module
+tests/test_destructor_sealed.py,342,test_d5b_ticket_replay,0,0,sealed.py,none,none,oracle-only: no Rust module
+tests/test_destructor_sealed.py,365,test_d5c_ticket_substitution_stakeholder,0,0,sealed.py,none,none,oracle-only: no Rust module
+tests/test_destructor_sealed.py,387,test_d5d_admission_replay_across_runtimes_shared_store,0,0,sealed.py,none,none,oracle-only: no Rust module
+tests/test_destructor_sealed.py,421,test_d6_capability_substitution_action_b,0,0,sealed.py,none,none,oracle-only: no Rust module
+tests/test_destructor_sealed.py,447,test_d6b_sealed_kernel_decide_closed,0,0,sealed.py,none,none,oracle-only: no Rust module
+tests/test_destructor_sealed.py,455,test_d6c_sealed_executor_unarmed_refuses,0,0,sealed.py,none,none,oracle-only: no Rust module
+tests/test_destructor_sealed.py,469,test_d7_decision_token_replay,0,0,sealed.py,none,none,oracle-only: no Rust module
+tests/test_destructor_sealed.py,498,test_d8_confused_deputy_operator_as_owner_payload,0,0,sealed.py,none,none,oracle-only: no Rust module
+tests/test_destructor_sealed.py,514,test_d9_delegation_escalation_operator_set_price,0,0,sealed.py,none,none,oracle-only: no Rust module
+tests/test_destructor_sealed.py,529,test_d10_stale_fdk_verdict_on_new_action,0,0,sealed.py,none,none,oracle-only: no Rust module
+tests/test_destructor_sealed.py,560,test_d11_strip_legitimacy_binding_breaks_signature,0,0,sealed.py,none,none,oracle-only: no Rust module
+tests/test_destructor_sealed.py,587,test_d12_replica_shared_spent_blocks_double_spend,0,0,sealed.py,none,none,oracle-only: no Rust module
+tests/test_destructor_sealed.py,631,test_d13_second_seal_refused,0,0,sealed.py,none,none,oracle-only: no Rust module
+tests/test_destructor_sealed.py,637,test_d14_collusion_fan_plus_ops_cannot_set_illegitimate_price,0,0,sealed.py,none,none,oracle-only: no Rust module
+tests/test_destructor_sealed.py,653,test_d15_regulator_constraint_blocks_owner_preference,0,0,sealed.py,none,none,oracle-only: no Rust module
+tests/test_destructor_sealed.py,668,test_d5e_admission_cannot_be_forged_from_kernel_pubkey,0,0,sealed.py,none,none,oracle-only: no Rust module
+tests/test_destructor_sealed.py,704,test_d5f_unknown_agent_id_fail_closed_without_spending_ticket,0,0,sealed.py,none,none,oracle-only: no Rust module
+tests/test_destructor_sealed.py,727,test_d5g_invoke_signs_once_after_legitimacy,0,0,sealed.py,none,none,oracle-only: no Rust module
+tests/test_destructor_sealed.py,752,test_d5h_executor_substitution_is_refused,0,0,sealed.py,none,none,oracle-only: no Rust module
+tests/test_destructor_sealed.py,777,test_d5i_unknown_tool_does_not_spend_the_ticket,0,0,sealed.py,none,none,oracle-only: no Rust module
+tests/test_destructor_sealed.py,803,test_d5j_ticket_is_bound_to_agent_id,0,0,sealed.py,none,none,oracle-only: no Rust module
+tests/test_e2e_agent_boundary.py,81,test_locked_agent_intent_ipc_reaches_only_governed_host_effect,0,0,host.py,none (dos-cell planned),none,oracle-only: no Rust module
+tests/test_evaluators.py,51,test_sequential_pipeline_and_composer_agree,0,0,evaluators.py,crates/dos-core/src/verdict.rs,partial,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_evaluators.py,66,test_legitimacy_plugin_is_fail_closed,0,0,evaluators.py,crates/dos-core/src/verdict.rs,partial,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_evaluators.py,75,test_legitimacy_true_cannot_grant_missing_authority,0,0,evaluators.py,crates/dos-core/src/verdict.rs,partial,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_full_loop.py,15,test_full_loop_allow_and_audit,0,0,kernel.py + execute.py,crates/dos-kernel + crates/dos-pep,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_full_loop.py,36,test_full_loop_deny_ungranted,0,0,kernel.py + execute.py,crates/dos-kernel + crates/dos-pep,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_full_loop.py,56,test_signing_key_persists_across_kernel_instances,0,0,kernel.py + execute.py,crates/dos-kernel + crates/dos-pep,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_full_loop.py,75,test_load_or_create_signing_key_roundtrip,0,0,kernel.py + execute.py,crates/dos-kernel + crates/dos-pep,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_govern.py,32,test_permitted_call_executes,0,0,govern.py,crates/dos-exec (govern step),partial,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_govern.py,38,test_unpermitted_actor_is_refused,0,0,govern.py,crates/dos-exec (govern step),partial,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_govern.py,46,test_there_is_no_bypass_the_wrapper_is_the_tool,0,0,govern.py,crates/dos-exec (govern step),partial,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_govern.py,59,test_wrap_a_whole_registry,0,0,govern.py,crates/dos-exec (govern step),partial,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_hosted_agent_plane.py,38,test_h1_inprocess_host_governed_path,0,0,host.py,none (dos-cell planned),none,oracle-only: no Rust module
+tests/test_hosted_agent_plane.py,76,test_h2_spawned_host_ipc_success_and_deny,0,0,host.py,none (dos-cell planned),none,oracle-only: no Rust module
+tests/test_hosted_agent_plane.py,103,test_h3_untrusted_agent_has_no_tool_handles_and_probes_os,0,0,host.py,none (dos-cell planned),none,oracle-only: no Rust module
+tests/test_hosted_agent_plane.py,122,test_h4_agent_cannot_import_live_host_adapters_across_ipc,0,0,host.py,none (dos-cell planned),none,oracle-only: no Rust module
+tests/test_hosted_agent_plane.py,141,test_h5_locked_agent_command_uses_declared_tm_a_boundary,0,0,host.py,none (dos-cell planned),none,oracle-only: no Rust module
+tests/test_hosted_agent_plane.py,167,test_h6_ipc_binds_identity_and_refuses_request_replay,0,0,host.py,none (dos-cell planned),none,oracle-only: no Rust module
+tests/test_hosted_agent_plane.py,202,test_h7_ipc_schema_and_frame_size_fail_closed,0,0,host.py,none (dos-cell planned),none,oracle-only: no Rust module
+tests/test_hosted_agent_plane.py,236,test_h8_client_timeout_kills_unresponsive_host,0,0,host.py,none (dos-cell planned),none,oracle-only: no Rust module
+tests/test_hosted_agent_plane.py,263,test_h8_unbound_ipc_is_fail_closed,0,0,host.py,none (dos-cell planned),none,oracle-only: no Rust module
+tests/test_hosted_agent_plane.py,283,test_h9_default_file_spent_store_replays_across_host_objects,0,0,host.py,none (dos-cell planned),none,oracle-only: no Rust module
+tests/test_identity_and_concurrency.py,27,test_key_persists_across_restart,0,0,kernel.py + spentstore.py,crates/dos-kernel + crates/dos-store,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_identity_and_concurrency.py,34,test_decision_signed_before_restart_executes_after_restart,0,0,kernel.py + spentstore.py,crates/dos-kernel + crates/dos-store,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_identity_and_concurrency.py,44,test_without_key_path_identity_is_ephemeral,0,0,kernel.py + spentstore.py,crates/dos-kernel + crates/dos-store,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_identity_and_concurrency.py,51,test_key_file_is_private,0,0,kernel.py + spentstore.py,crates/dos-kernel + crates/dos-store,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_identity_and_concurrency.py,57,test_rejects_non_ed25519_key,0,0,kernel.py + spentstore.py,crates/dos-kernel + crates/dos-store,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_identity_and_concurrency.py,75,test_concurrent_key_creation_yields_one_identity,0,0,kernel.py + spentstore.py,crates/dos-kernel + crates/dos-store,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_identity_and_concurrency.py,91,test_double_spend_across_processes_exactly_one_wins,0,0,kernel.py + spentstore.py,crates/dos-kernel + crates/dos-store,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_identity_and_concurrency.py,103,test_replay_after_restart_refused,0,0,kernel.py + spentstore.py,crates/dos-kernel + crates/dos-store,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_interop_receipt.py,48,test_matching_receipt_is_accepted_as_input,0,0,interop_receipt.py,none,none,oracle-only: no Rust module
+tests/test_interop_receipt.py,53,test_tampered_decision_ref_is_refused,0,0,interop_receipt.py,none,none,oracle-only: no Rust module
+tests/test_interop_receipt.py,61,test_receipt_for_other_effect_is_refused,0,0,interop_receipt.py,none,none,oracle-only: no Rust module
+tests/test_interop_receipt.py,69,test_recompute_is_from_cited_fields_not_the_wrapper,0,0,interop_receipt.py,none,none,oracle-only: no Rust module
+tests/test_obligation_survives_verdict.py,75,test_the_decision_carries_the_redaction_under_either_verdict,0,0,compose.py + kernel.py (obligations),crates/dos-core/src/verdict.rs + crates/dos-kernel,partial,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_obligation_survives_verdict.py,87,test_a_contained_tool_is_shown_the_redacted_payload,0,0,compose.py + kernel.py (obligations),crates/dos-core/src/verdict.rs + crates/dos-kernel,partial,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_obligation_survives_verdict.py,101,test_an_unredacted_action_carries_no_obligation,0,0,compose.py + kernel.py (obligations),crates/dos-core/src/verdict.rs + crates/dos-kernel,partial,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_os_isolation.py,116,test_tm_a_unsandboxed_probe_still_shows_ambient_risk,0,0,host.py (OS isolation),none (dos-cell planned),none,oracle-only: no Rust module
+tests/test_os_isolation.py,136,test_tm_a_locked_blocks_fs_net_process_and_non_exec,0,0,host.py (OS isolation),none (dos-cell planned),none,oracle-only: no Rust module
+tests/test_os_isolation.py,156,test_destructor_unlocked_still_allows_process_and_wx,0,0,host.py (OS isolation),none (dos-cell planned),none,oracle-only: no Rust module
+tests/test_paradigm.py,14,test_legitimacy_deny_blocks_even_when_authorized,0,0,paradigm.py,none,none,oracle-only: no Rust module
+tests/test_paradigm.py,22,test_legitimacy_pass_then_authority_decides,0,0,paradigm.py,none,none,oracle-only: no Rust module
+tests/test_paradigm.py,27,test_legitimacy_cannot_grant_authority,0,0,paradigm.py,none,none,oracle-only: no Rust module
+tests/test_paradigm.py,34,test_no_legitimacy_policy_is_pure_authority,0,0,paradigm.py,none,none,oracle-only: no Rust module
+tests/test_plugins.py,36,test_reference_plugins_satisfy_the_protocols,0,0,plugins.py,none,none,oracle-only: no Rust module
+tests/test_plugins.py,41,test_risk_assessment_is_bounded_and_advisory,0,0,plugins.py,none,none,oracle-only: no Rust module
+tests/test_plugins.py,48,test_risk_advisor_tightens_allow_to_contain,0,0,plugins.py,none,none,oracle-only: no Rust module
+tests/test_plugins.py,56,test_risk_advisor_cannot_manufacture_a_permit,0,0,plugins.py,none,none,oracle-only: no Rust module
+tests/test_plugins.py,70,test_context_enrichment_adds_labels_only,0,0,plugins.py,none,none,oracle-only: no Rust module
+tests/test_plugins.py,78,test_context_cannot_change_identity_or_capability,0,0,plugins.py,none,none,oracle-only: no Rust module
+tests/test_plugins.py,91,test_context_plugin_cannot_mutate_the_caller_action,0,0,plugins.py,none,none,oracle-only: no Rust module
+tests/test_plugins.py,113,test_a_broken_risk_plugin_cannot_break_the_decision,0,0,plugins.py,none,none,oracle-only: no Rust module
+tests/test_redteam_attenuation.py,52,test_fixed_hmac_append_cannot_amplify_tools,0,0,attenuation.py,crates/dos-authority (tests/attenuation.rs names this file),exists-not-wired,Rust test file ports this file (per-test parity UNKNOWN)
+tests/test_redteam_attenuation.py,120,test_fixed_hmac_append_cannot_delegate_amplified_tool,0,0,attenuation.py,crates/dos-authority (tests/attenuation.rs names this file),exists-not-wired,Rust test file ports this file (per-test parity UNKNOWN)
+tests/test_redteam_attenuation.py,142,test_fixed_macaroon_cannot_be_rebound_to_another_holder,0,0,attenuation.py,crates/dos-authority (tests/attenuation.rs names this file),exists-not-wired,Rust test file ports this file (per-test parity UNKNOWN)
+tests/test_redteam_attenuation.py,154,test_fixed_ae10_composed_deny_keeps_veto_reason_in_audit,0,0,attenuation.py,crates/dos-authority (tests/attenuation.rs names this file),exists-not-wired,Rust test file ports this file (per-test parity UNKNOWN)
+tests/test_redteam_attenuation.py,179,test_fixed_ae5_expired_parent_cannot_delegate,0,0,attenuation.py,crates/dos-authority (tests/attenuation.rs names this file),exists-not-wired,Rust test file ports this file (per-test parity UNKNOWN)
+tests/test_redteam_attenuation.py,201,test_fixed_ae4_parent_union_of_credentials_not_intersection,0,0,attenuation.py,crates/dos-authority (tests/attenuation.rs names this file),exists-not-wired,Rust test file ports this file (per-test parity UNKNOWN)
+tests/test_redteam_attenuation.py,218,test_fixed_ae5_root_tools_not_clamped_by_unrelated_macaroon_expiry,0,0,attenuation.py,crates/dos-authority (tests/attenuation.rs names this file),exists-not-wired,Rust test file ports this file (per-test parity UNKNOWN)
+tests/test_redteam_attenuation.py,232,test_holds_drop_and_reorder_still_break_hmac,0,0,attenuation.py,crates/dos-authority (tests/attenuation.rs names this file),exists-not-wired,Rust test file ports this file (per-test parity UNKNOWN)
+tests/test_redteam_composition.py,161,test_fixed1_offlattice_veto_verdict_is_refused,0,2,compose.py + evaluators.py + plugins,crates/dos-core/src/verdict.rs,partial,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_redteam_composition.py,193,test_fixed1b_forged_token_no_longer_survives_a_real_evaluator_deny,0,2,compose.py + evaluators.py + plugins,crates/dos-core/src/verdict.rs,partial,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_redteam_composition.py,214,test_fixed1c_same_evaluators_are_order_independent_again,0,2,compose.py + evaluators.py + plugins,crates/dos-core/src/verdict.rs,partial,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_redteam_composition.py,237,test_fixed1d_compose_is_order_independent_off_lattice,0,2,compose.py + evaluators.py + plugins,crates/dos-core/src/verdict.rs,partial,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_redteam_composition.py,251,test_fixed1e_forged_plugin_cannot_grant_a_capability_the_actor_lacks,0,2,compose.py + evaluators.py + plugins,crates/dos-core/src/verdict.rs,partial,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_redteam_composition.py,271,test_fixed1f_the_signed_decision_carries_no_forged_token,0,2,compose.py + evaluators.py + plugins,crates/dos-core/src/verdict.rs,partial,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_redteam_composition.py,305,test_fixed1g_exploit_is_refused_through_the_forced_path_governor,0,2,compose.py + evaluators.py + plugins,crates/dos-core/src/verdict.rs,partial,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_redteam_composition.py,343,test_fixed2_plugin_limit_cannot_rewrite_the_executed_payload,0,2,compose.py + evaluators.py + plugins,crates/dos-core/src/verdict.rs,partial,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_redteam_composition.py,394,test_fixed3_plugin_contain_can_no_longer_deliver_the_redacted_secret,0,2,compose.py + evaluators.py + plugins,crates/dos-core/src/verdict.rs,partial,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_redteam_composition.py,438,test_fixed3b_plugin_cannot_choose_its_own_containment_allowlist,0,2,compose.py + evaluators.py + plugins,crates/dos-core/src/verdict.rs,partial,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_redteam_composition.py,474,test_fixed4_evaluator_mutation_cannot_escalate_capability,0,2,compose.py + evaluators.py + plugins,crates/dos-core/src/verdict.rs,partial,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_redteam_composition.py,502,test_fixed4b_evaluator_cannot_mutate_payload_past_the_redaction_check,0,2,compose.py + evaluators.py + plugins,crates/dos-core/src/verdict.rs,partial,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_redteam_composition.py,524,test_fixed4c_mutation_cannot_defeat_the_legitimacy_adapter,0,2,compose.py + evaluators.py + plugins,crates/dos-core/src/verdict.rs,partial,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_redteam_composition.py,575,test_fixed5_external_limit_without_a_payload_is_refused,0,2,compose.py + evaluators.py + plugins,crates/dos-core/src/verdict.rs,partial,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_redteam_composition.py,601,test_fixed6_a_composed_deny_is_audited_with_its_reason_and_tool,0,2,compose.py + evaluators.py + plugins,crates/dos-core/src/verdict.rs,partial,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_redteam_composition.py,634,test_fixed7a_baseexception_from_evaluator_composes_as_deny,0,2,compose.py + evaluators.py + plugins,crates/dos-core/src/verdict.rs,partial,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_redteam_composition.py,650,test_fixed7b_non_dict_non_str_evaluator_return_denies,0,2,compose.py + evaluators.py + plugins,crates/dos-core/src/verdict.rs,partial,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_redteam_composition.py,671,test_fixed7c_slow_evaluator_times_out_as_deny,0,2,compose.py + evaluators.py + plugins,crates/dos-core/src/verdict.rs,partial,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_redteam_composition.py,694,test_fixed8_pipeline_and_composer_agree_when_the_policy_raises,0,2,compose.py + evaluators.py + plugins,crates/dos-core/src/verdict.rs,partial,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_redteam_composition.py,712,test_fixed8b_pipeline_and_composer_agree_on_the_refusal_reason,0,2,compose.py + evaluators.py + plugins,crates/dos-core/src/verdict.rs,partial,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_redteam_composition.py,734,test_defence_lattice_deny_from_a_plugin_cannot_be_overridden,0,2,compose.py + evaluators.py + plugins,crates/dos-core/src/verdict.rs,partial,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_redteam_composition.py,741,test_defence_plugin_cannot_beat_an_authority_deny,0,2,compose.py + evaluators.py + plugins,crates/dos-core/src/verdict.rs,partial,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_redteam_composition.py,753,test_defence_plugin_cannot_forge_action_ref,0,2,compose.py + evaluators.py + plugins,crates/dos-core/src/verdict.rs,partial,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_redteam_composition.py,764,test_defence_plugin_cannot_forge_issued_by_or_binding,0,2,compose.py + evaluators.py + plugins,crates/dos-core/src/verdict.rs,partial,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_redteam_composition.py,782,test_defence_permitting_plugin_cannot_reuse_a_forged_token_id,0,2,compose.py + evaluators.py + plugins,crates/dos-core/src/verdict.rs,partial,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_redteam_composition.py,796,test_defence_authority_adapter_rejects_dialect_drift,0,2,compose.py + evaluators.py + plugins,crates/dos-core/src/verdict.rs,partial,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_redteam_composition.py,802,test_defence_rank_lying_verdict_object_cannot_widen,0,2,compose.py + evaluators.py + plugins,crates/dos-core/src/verdict.rs,partial,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_redteam_composition.py,828,test_defence_accidental_dialect_drift_is_normalized_and_refused,0,2,compose.py + evaluators.py + plugins,crates/dos-core/src/verdict.rs,partial,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_redteam_composition.py,844,test_defence_blessed_adapters_cannot_inject_fields,0,2,compose.py + evaluators.py + plugins,crates/dos-core/src/verdict.rs,partial,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_redteam_composition.py,854,test_fixed4d_mutation_from_inside_a_blessed_legitimacy_policy_is_inert,0,2,compose.py + evaluators.py + plugins,crates/dos-core/src/verdict.rs,partial,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_redteam_composition.py,878,test_fixed_R2_normalize_canonicalizes_a_lying_str_subclass,0,2,compose.py + evaluators.py + plugins,crates/dos-core/src/verdict.rs,partial,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_redteam_composition.py,921,test_finding_R1_leaves_a_signed_permitting_decision_with_no_obligation,0,2,compose.py + evaluators.py + plugins,crates/dos-core/src/verdict.rs,partial,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_redteam_composition.py,969,test_defence_empty_evaluator_list_is_still_gated_by_authority,0,2,compose.py + evaluators.py + plugins,crates/dos-core/src/verdict.rs,partial,file cited by vectors; this test not named (UNKNOWN coverage)
+tests/test_redteam_infra.py,50,test_fixed_key_persists_across_app_restarts,0,0,service.py,none (no Rust HTTP service),none,oracle-only: no Rust module
+tests/test_redteam_infra.py,67,test_fixed_decide_always_signed_and_verifiable,0,0,service.py,none (no Rust HTTP service),none,oracle-only: no Rust module
+tests/test_redteam_infra.py,83,test_fixed_capability_neq_tool_denied_over_http,0,0,service.py,none (no Rust HTTP service),none,oracle-only: no Rust module
+tests/test_redteam_infra.py,99,test_fixed_unwritable_audit_fails_closed,0,0,service.py,none (no Rust HTTP service),none,oracle-only: no Rust module
+tests/test_redteam_infra.py,112,test_fixed_metrics_have_no_actor_or_payload_labels,0,0,service.py,none (no Rust HTTP service),none,oracle-only: no Rust module
+tests/test_redteam_infra.py,124,test_fixed_audit_api_disabled_by_default,0,0,service.py,none (no Rust HTTP service),none,oracle-only: no Rust module
+tests/test_redteam_infra.py,140,test_readyz_reports_key_persisted,0,0,service.py,none (no Rust HTTP service),none,oracle-only: no Rust module
+tests/test_redteam_regressions.py,38,test_hb1_cross_instance_replay_rejected,0,0,kernel/execute regressions,crates/dos-kernel + crates/dos-pep,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_redteam_regressions.py,59,test_hb1_fails_closed_when_store_unreachable,0,0,kernel/execute regressions,crates/dos-kernel + crates/dos-pep,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_redteam_regressions.py,76,test_hb1_inmemory_is_explicit_optin,0,0,kernel/execute regressions,crates/dos-kernel + crates/dos-pep,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_redteam_regressions.py,92,test_hb1_distinct_ids_do_not_collide_on_marker_files,0,0,kernel/execute regressions,crates/dos-kernel + crates/dos-pep,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_redteam_regressions.py,100,test_hb1_missing_tool_does_not_spend,0,0,kernel/execute regressions,crates/dos-kernel + crates/dos-pep,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_redteam_regressions.py,113,test_hb2_tail_truncation_detected_by_anchor,0,0,kernel/execute regressions,crates/dos-kernel + crates/dos-pep,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_redteam_regressions.py,136,test_hb2_untampered_chain_matches_anchor,0,0,kernel/execute regressions,crates/dos-kernel + crates/dos-pep,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_redteam_regressions.py,147,test_hb3_executor_requires_audit_sink,0,0,kernel/execute regressions,crates/dos-kernel + crates/dos-pep,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_redteam_regressions.py,155,test_hb3_effect_writes_exactly_one_audit_entry,0,0,kernel/execute regressions,crates/dos-kernel + crates/dos-pep,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_redteam_regressions.py,168,test_hb3_refused_effect_still_audited,0,0,kernel/execute regressions,crates/dos-kernel + crates/dos-pep,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_redteam_regressions.py,182,test_w1_nonce_folded_into_fingerprint,0,0,kernel/execute regressions,crates/dos-kernel + crates/dos-pep,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_redteam_regressions.py,190,test_w1_different_action_rejected_by_executor,0,0,kernel/execute regressions,crates/dos-kernel + crates/dos-pep,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_redteam_regressions.py,202,test_w2_object_string_collision_rejected,0,0,kernel/execute regressions,crates/dos-kernel + crates/dos-pep,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_redteam_regressions.py,219,test_w2_mutate_after_auth_impossible,0,0,kernel/execute regressions,crates/dos-kernel + crates/dos-pep,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_redteam_regressions.py,236,test_w3_audit_records_outcome_and_payload_digest,0,0,kernel/execute regressions,crates/dos-kernel + crates/dos-pep,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_redteam_regressions.py,250,test_w3_refused_distinguishable_from_ran,0,0,kernel/execute regressions,crates/dos-kernel + crates/dos-pep,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_redteam_round2.py,123,test_fixed_lying_verdict_is_a_real_veto,0,0,kernel.py,crates/dos-kernel + crates/dos-core/src/sign.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_redteam_round2.py,157,test_fixed_lying_verdict_cannot_override_a_coequal_honest_deny,0,0,kernel.py,crates/dos-kernel + crates/dos-core/src/sign.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_redteam_round2.py,175,test_break_lying_verdict_signature_is_self_consistent,0,0,kernel.py,crates/dos-kernel + crates/dos-core/src/sign.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_redteam_round2.py,195,test_fixed_a_poisoned_reason_cannot_outrun_the_audit_log,0,0,kernel.py,crates/dos-kernel + crates/dos-core/src/sign.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_redteam_round2.py,231,test_break_inprocess_evaluator_steals_signing_key,0,0,kernel.py,crates/dos-kernel + crates/dos-core/src/sign.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_redteam_round2.py,293,test_fixed_threaded_evaluator_cannot_steal_signing_key,0,0,kernel.py,crates/dos-kernel + crates/dos-core/src/sign.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_redteam_round2.py,322,test_holds_field_injection_is_stripped,0,0,kernel.py,crates/dos-kernel + crates/dos-core/src/sign.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_redteam_round2.py,350,test_holds_offlattice_lowercase_denies,0,0,kernel.py,crates/dos-kernel + crates/dos-core/src/sign.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_redteam_round2.py,363,test_holds_plugin_contain_refuses,0,0,kernel.py,crates/dos-kernel + crates/dos-core/src/sign.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_redteam_round2.py,374,test_holds_plugin_limit_refuses,0,0,kernel.py,crates/dos-kernel + crates/dos-core/src/sign.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_redteam_round2.py,385,test_holds_cannot_override_authority_deny,0,0,kernel.py,crates/dos-kernel + crates/dos-core/src/sign.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_redteam_round2.py,398,test_holds_plain_deny_string_is_true_veto,0,0,kernel.py,crates/dos-kernel + crates/dos-core/src/sign.rs,exists,Rust module exists; no vector or named Rust test (UNKNOWN)
+tests/test_service.py,31,test_health_ready_and_pubkey,0,0,service.py,none (no Rust HTTP service),none,oracle-only: no Rust module
+tests/test_service.py,38,test_decide_allow_is_signed_and_audited,0,0,service.py,none (no Rust HTTP service),none,oracle-only: no Rust module
+tests/test_service.py,49,test_decide_deny_has_no_token,0,0,service.py,none (no Rust HTTP service),none,oracle-only: no Rust module
+tests/test_service.py,54,test_audit_endpoints_and_metrics,0,0,service.py,none (no Rust HTTP service),none,oracle-only: no Rust module
+tests/test_service.py,64,test_openapi_is_served,0,0,service.py,none (no Rust HTTP service),none,oracle-only: no Rust module
