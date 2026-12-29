@@ -694,30 +694,19 @@ pub fn authority_verdict(
     if action.action_purpose.as_deref() != Some(m.purpose.as_str()) {
         return deny("policy changed while this call was being decided; retry".into());
     }
-    // DEC-FF-01 (owner decision on E44, E41: no mode relaxes enforcement): observe mode does
-    // not lift the Ask for a read whose arguments are not all known to be safe. It goes
-    // through the enforce path below with a reason that says so, like the gateway engine.
-    // Lifting other Asks and Denies in observe mode is still the oracle behaviour here,
-    // pinned by existing tests and vectors (ESCALATION.md E45).
-    let m = if policy.mode == Mode::Observe
-        && m.decision == Decision::Ask
-        && m.source == Source::Profile
-        && unsafe_balanced_read(policy, classify_tool(call.tool, call.hints), &call).is_some()
-    {
+    // E45 (owner decision 2026-12-29; E41: no mode relaxes enforcement). Divergence from the
+    // oracle, which returns ALLOW with "observe: would ...": observe mode never turns an Ask
+    // or a Deny into an Allow. They take the enforce path below with a reason that says so,
+    // in the same words as the gateway engine. Observe may only log.
+    let m = if policy.mode == Mode::Observe && m.decision != Decision::Allow {
         Match {
-            reason: format!("observe mode does not lift a ask: {}", m.reason),
+            reason: format!(
+                "observe mode does not lift a {}: {}",
+                m.decision.as_str(),
+                m.reason
+            ),
             ..m
         }
-    } else if policy.mode == Mode::Observe {
-        let reason = if m.decision == Decision::Allow {
-            m.reason
-        } else {
-            format!("observe: would {}: {}", m.decision.as_str(), m.reason)
-        };
-        return AuthorityResult {
-            verdict: Verdict::Allow,
-            reason,
-        };
     } else {
         m
     };

@@ -540,7 +540,8 @@ evaluator. Lean: `machine_never_covers_dos` next to `owned_chain_within_domain`.
 
 *Correction 2026-12-26: the next paragraph describes the code before trusted-path-1. The gateway
 engine no longer lifts a Deny or an Ask in observe mode; the oracle-shaped PDP
-(`authority_verdict`) still lifts all but the DEC-FF-01 Ask (ESCALATION.md E45).*
+(`authority_verdict`) does not either since the owner decision on ESCALATION.md E45
+(2026-12-29).*
 
 Today observe turns every DENY and Ask into ALLOW (`engine.rs`). That is the emergency
 suspension of the axioms the theory forbids. Two options:

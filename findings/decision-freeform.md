@@ -40,8 +40,8 @@ In `authority_verdict` (the oracle-shaped PDP), observe mode no longer lifts thi
 the enforce path (DEFER, or ALLOW only for an approved exact action) with the reason prefix
 `observe mode does not lift a ask: `, the same words the gateway engine uses. The gateway engine
 already never lifted an Ask or Deny in observe mode (trusted-path-1); `rt_dec_ff_01_gateway.rs`
-pins it for this call. Lifting OTHER Asks and Denies in the PDP's observe mode is pinned by
-existing tests and vectors and is escalated (E45).
+pins it for this call. Since the owner decision on E45 (2026-12-29) the PDP's observe mode lifts no
+Ask and no Deny at all (vectors `pdp-observe-*-kept` supersede `pdp-14`/`pdp-15`).
 
 ### The allow-list
 
@@ -70,7 +70,8 @@ Deliberately NOT in the list (they ask): `query`, `q`, `sql`, `command`, `cmd`, 
 `statement`, `expression`, `eval`, `shell`, `input`, `filter`, `pipeline`, `pattern` (a regex or
 glob is a small language), `url`/`uri` (a GET can have side effects and reach internal hosts),
 `text`, `body`, `args`, `params`, `owner`/`repo`/`branch` (safe in practice, but kept out until
-the owner wants a wider list).
+the owner wants a wider list). `uri` stays out by owner decision (E46, 2026-12-29: a URI can
+name any scheme or host), so every MCP `resources/read` asks under balanced.
 
 Cost (accepted by the owner, narrowing only): every read tool with any other argument now asks
 under balanced (`search {query}`, `fetch {url}`, `list_issues {owner, repo}`). An explicit allow
@@ -83,7 +84,6 @@ rule per tool restores it.
   rule or `strict` gives a guarantee.
 - The `open` profile allows everything by design and is unchanged.
 - A learned "always allow" for such a tool keeps allowing it (a human chose it; unchanged).
-- Observe mode in `authority_verdict` still lifts every other Ask and Deny (E45, pending owner).
 - No Lean model or proof covers the profile fallback (tests, vectors and hand mutants only).
 
 ## Revision 1 (superseded)

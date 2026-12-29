@@ -1,5 +1,24 @@
 # Status: fix/classify-freeform (DEC-FF-01)
 
+## Revision 3 (2026-12-29, `fix/classify-allowlist`, owner decisions on E44/E45/E46)
+
+- E45: `authority_verdict` never turns an Ask or a Deny into an Allow in observe mode (any
+  Ask or Deny, not only DEC-FF-01). New vectors `pdp-observe-deny-kept`,
+  `pdp-observe-ask-kept` supersede `pdp-14`, `pdp-15` (kept unchanged);
+  `tests/policy_vectors.rs` honours `supersedes` and requires both to stay superseded;
+  `lib.rs` `pdp_verdicts` expects DENY (old expectation recorded in a comment). Generator:
+  `359 cases: 2 written, 357 unchanged`.
+- E46: `fixes.rs` and `trusted_wire.rs` placeholder key `n` -> `limit`; `uri` not
+  allow-listed, so the `trusted_wire.rs` resource read is now expected to be refused, unserved
+  and without intent/outcome. No other test changes.
+- Verification: no local build (disk freeze). `cargo fmt --check` on dos-decision and
+  dos-gateway is clean (fmt needs no build). Tests, clippy, conformance and protected paths run
+  in GitHub Actions on the PR; results are in the lead's report.
+- Follow-up (not done): the hand-mutant script for the allow-list
+  (`scratchpad/t1classify-mutants2.ps1`) as a CI job. It needs ~60 sequential test builds of
+  dos-decision (about 20 minutes on a runner) and a new workflow file; left as a documented
+  follow-up rather than added unreviewed.
+
 ## Revision 2 (2026-12-29, branch `fix/classify-allowlist`, owner decision on E44)
 
 What changed since revision 1 (698f2bc, still on PR #52):

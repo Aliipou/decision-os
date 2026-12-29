@@ -668,3 +668,22 @@ Options:
 
 Decision needed: approve option 1 (which of 1b), after which the allow-list commit moves onto
 `fix/classify-freeform` with the two test edits.
+
+## Owner decisions 2026-12-29 on E44, E45, E46 (relayed by the lead; "decide so it can become a standard / infrastructure"; fail-closed wins)
+
+- **E44: decided.** The allow-list of revision 2 is the rule (see the E44 owner decision above).
+  `uri` is NOT allow-listed: a URI can name any scheme or host, so it is not a known-safe
+  identifier. Under balanced every `resources/read`, and any read with a `uri`, asks.
+- **E45: decided, option 1.** Observe mode never turns an Ask or a Deny into an Allow on any
+  path; it may only log. Implemented in `authority_verdict` (reason prefix
+  `observe mode does not lift a <ask|deny>: `, the gateway engine's words). Vectors `pdp-14`
+  and `pdp-15` are kept unchanged and superseded (E12 style) by `pdp-observe-deny-kept` and
+  `pdp-observe-ask-kept`; `crates/dos-decision/tests/policy_vectors.rs` now honours
+  `supersedes` and requires those two to stay superseded; the `lib.rs` unit test
+  `pdp_verdicts` now expects DENY with the new reason (a comment records the old expectation).
+- **E46: decided.** (a) In `crates/dos-gateway/tests/fixes.rs` and `trusted_wire.rs` the
+  placeholder key `n` became `limit`, every assertion kept. (b) `uri` not allow-listed, so the
+  `trusted_wire.rs` resource-read expectation changed to: refused (an unapproved Ask), never
+  served, no intent or outcome in the audit. Nothing else in those tests changed.
+- PR: the work is on `fix/classify-allowlist` (PR into `rust/integrate`); PR #52 is closed as
+  superseded. Not merged.

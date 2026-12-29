@@ -773,12 +773,11 @@ def rust_evaluate(p, **kw):
     return m
 
 
-OBSERVE_LIFT = "observe: would ask: "
-
-
 def run_rust(inp: dict) -> dict:
     """The Rust answer per the spec: the oracle with `evaluate` replaced by `rust_evaluate`, and
-    on the PDP path observe mode not lifting the DEC-FF-01 ask."""
+    on the PDP path observe mode never lifting an Ask or a Deny (E45, owner 2026-12-29): the
+    oracle's ALLOW "observe: would <d>: R" becomes the enforce verdict with the reason
+    "observe mode does not lift a <d>: R"."""
     policy.evaluate = rust_evaluate
     engine.evaluate = rust_evaluate
     try:
@@ -787,12 +786,16 @@ def run_rust(inp: dict) -> dict:
         policy.evaluate = ORACLE_EVALUATE
         engine.evaluate = ORACLE_EVALUATE
     reason = out.get("ok", {}).get("reason", "") if inp["op"] == "pdp" else ""
-    if isinstance(reason, str) and reason.startswith(OBSERVE_LIFT + UNSAFE_READ_REASON):
-        kept = "observe mode does not lift a ask: " + reason[len(OBSERVE_LIFT):]
-        if inp["approved"]:
-            out = {"ok": {"verdict": "ALLOW", "reason": f"approved by you ({kept})"}}
-        else:
-            out = {"ok": {"verdict": "DEFER", "reason": kept}}
+    for d in ("ask", "deny"):
+        lift = f"observe: would {d}: "
+        if isinstance(reason, str) and reason.startswith(lift):
+            kept = f"observe mode does not lift a {d}: " + reason[len(lift):]
+            if d == "deny":
+                out = {"ok": {"verdict": "DENY", "reason": kept}}
+            elif inp["approved"]:
+                out = {"ok": {"verdict": "ALLOW", "reason": f"approved by you ({kept})"}}
+            else:
+                out = {"ok": {"verdict": "DEFER", "reason": kept}}
     return out
 
 
@@ -881,6 +884,24 @@ ff_eval("evaluate-roargs-ctl-learned", "query_database", {"sql": DROP},
 ff_eval("evaluate-roargs-ctl-write", "execute_sql", {"sql": DROP}, diverge=False)
 ff_pdp("pdp-roargs-ctl-observe-safe-read", "fs/read_file", {"path": "/a"}, pol=P_BAL_OBS, diverge=False)
 
+# E45 (owner decision 2026-12-29): observe mode never lifts an Ask or a Deny on any path. The
+# old vectors that encode the oracle's lift stay as they are (append-only) and are superseded,
+# E12-style, by new vectors with the same input.
+E45_WHY = (
+    "E45 (owner decision 2026-12-29; E41): observe mode never turns an Ask or a Deny into an "
+    "Allow; the oracle's PDP returns ALLOW with 'observe: would ...', Rust keeps the enforce "
+    "verdict and says 'observe mode does not lift a ...'"
+)
+SUPERSEDE = {"pdp-observe-deny-kept": "pdp-14", "pdp-observe-ask-kept": "pdp-15"}
+WHY: dict[str, str] = {}
+_by_name = {n: (i, s) for n, i, s in CASES}
+for new, old in SUPERSEDE.items():
+    old_inp, old_src = _by_name[old]
+    case(new, json.loads(json.dumps(old_inp)), f"E45 supersedes {old}; " + old_src)
+    DIVERGE.add(new)
+    WHY[new] = E45_WHY
+SUPERSEDED_OLD = set(SUPERSEDE.values())
+
 
 def main() -> int:
     OUT.mkdir(parents=True, exist_ok=True)
@@ -896,7 +917,15 @@ def main() -> int:
             if rust == expected:
                 print(f"{name}: marked as divergence but Rust expects the oracle answer", file=sys.stderr)
                 return 1
-            vec = {**vec, "expected": rust, "oracle_expected": expected, "divergence": FF_WHY}
+            vec = {**vec, "expected": rust, "oracle_expected": expected,
+                   "divergence": WHY.get(name, FF_WHY)}
+            if name in SUPERSEDE:
+                vec["supersedes"] = [SUPERSEDE[name]]
+        elif name in SUPERSEDED_OLD:
+            # Kept byte-for-byte as the oracle's answer; Rust is checked via its replacement.
+            if rust == expected:
+                print(f"{name}: superseded but Rust now gives the oracle answer", file=sys.stderr)
+                return 1
         elif rust != expected:
             print(f"{name}: the Rust spec differs from the oracle but the case is not a divergence", file=sys.stderr)
             return 1

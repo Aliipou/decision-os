@@ -11,7 +11,9 @@ use dos_gateway::PolicyEngine;
 
 fn req(tool: &str, n: u32) -> CallRequest {
     let mut arguments = serde_json::Map::new();
-    arguments.insert("n".into(), n.into());
+    // E46 (owner decision 2026-12-29): the placeholder key was `n`; `limit` is a known-safe
+    // key with the same role, so a balanced read with it still runs.
+    arguments.insert("limit".into(), n.into());
     CallRequest {
         server: "s".into(),
         tool: tool.into(),
