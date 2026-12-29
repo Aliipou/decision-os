@@ -3,9 +3,8 @@ name: perf-baseline
 # Measured performance baseline (PROMPT-2 phase 3). Measures, does not optimise.
 # Three independent jobs (separate runners) so the spread between machines is visible.
 # Results: artifact perf-run-<n> (results.jsonl, env.json, summary.md) and perf-aggregate.
+# Manual only since the before/after comparisons moved to perf-compare.yml.
 on:
-  push:
-    branches: [ci/perf-baseline]
   workflow_dispatch:
 
 permissions:

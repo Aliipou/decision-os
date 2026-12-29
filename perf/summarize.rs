@@ -235,6 +235,36 @@ fn main() {
         let first = rs.iter().flatten().next();
         let _ = writeln!(out, " {} |", first.map_or("-".into(), |o| gs(o, "audit_lines")));
     }
+    // Pipelined series: calls per second per run.
+    let _ = write!(out, "\n## Throughput (calls/s, pipelined load)\n\n| name |");
+    for i in 1..=nr {
+        let _ = write!(out, " r{i} |");
+    }
+    let _ = writeln!(out, " spread |\n|{}", "---|".repeat(2 + nr));
+    for ((_, n), rs) in series
+        .iter()
+        .filter(|(_, rs)| rs.iter().flatten().any(|o| get(o, "throughput_per_s").is_some()))
+    {
+        let _ = write!(out, "| {n} |");
+        let mut v = Vec::new();
+        for r in rs {
+            match r.as_ref().and_then(|o| get(o, "throughput_per_s")).and_then(V::num) {
+                Some(t) => {
+                    v.push(t);
+                    let _ = write!(out, " {t:.0} |");
+                }
+                None => out.push_str(" - |"),
+            }
+        }
+        let spread = if v.len() > 1 {
+            let (mx, mn) = v.iter().fold((f64::MIN, f64::MAX), |(a, b), &x| (a.max(x), b.min(x)));
+            let m = median(&mut v);
+            if m > 0.0 { format!("{:.1}%", (mx - mn) / m * 100.0) } else { "-".into() }
+        } else {
+            "-".into()
+        };
+        let _ = writeln!(out, " {spread} |");
+    }
     let _ = writeln!(
         out,
         "\n## Choices: allocations and sizes (first run that has the row)\n\n| name | allocs/op | alloc bytes/op | size |\n|---|---|---|---|"

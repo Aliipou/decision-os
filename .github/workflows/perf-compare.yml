@@ -1,0 +1,142 @@
+name: perf-compare
+
+# Before/after in ONE job: builds the base and head gateways (and head without LTO, to
+# separate the build profile from the code change), then runs them interleaved in three
+# rounds with a rotating order. Each round: closed-loop latency at concurrency 1 and
+# pipelined throughput at 8, 32 and 128, for trusted allowed, legacy allowed and trusted
+# denied. Then a short syscall (strace -c -w) and CPU (perf, cpu-clock) breakdown of the
+# trusted allowed path for base and head. Measures only.
+on:
+  push:
+    branches: [ci/perf-baseline]
+  workflow_dispatch:
+    inputs:
+      base:
+        description: base commit or ref
+        default: 57c155644a190e60c3fa1585ca45b10927be773a
+      head:
+        description: head branch
+        default: perf/fast-path-a
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  BASE_REF: ${{ inputs.base || '57c155644a190e60c3fa1585ca45b10927be773a' }}
+  HEAD_REF: ${{ inputs.head || 'perf/fast-path-a' }}
+  PERF_WARMUP: "200"
+  PERF_CONC_N: "1500"
+  PERF_CONC: "1,8,32,128"
+  PERF_SERIES: "trusted.allowed,legacy.allowed,trusted.denied"
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Install the pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Check out base and head
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/base" "$BASE_REF"
+          git worktree add --detach "$RUNNER_TEMP/head" "origin/$HEAD_REF"
+          echo "BASE_SHA=$(git -C "$RUNNER_TEMP/base" rev-parse HEAD)" >> "$GITHUB_ENV"
+          echo "HEAD_SHA=$(git -C "$RUNNER_TEMP/head" rev-parse HEAD)" >> "$GITHUB_ENV"
+          diff "$RUNNER_TEMP/base/rust-toolchain.toml" "$RUNNER_TEMP/head/rust-toolchain.toml"
+      - name: Build base, head, head without LTO (release)
+        run: |
+          (cd "$RUNNER_TEMP/base" && cargo build --release --locked -p dos-cli)
+          (cd "$RUNNER_TEMP/head" && cargo build --release --locked -p dos-cli)
+          (cd "$RUNNER_TEMP/head" && CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
+            cargo build --release --locked -p dos-cli --target-dir target-nolto)
+          ls -l "$RUNNER_TEMP/base/target/release/decision-os" "$RUNNER_TEMP/head/target/release/decision-os" \
+            "$RUNNER_TEMP/head/target-nolto/release/decision-os"
+      - name: Build the driver and the stub MCP server (this branch)
+        run: |
+          cargo build --release --locked -p dos-exec --bin dos-exec-fake-mcp
+          cargo test --release --locked -p dos-cli --test perf_e2e --no-run
+      - name: Record environment
+        run: |
+          mkdir -p perf-out
+          lscpu > perf-out/lscpu.txt
+          jq -cn \
+            --arg sha "$GITHUB_SHA" --arg base_sha "$BASE_SHA" --arg head_sha "$HEAD_SHA" \
+            --arg run_id "$GITHUB_RUN_ID" --arg run_attempt "$GITHUB_RUN_ATTEMPT" \
+            --arg cpu "$(lscpu | sed -n 's/^Model name:[[:space:]]*//p' | head -1)" \
+            --arg nproc "$(nproc)" --arg kernel "$(uname -r)" --arg rustc "$(rustc -V)" \
+            --arg disk_fs "$(df -T "$RUNNER_TEMP" | tail -1)" \
+            '$ARGS.named' | tee perf-out/env.json
+      - name: Interleaved rounds (base, head, head_nolto; rotating order)
+        env:
+          PERF_DISK_DIR: ${{ runner.temp }}
+        run: |
+          declare -A BIN=(
+            [base]="$RUNNER_TEMP/base/target/release/decision-os"
+            [head]="$RUNNER_TEMP/head/target/release/decision-os"
+            [head_nolto]="$RUNNER_TEMP/head/target-nolto/release/decision-os"
+          )
+          orders=("base head head_nolto" "head head_nolto base" "head_nolto base head")
+          for r in 1 2 3; do
+            mkdir -p "perf-out/round$r"
+            cp perf-out/env.json "perf-out/round$r/env.json"
+            for g in ${orders[$((r-1))]}; do
+              echo "::group::round $r $g"
+              PERF_GATEWAY_BIN="${BIN[$g]}" PERF_GATEWAY_TAG="$g" PERF_OUT="$PWD/perf-out/round$r/results.jsonl" \
+                cargo test --release --locked -p dos-cli --test perf_e2e -- \
+                --ignored --exact perf_e2e_concurrency --nocapture --test-threads=1
+              echo "::endgroup::"
+            done
+          done
+      - name: Allow tracing (ptrace attach, perf events)
+        continue-on-error: true
+        run: |
+          sudo sysctl -w kernel.yama.ptrace_scope=0 kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+          command -v strace || (sudo apt-get update -q && sudo apt-get install -y -q strace)
+          command -v perf && perf --version || \
+            (sudo apt-get install -y -q linux-tools-common "linux-tools-$(uname -r)" || sudo apt-get install -y -q linux-tools-azure) || true
+          perf --version || echo "perf unavailable"
+      - name: Breakdown of the trusted allowed path (strace -c -w, perf cpu-clock)
+        continue-on-error: true
+        env:
+          PERF_DISK_DIR: ${{ runner.temp }}
+          PERF_SERIES: trusted.allowed
+          PERF_TRACE_N: "300"
+        run: |
+          mkdir -p perf-out/trace
+          for g in base head; do
+            if [ "$g" = base ]; then b="$RUNNER_TEMP/base/target/release/decision-os"; else b="$RUNNER_TEMP/head/target/release/decision-os"; fi
+            PERF_GATEWAY_BIN="$b" PERF_GATEWAY_TAG="$g" PERF_TRACE_DIR="$PWD/perf-out/trace" \
+              PERF_OUT="$PWD/perf-out/trace/results.jsonl" \
+              cargo test --release --locked -p dos-cli --test perf_e2e -- \
+              --ignored --exact perf_e2e_breakdown --nocapture --test-threads=1 || true
+          done
+          cp perf-out/env.json perf-out/trace/env.json
+          for f in perf-out/trace/*.perf.data; do
+            [ -f "$f" ] || continue
+            perf report -i "$f" --stdio --no-children --sort dso,sym --percent-limit 0.3 2>/dev/null | head -120 > "${f%.perf.data}.perf-report.txt" || true
+            perf report -i "$f" --stdio --no-children --sort dso 2>/dev/null | head -40 > "${f%.perf.data}.perf-dso.txt" || true
+            rm -f "$f"
+          done
+          for f in perf-out/trace/*.txt; do echo "===== $f"; head -60 "$f"; done
+      - name: Summary
+        if: always()
+        run: |
+          rustc --edition 2021 -O perf/summarize.rs -o "$RUNNER_TEMP/perf-summarize"
+          {
+            echo "# perf-compare: base $BASE_SHA vs head $HEAD_SHA (rounds are columns)"
+            "$RUNNER_TEMP/perf-summarize" perf-out/round1 perf-out/round2 perf-out/round3
+            if [ -f perf-out/trace/results.jsonl ]; then
+              echo; echo "# Traced (latency under tracing, not baseline)"
+              "$RUNNER_TEMP/perf-summarize" perf-out/trace
+            fi
+          } | tee perf-out/compare.md
+          cat perf-out/compare.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: perf-compare
+          path: perf-out/
