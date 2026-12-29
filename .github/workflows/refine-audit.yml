@@ -23,7 +23,16 @@ name: refine-audit
 
 on:
   push:
-    branches: [refine/audit]
+    # rust/integrate too: after the merge the proof re-runs on the SHIPPED blobs, and the
+    # proof-target check below fails if they are not the ones the proof was recorded for
+    branches: [refine/audit, rust/integrate]
+    paths:
+      - crates/dos-audit/**
+      - formal/audit/**
+      - formal/refine/audit/**
+      - formal/stack/Stack.lean
+      - verif/audit-refine/**
+      - .github/workflows/refine-audit.yml
   pull_request:
     paths:
       - crates/dos-audit/**
@@ -388,6 +397,9 @@ jobs:
           echo "$HOME/verus/verus-x86-linux" >> "$GITHUB_PATH"
           rustup toolchain install "$VERUS_TOOLCHAIN" --profile minimal
           cat "$HOME/verus/verus-x86-linux/version.json" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Proof target = the committed (and, on rust/integrate, the shipped) blobs
+        if: always()
+        run: python3 verif/audit-refine/proof_target.py --check | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Verus on the real dos-audit crate (must report "N verified, 0 errors")
         if: always()
         run: |
@@ -455,7 +467,7 @@ jobs:
 
   kani:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     env:
       KANI_VERSION: "0.68.0"
     steps:
@@ -465,11 +477,23 @@ jobs:
         run: |
           cargo install --locked kani-verifier --version "${KANI_VERSION}"
           cargo kani setup
-      - name: Kani harnesses in dos-audit (seq encoding, tail parser, entry JCS round trip)
-        run: cargo kani -p dos-audit --output-format terse 2>&1 | tee "$RUNNER_TEMP/kani.log"
-      - name: Every harness ran and verified
+      - name: Kani harnesses in dos-audit, one at a time, 20 min each (a slow one cannot hide the rest)
         run: |
-          n=$(grep -c "^#\[kani::proof\]" crates/dos-audit/src/kani_proofs.rs)
-          ok=$(grep -cE "VERIFICATION:- SUCCESSFUL" "$RUNNER_TEMP/kani.log" || true)
+          set +e
+          ok=0; n=0
+          for h in $(grep -A3 "^#\[kani::proof\]" crates/dos-audit/src/kani_proofs.rs | grep -oE "^fn [a-z_0-9]+" | awk '{print $2}'); do
+            n=$((n+1))
+            timeout 1200 cargo kani -p dos-audit --harness "kani_proofs::$h" --exact --output-format terse > "$RUNNER_TEMP/kani_$h.log" 2>&1
+            rc=$?
+            if [ $rc = 0 ] && grep -q "VERIFICATION:- SUCCESSFUL" "$RUNNER_TEMP/kani_$h.log"; then ok=$((ok+1)); r=VERIFIED
+            elif [ $rc = 124 ]; then r="TIMEOUT (20 min)"; else r="FAILED (exit $rc)"; fi
+            echo "kani $h: $r $(grep -m1 -E 'Verification Time' "$RUNNER_TEMP/kani_$h.log")" | tee -a "$GITHUB_STEP_SUMMARY"
+            grep -E "Failed Checks|FAILURE" "$RUNNER_TEMP/kani_$h.log" | head -5
+          done
           echo "kani: $ok/$n harnesses verified" | tee -a "$GITHUB_STEP_SUMMARY"
           test "$n" -gt 0 && test "$ok" = "$n"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: refine-audit-kani
+          path: ${{ runner.temp }}/kani_*.log

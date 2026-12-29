@@ -60,3 +60,30 @@ Aeneas: OPEN, job non-gating (see design/refine-audit.md, round 2).
 | truncation / reordering rejected (anchor) | REFINED (lemma_truncation_rejected, lemma_reorder_rejected) |
 | code contract -> F1 AuditOblig | PROVED in Lean under A-ROLLBACK (audit_oblig_code); Verus-spec -> Lean transcription: by reading |
 | byte encoding of one entry | Kani written, NOT RUN until CI |
+
+### CI on 7d80605 (PR #55)
+
+refine-audit run 52410258863 (and 52413825376 on de63e8e):
+- verus: `verification results:: 37 verified, 0 errors` on the real crate; mutants 17/17 KILLED
+  (counted after the clean base in the same run)
+- link: `assemble.py --check` up to date; axiom gate `theorems=170 floor=170 result=pass`;
+  Lean link mutants 5/5 killed
+- model, tests: success
+- aeneas (non-gating): Aeneas internal error "Found an already registered mapping: abs@37 ->
+  borrow@4" on check_chain, as in round 1: Aeneas route OPEN
+- kani: cancelled at the 90-min job timeout inside `entry_line_roundtrip` (symbolic seq through
+  the shortest-double formatter). Round 3: that harness now fixes seq (every safe seq is covered
+  by `seq_encode_decode_roundtrip`), and each harness runs alone with a 20-min limit.
+- rust-strict on 7d80605 failed the advisory guard (aeneas job lacked the fiat RUSTFLAGS): fixed
+  in de63e8e. rust-strict / oracle dosmin on de63e8e: macOS jobs "not acquired by Runner"
+  (infrastructure), all other jobs green.
+
+### Proof target = shipped blob
+
+`verif/audit-refine/proof_target.py` records the git blob SHA of every proved file
+(`proof-target.txt`; chain.rs `083e38830a57a0732c53087627df7ffb81cfcc0a`, the blob Verus verified
+in run 52410258863) and the verus job fails if a file differs. The workflow also runs on pushes
+to rust/integrate touching these paths, so after the merge the same check runs on the SHIPPED
+blobs: proof target SHA == shipped SHA becomes a CI fact, not a claim. Before the merge
+rust/integrate has no chain.rs (the core is new in this PR), so nothing on rust/integrate is
+REFINED yet.
