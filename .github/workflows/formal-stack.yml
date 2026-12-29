@@ -18,9 +18,11 @@ name: formal-stack
 on:
   push:
     branches: [main]
-    paths: ["formal/**", ".github/workflows/formal-stack.yml", "scripts/proof-gates/**"]
+    paths: ["formal/**", ".github/workflows/formal-stack.yml", "scripts/proof-gates/**",
+            "verif/closed-refine/**", "verif/cell-refine/**", "crates/*/tests/lean/*.tsv"]
   pull_request:
-    paths: ["formal/**", ".github/workflows/formal-stack.yml", "scripts/proof-gates/**"]
+    paths: ["formal/**", ".github/workflows/formal-stack.yml", "scripts/proof-gates/**",
+            "verif/closed-refine/**", "verif/cell-refine/**", "crates/*/tests/lean/*.tsv"]
   workflow_dispatch:
 
 permissions:

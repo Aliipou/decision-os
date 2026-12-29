@@ -13,6 +13,12 @@ with. A thing without holders (unknown owner, or `nobody` in the title file) is 
 Not covered: a wrong title file, a person talked or forced into signing (A-SHOW), the walls of
 the room (`formal/mediation/Bypass.lean`), the file system, the clock. The theorems are about
 who agreed, not about whether what they agreed to is good.
+
+Named assumption A-ONE-KERNEL: one kernel per log. `St.log` is the one log, and every event goes
+through the one `step` that reads and extends it. Two kernels on one log file would each count
+from their own copy, and then a used or withdrawn number could work again. `crates/dos-cell`
+enforces it: `serve` takes an exclusive `flock` on the log before reading it, holds it until the
+process ends, refuses to start without it, and stops if the log changes behind its back.
 -/
 namespace Cell
 

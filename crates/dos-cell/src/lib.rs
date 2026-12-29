@@ -46,6 +46,10 @@ pub fn valid_id(s: &str) -> bool {
 /// Read who the people are (`name key`) and whose each thing is (`thing person...`). Refuses the
 /// whole setup on: a person who is a thing, one key under two names, a weak key, a thing listed
 /// twice or without anyone, a holder who is not a known person, a holder named twice for one thing.
+///
+/// "One key under two names" is about the secret, not the bytes: a key must lie in the
+/// prime-order subgroup and be written in its one canonical spelling. Otherwise the secret of
+/// `A` also signs for `A + T` (T a point of small order) and for a second spelling of `A`.
 pub fn load(people: &str, titles: &str) -> Result<Titles, String> {
     let mut keys = BTreeMap::new();
     let mut seen = BTreeSet::new();
@@ -54,7 +58,12 @@ pub fn load(people: &str, titles: &str) -> Result<Titles, String> {
         let (name, hex) = line.split_once(' ').ok_or_else(bad)?;
         let bytes: [u8; 32] = unhex(hex).ok_or_else(bad)?;
         let key = VerifyingKey::from_bytes(&bytes).map_err(|_| bad())?;
-        if !valid_id(name) || name == NOBODY || key.is_weak() || !seen.insert(bytes) {
+        let point = key.to_edwards();
+        let one_spelling = point.is_torsion_free() && point.compress().to_bytes() == bytes;
+        if !valid_id(name) || name == NOBODY || key.is_weak() || !one_spelling {
+            return Err(bad());
+        }
+        if !seen.insert(bytes) {
             return Err(bad());
         }
         if keys.insert(name.to_owned(), key).is_some() {
