@@ -1,0 +1,14 @@
+name: review-rv
+on:
+  push:
+    branches: ["review/rv61-base"]
+permissions:
+  contents: read
+jobs:
+  rv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup show active-toolchain || rustup toolchain install
+      - name: "PR #61 vector against the unfixed base"
+        run: cargo test --locked -p dos-llm
