@@ -231,9 +231,16 @@ fn tp_rev_02_a_revocation_landing_after_row_21_is_refused_before_the_effect() {
     });
     assert_eq!(code(r), "revoked");
     assert!(!ran, "the post-spend revocation re-check did not run");
-    // The token was spent: the revoked decision cannot be retried.
+    // A retry is refused at row 21 now (the revocation is visible before the spend).
     assert_eq!(
-        code(tp.execute(&t, &mut |_| Ok(json!({})))),
+        code(tp.execute(&t, &mut |_| panic!("the effect ran"))),
+        "revoked"
+    );
+    // And the token was spent by the refused call: with the revocation lifted from the
+    // source, the same ticket is still refused, as already spent.
+    *revs.revoked_from.lock().unwrap() = None;
+    assert_eq!(
+        code(tp.execute(&t, &mut |_| panic!("the effect ran"))),
         "already_spent"
     );
 }
