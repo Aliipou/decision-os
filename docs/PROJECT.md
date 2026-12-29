@@ -219,9 +219,13 @@ canonicalization and complete mediation are OPEN. Status and the F3 list are in
   wired in, because it weakens a security gate and the owner decides that.
 - **Merged into `rust/integrate` (local, not pushed):** `fix/pep-gateway`, `task/owner-domain`
   (with its Lean theorem), `task/strict`. `review/rt-pep` is inside `fix/pep-gateway`.
-- **MEDIATION-01 (OS boundary, draft PR #37):** Linux boundary for tool processes in `dos-exec`
-  (`design/os-boundary.md`, `status/os-boundary.md`). Green in CI as root on a real kernel; not
-  wired into the gateway CLI yet; needs red-team and verifier rounds.
+- **MEDIATION-01 (OS boundary, PR #37):** Linux boundary for tool processes in `dos-exec`, and
+  (round 4) agent mode: `decision-os confine-agent` confines the agent itself (Linux: own uid,
+  network namespace with only the gate's egress relays, Landlock, seccomp, no_new_privs;
+  Windows: Low integrity, reads and network NOT confined). CLI: `mcp-proxy`/`proxy
+  --os-boundary`, `<home>/os-boundary.json`; launcher shipped beside `decision-os`
+  (`design/os-boundary.md`, `status/os-boundary.md`). TESTED in CI as root on a real kernel
+  (agent mode not in the Lean model); needs a fresh red-team and verifier round.
 - **PR #17** (`task/trusted-path-1`): red-team round 1 (RT-TP1-01..04: forged and reused
   approval ids, float arguments, model route variants) fixed with the repros kept; approvals
   lift an Ask only through a human-resolved record and are spent once. Verifier round 1

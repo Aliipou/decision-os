@@ -343,3 +343,37 @@ ref after 2026-12-22). Nothing new to fix.
 - Tests (new files only): `agent_confine_linux.rs` (root, CI), `agent_confine_windows.rs`,
   `os_boundary_config.rs`, `boundary/agent_unit_tests.rs`, `crates/dos-cli/tests/os_boundary_cli.rs`.
 - Workflow `os-boundary.yml`: config tests, the agent attack suite as root, the CLI suite.
+
+**Evidence** (GitHub Actions, ubuntu-latest, kernel 7.0, Landlock ABI 8 enforced, printed):
+- os-boundary at 9d96d4c (code commit b775eae + an empty merge of the remote branch):
+  https://github.com/Aliipou/decision-os/actions/runs/52409974550 (push) and 52409976359
+  (pull_request), every step green, including the earlier suites (tool boundary 11/11,
+  capability, RT37 v2, RT37b 1-5) and the new ones:
+  - `agent_confine_linux` as root: `8 passed; 0 failed` (`a_setuid_binary_gains_nothing`,
+    `allowed_actions_succeed_for_the_confined_agent`,
+    `configurations_that_cannot_hold_refuse_and_start_nothing`, `egress_reaches_only_the_gate`,
+    `ptrace_of_the_gate_fails`, `raw_socket_and_direct_internet_fail`,
+    `reading_the_gate_token_file_fails`, `writing_the_policy_file_fails`); each attack also has
+    an unconfined control in the same test that must succeed (same uid: token read, 1.1.1.1:443,
+    setuid gives `euid=0`, policy write, upstream port, pathname socket; root: raw socket,
+    ptrace of a victim).
+  - `os_boundary_cli` unprivileged: `6 passed; 0 failed`.
+- At e4749e2 (theorem floor + rustfmt of three red-team files): os-boundary
+  https://github.com/Aliipou/decision-os/actions/runs/52411552452 and 52411557810 success;
+  formal https://github.com/Aliipou/decision-os/actions/runs/52411557827 success (it failed at
+  9d96d4c, run 52409976350: "formal/os-boundary/Boundary.lean has no theorem floor", a gate
+  that came with the merge; floor 21 added). protected at 9d96d4c failed only on `cargo fmt`
+  of three unchanged red-team files (run 52409976300; clippy, workspace tests, conformance and
+  protected paths ok); fixed by a formatting-only commit.
+- Red run: the tests-only commit 7e470fb was not run on its own (it does not compile without
+  the API: the new tests reference `AgentBoundary`); there is no CI evidence of the tests
+  failing against a stub.
+- Local: `cargo clippy -p dos-exec --all-targets --target x86_64-unknown-linux-gnu -- -D
+  warnings` found 5 lint errors (doc line starting with `>=`, two redundant casts), fixed
+  before commit; the re-run and the Windows tests were not run locally (disk full, owner rule:
+  builds in CI only). Windows code is covered by rust-strict's windows job.
+
+**NOT covered (round 4)**: agent mode is TESTED, not modelled in Lean (10-point bar points 2, 3,
+5, 9, 10 not met for it); Windows reads and network are not confined; the model API key, MCP
+servers started inside the agent's sandbox and the gate's own model proxy are outside this PR
+(see the design's limits); no fresh red-team or verifier round yet.
