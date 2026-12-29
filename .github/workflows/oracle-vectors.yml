@@ -1,0 +1,76 @@
+name: oracle vectors
+
+# Versioned fixtures from the reference oracle (D-10, oracle retirement step 2).
+# Re-runs every generator in conformance/gen/ against the decision-os-min oracle and fails
+# if a committed vector differs from what the oracle produces now, or if a new one appears.
+# meet and policy generators refuse to change an existing file (non-zero exit); llm and
+# install rewrite their files, so `git status` catches any drift. Vectors that encode a known
+# oracle bug keep the spec answer in `expected` and the oracle's in `oracle_expected` /
+# `divergence`; the generators, not this job, decide that. conformance.yml runs the Rust
+# adapter over the same files, so a green pair = oracle output and Rust agree on every
+# frozen case. Coverage of what is NOT frozen: conformance/oracle-only.csv.
+# The oracle is used in place (PYTHONPATH / sys.path), never pip-installed: no `decision-os`
+# Python console script is created beside the Rust binary.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  regenerate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Oracle import dependency
+        run: python -m pip install "cryptography>=42"
+      - name: meet (spec model vs oracle, plus 200000-case random differential)
+        run: python3 -B -P conformance/gen/verdict_from_oracle.py
+      - name: policy
+        run: python3 -B -P conformance/gen/policy_from_oracle.py
+      - name: llm
+        run: python3 -B -I conformance/gen/llm_from_oracle.py
+      - name: install
+        run: PYTHONPATH=oracle/decision-os-min python3 -B -P conformance/gen/install_from_oracle.py
+      - name: Committed vectors are byte-identical to the oracle output; oracle tree untouched
+        run: |
+          git status --porcelain --untracked-files=all -- conformance oracle | tee "$RUNNER_TEMP/drift.txt"
+          if [ -s "$RUNNER_TEMP/drift.txt" ]; then
+            git diff --stat -- conformance oracle
+            echo "oracle output differs from the committed vectors (list above)" >&2
+            exit 1
+          fi
+          echo "every oracle-derived vector reproduced byte for byte"
+
+      # The check above must not pass vacuously: plant one change of each kind and require
+      # that it is caught, then restore the tree.
+      - name: Self-test (a changed meet/policy vector fails the generator; a changed llm/install vector shows as drift)
+        run: |
+          set -u
+          plant() { printf ' ' >> "$1"; }
+          f=$(ls conformance/vectors/policy/*.json | head -n 1); plant "$f"
+          if python3 -B -P conformance/gen/policy_from_oracle.py >/dev/null 2>&1; then
+            echo "policy generator accepted a changed vector" >&2; exit 1; fi
+          git checkout -- "$f"
+          f=$(ls conformance/vectors/meet/*.json | head -n 1); plant "$f"
+          if python3 -B -P conformance/gen/verdict_from_oracle.py 0 >/dev/null 2>&1; then
+            echo "meet generator accepted a changed vector" >&2; exit 1; fi
+          git checkout -- "$f"
+          # llm and install overwrite: a planted change must be visible, then the generator
+          # must put the oracle's bytes back (so a real oracle/vector mismatch stays as drift).
+          f=conformance/vectors/install/vscode-jsonc-forced-app-edit.json; plant "$f"
+          [ -n "$(git status --porcelain -- "$f")" ] || { echo "git status missed a planted change" >&2; exit 1; }
+          PYTHONPATH=oracle/decision-os-min python3 -B -P conformance/gen/install_from_oracle.py >/dev/null
+          [ -z "$(git status --porcelain -- "$f")" ] || { echo "install generator did not rewrite $f from the oracle" >&2; exit 1; }
+          f=conformance/vectors/llm/anthropic-stream-limit-rewrites-arguments.json; plant "$f"
+          python3 -B -I conformance/gen/llm_from_oracle.py >/dev/null
+          [ -z "$(git status --porcelain -- "$f")" ] || { echo "llm generator did not rewrite $f from the oracle" >&2; exit 1; }
+          test -z "$(git status --porcelain --untracked-files=all -- conformance oracle)"
+          echo "self-test: planted drift is caught"
