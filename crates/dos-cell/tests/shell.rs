@@ -104,7 +104,8 @@ impl Server {
                 return Err(status);
             }
             let is_sock = fs::symlink_metadata(&self.sock).is_ok_and(|m| m.file_type().is_socket());
-            if is_sock {
+            // The socket file appears at bind(), a moment before listen(): wait for a connect.
+            if is_sock && UnixStream::connect(&self.sock).is_ok() {
                 return Ok(());
             }
             sleep(Duration::from_millis(20));
