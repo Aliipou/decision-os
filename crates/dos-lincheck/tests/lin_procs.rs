@@ -114,7 +114,12 @@ fn parent() -> i32 {
     let mut failed = false;
     for backend in ["file", "sqlite"] {
         let (mut ops, mut pending, mut firsts) = (0usize, 0usize, 0usize);
-        for round in 0..rounds {
+        // Whether client 0 reaches its kill point depends on how the OS interleaves the four
+        // processes. Every round is checked; if none of the first `rounds` left a pending
+        // (killed) call, up to 3 x `rounds` extra rounds (new seeds) run until one does.
+        // Still none after that: vacuous, the test fails.
+        let mut round = 0u64;
+        while round < rounds || (pending == 0 && round < rounds.saturating_mul(4)) {
             let dir = std::env::temp_dir().join(format!(
                 "dos-linproc-{backend}-{}-{round}",
                 std::process::id()
@@ -198,9 +203,10 @@ fn parent() -> i32 {
                 failed = true;
             }
             let _ = std::fs::remove_dir_all(&dir);
+            round += 1;
         }
         println!(
-            "LIN-PROC-EVIDENCE backend={backend} rounds={rounds} processes_per_round=4(+1 restart) ops={ops} pending_after_kill={pending} first={firsts}"
+            "LIN-PROC-EVIDENCE backend={backend} rounds={round} processes_per_round=4(+1 restart) ops={ops} pending_after_kill={pending} first={firsts}"
         );
         if pending == 0 {
             eprintln!("{backend}: no child was killed inside a spend: vacuous");
