@@ -26,7 +26,10 @@ fn methods(body: &str) -> Vec<String> {
 #[test]
 fn wrappers_forward_every_spent_store_method() {
     let trait_body = block(STORE_RS, "pub trait SpentStore {");
-    assert!(trait_body.is_some(), "SpentStore trait not found in dos-core");
+    assert!(
+        trait_body.is_some(),
+        "SpentStore trait not found in dos-core"
+    );
     let wanted = methods(trait_body.unwrap_or_default());
     for required in [
         "try_spend",
