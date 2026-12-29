@@ -29,7 +29,7 @@ decision-os mcp-proxy --home <dir> --client <id> --server <name> -- <mcp server 
 decision-os approvals | approve <id> [--always] | deny <id> [--always] [--home <dir>]
 decision-os keygen <key-file>
 decision-os proxy --key-file <f> [--policy <toml>] [--audit <log>] [--client <name>] -- <mcp server command...>
-decision-os audit verify <log> --key <pubkey-hex> [--anchor-file <p>] [--python-compat]
+decision-os audit verify <log> --key <pubkey-hex> [--anchor-file <p>] [--anchor-url <u>] [--import-manifest <p>] [--python-compat] [--no-anchor]
 ```
 
 `proxy` sits between an MCP client and a server, gates every `tools/call` and `resources/read` with the gateway policy (`dos-decision`), and writes every outcome to the signed, hash-chained audit log before any effect (`dos-exec`, `dos-audit`). An `Ask` is written to `<home>/approvals/` and waits (policy `ask_timeout_seconds`) for `decision-os approve <id>` or `deny <id>` (`decision-os approvals` lists them); an approval is single use and bound to the exact call (`--always` remembers "allow" or "deny" for that server and tool in `<home>/learned.json`; a deny rule in the policy still wins), and an unanswered one expires and is refused. If the log cannot be written the call is blocked. `install` wraps every stdio server in the clients' configs so it starts behind `decision-os mcp-proxy` (state in `~/.decision-os`: `policy.toml`, `audit.jsonl`, `keys/audit.key` created on first use, `locks/audit.lock`, the Python gateway's layout); `uninstall` restores the files byte for byte. `keygen` writes a random 32-byte key (never overwrites) and prints the public key for `audit verify`.
@@ -42,12 +42,12 @@ detectable. `FileSink` implements `dos_core::store::AuditSink`; appends are lock
 processes and fsynced, and a damaged tail refuses further appends.
 
 ```text
-dos-audit verify <log> --key <ed25519-public-key-hex> [--anchor-file <log>.anchor] [--python-compat]
+dos-audit verify <log> --key <ed25519-public-key-hex> [--anchor-file <log>.anchor] [--anchor-url <u>] [--import-manifest <p>] [--python-compat] [--no-anchor]
 ```
 
 Exit 0 verifies, 1 does not (reason on stderr), 2 is a usage error. `--python-compat`
 verifies logs written by the Python oracle. A mixed Rust and Python deployment must
-share one lock file (`FileSink::with_lock_path`). `FileSink` refuses to continue a log that does not match its anchor (truncated, wiped, replaced) and rolls back an entry whose anchor write fails; `adopt_unanchored(true)` lets the first append continue an oracle log. `dos-audit verify` uses `<log>.anchor` automatically (`--no-anchor` opts out). Design: `design/audit.md`; status and
+share one lock file (`FileSink::with_lock_path`). `FileSink` refuses to continue a log that does not match its anchor (truncated, wiped, replaced) and takes an entry whose anchor write fails out of the log (kept in `<log>.pending` and restored only if the anchor turns out to hold it, so a lost reply never locks the log; `design/e10-audit.md`); `adopt_unanchored(true)` lets the first append continue an oracle log. `dos-audit verify` uses `<log>.anchor` automatically and fails when no anchor is found (a deleted anchor hides truncation); `--no-anchor` is the explicit opt-out that checks only the chain and signatures. Design: `design/audit.md`; status and
 open decisions: `status/audit.md`; red-team results: `findings/audit.md`.
 
 The oracles are imported with their full history and are not edited. Each one's CI
