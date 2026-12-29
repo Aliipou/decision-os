@@ -185,7 +185,11 @@ fn a_cut_back_does_not_erase_another_cells_spent_number() {
     fs::write(t.p("files/f1"), "restored from backup\n").unwrap();
     let mut s = t.serve("files", "run", &[]);
     assert!(s.ready());
-    assert_eq!(s.send(&used), "no\n", "a used approval deleted a second time");
+    assert_eq!(
+        s.send(&used),
+        "no\n",
+        "a used approval deleted a second time"
+    );
 }
 
 /// README: `serve` refuses a ROOT that is a symlink. With a trailing slash `O_NOFOLLOW` does
@@ -200,7 +204,9 @@ fn a_symlinked_root_with_a_trailing_slash_is_refused() {
 
 /// A setup with a `list` reply of about 2 MB: 4000 things, eight holders with long names.
 fn big(t: &Tree) {
-    let names: Vec<String> = (1..=8u8).map(|n| format!("{n}{}", "p".repeat(63))).collect();
+    let names: Vec<String> = (1..=8u8)
+        .map(|n| format!("{n}{}", "p".repeat(63)))
+        .collect();
     let mut people = String::new();
     for (n, name) in (1..=8u8).zip(&names) {
         let k = hex(key(n).verifying_key().as_bytes());
