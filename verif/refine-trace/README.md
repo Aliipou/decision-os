@@ -72,6 +72,13 @@ matching prefix and the first impossible event.
 
 ## Evidence (local, Windows 10, 2026-12-23; logs in `evidence/`)
 
+These logs are historical (recorded at 4fa808b, before the branch was carried onto
+`rust/integrate`, which since changed the store: c74b288 idle sqlite purge, a88da63 PEP mark
+recheck). They are not evidence for the current code. The CI job re-records every trace from
+the checked-out store on each run and prints the commit and the `crates/dos-store` tree hash
+in the job summary; its logs are the `refine-trace-logs` artifact. The idle sqlite purge
+(c74b288) returns from a read without a durable step, so it emits no event (a stutter).
+
 | Input | Traces | Steps | Verdict |
 |---|---|---|---|
 | lincheck thread workloads (4 clients x 30 ops, purge, restart), file + sqlite, fixed and varying expiry | 4 configs x 4 seeds (CI: x 8) | 1047 + 1026 + 1018 + 990 (60 first spends, 46 deletes) | 16/16 accepted |

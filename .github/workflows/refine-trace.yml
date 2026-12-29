@@ -7,7 +7,7 @@ name: refine-trace (trace validation of the spent stores against TLA+)
 # verif/refine-trace/README.md). Every step fails the job on failure.
 on:
   push:
-    branches: [main]
+    branches: [main, rust/integrate]
   pull_request:
     paths:
       - "crates/dos-store/**"
@@ -41,6 +41,16 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
+      - name: Provenance (the traces below are recorded from THIS checkout's store code)
+        run: |
+          {
+            echo "### refine-trace provenance"
+            echo "- commit: \`$(git rev-parse HEAD)\`"
+            for d in crates/dos-store crates/dos-pep crates/dos-lincheck formal/persistence; do
+              echo "- \`$d\` tree: \`$(git rev-parse "HEAD:$d")\`"
+            done
+            echo "Traces are re-recorded on every run; nothing is replayed from checked-in logs."
+          } | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -81,3 +91,14 @@ jobs:
           test "$(grep -c '| accepted (' matrix.md)" -eq 68
       - name: RT-4 mutant traces must be rejected
         run: bash verif/refine-trace/run-mutant.sh
+      - name: Keep the logs (verdicts per trace) as evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: refine-trace-logs
+          if-no-files-found: warn
+          path: |
+            trace.log
+            cm.log
+            matrix.md
+            formal/persistence/*.log
