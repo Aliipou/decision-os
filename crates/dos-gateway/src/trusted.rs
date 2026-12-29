@@ -480,6 +480,15 @@ impl SpentStore for BoxedSpent {
     fn time_ceiling(&self) -> Result<Option<i64>, StoreError> {
         self.0.time_ceiling()
     }
+    // RV46-1: the F1 round-6 mark (persisted before any check) and the E-A8 host-clock
+    // floor; the trait defaults would silently drop both. Every trait method is forwarded
+    // (`spent_wrapper_guard::wrappers_forward_every_spent_store_method` fails otherwise).
+    fn raise_high_water(&self, now_unix_ms: i64) -> Result<i64, StoreError> {
+        self.0.raise_high_water(now_unix_ms)
+    }
+    fn time_floor(&self) -> Result<Option<i64>, StoreError> {
+        self.0.time_floor()
+    }
 }
 
 /// The sqlite store shared between the PEP (spend) and the purge of expired entries.
@@ -505,6 +514,15 @@ impl SpentStore for SharedSqlite {
     }
     fn time_ceiling(&self) -> Result<Option<i64>, StoreError> {
         self.0.time_ceiling()
+    }
+    // RV46-1: the F1 round-6 mark (persisted before any check) and the E-A8 host-clock
+    // floor; the trait defaults would silently drop both. Every trait method is forwarded
+    // (`spent_wrapper_guard::wrappers_forward_every_spent_store_method` fails otherwise).
+    fn raise_high_water(&self, now_unix_ms: i64) -> Result<i64, StoreError> {
+        self.0.raise_high_water(now_unix_ms)
+    }
+    fn time_floor(&self) -> Result<Option<i64>, StoreError> {
+        self.0.time_floor()
     }
 }
 
