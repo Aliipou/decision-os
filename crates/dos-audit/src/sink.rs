@@ -494,3 +494,56 @@ fn has_python_line_break(line: &[u8]) -> bool {
             .windows(3)
             .any(|w| w == [0xE2, 0x80, 0xA8] || w == [0xE2, 0x80, 0xA9])
 }
+
+#[cfg(test)]
+mod cache_tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+    use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("dos-audit-cache-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d.join("audit.log")
+    }
+
+    /// At the seq limit an append is refused before anything is written, and the refusal
+    /// leaves no cache behind: the next append reads the disk again. 2^53 is the first seq
+    /// the format refuses (JSON safe integers); u64::MAX cannot be followed at all.
+    #[test]
+    fn refused_at_the_seq_limit_writes_nothing_and_drops_the_cache() {
+        let p = tmp("seq-limit");
+        let s = FileSink::open_with_anchor(&p, &[7u8; 32], None).unwrap();
+        let mut expect = 0u64;
+        for limit in [9_007_199_254_740_992u64, u64::MAX] {
+            assert_eq!(s.append(b"{}").unwrap().seq, expect);
+            expect += 1;
+            let before = fs::read(&p).unwrap();
+            {
+                let mut g = s.state.lock().unwrap();
+                let t = g.as_mut().expect("a successful append leaves a cache");
+                t.state.next_seq = limit;
+            }
+            assert!(s.append(b"{}").is_err(), "seq {limit} must be refused");
+            assert_eq!(fs::read(&p).unwrap(), before, "a refused append wrote bytes");
+            assert!(s.state.lock().unwrap().is_none(), "a refused append kept its cache");
+        }
+        // The disk, not the forged cache, decides the next seq.
+        assert_eq!(s.append(b"{}").unwrap().seq, expect);
+    }
+
+    /// The cached head equals what reading the disk gives, after every append.
+    #[test]
+    fn cached_head_equals_the_disk_head() {
+        let p = tmp("equal");
+        let s = FileSink::open(&p, &[7u8; 32]).unwrap();
+        for i in 0..6 {
+            s.append(format!(r#"{{"i":{i}}}"#).as_bytes()).unwrap();
+            let cached = s.state.lock().unwrap().as_ref().map(|t| t.state.clone());
+            let mut f = File::open(&p).unwrap();
+            let len = f.metadata().unwrap().len();
+            let disk = scan_tail(&read_tail(&mut f, len).unwrap()).unwrap();
+            assert_eq!(cached, Some(disk));
+        }
+    }
+}
