@@ -540,3 +540,25 @@ outcomes for every intent `unknown_outcomes` lists, run on startup and periodica
 fairness argument; after it lands, the liveness version of E-F1-1 (option 1) returns.
 
 Decision still needed: approve T-RECON, or accept the alarm reading as final.
+
+## RV45 (PR #45 review, 2026-12-29): audit anchor lockout after a publish that failed late (pre-existing, owner decision)
+
+Found while fixing RV45-1 (durable poison after a failed rollback, `crates/dos-audit/src/sink.rs`).
+Not introduced by #45; recorded here, not fixed.
+
+`FileSink::append` writes and syncs the entry, then publishes the new head to the anchor; if
+`Anchor::publish` returns Err the entry is rolled back (truncated). If the publish actually took
+effect before reporting Err (a remote anchor whose request landed but whose reply was lost; a
+`FileAnchor` whose `rename` completed but was reported failed), the rollback succeeds and the
+anchor now names a head (`seq`, `entry_hash`) that is no longer in the log. From then on
+`check_against_anchor` sees a log shorter than its anchor (the same shape as a truncation attack)
+and refuses every append: the sink is locked out, fail closed, so every audited call is refused
+until an owner intervenes. The two cases cannot be told apart from the log alone.
+
+Options: (1) keep the lockout (fail closed; owner inspects, then re-anchors to the real head with
+an explicit, audited tool); (2) on a publish error, re-read the anchor before rolling back and keep
+the entry when the anchor already names it (Err then becomes "unknown", needing the same durable
+poison as RV45-1); (3) make publishing idempotent and verifiable (anchor returns a signed receipt).
+
+Decision needed: which option, and whether a re-anchor tool is acceptable (it can mask a real
+truncation if misused).
