@@ -114,7 +114,10 @@ fn a_signed_tool_name_with_u0085_runs_and_is_logged_escaped() {
 
 #[test]
 fn audit_text_escapes_injectively_and_keeps_plain_text() {
-    assert!(matches!(audit_text("send"), std::borrow::Cow::Borrowed("send")));
+    assert!(matches!(
+        audit_text("send"),
+        std::borrow::Cow::Borrowed("send")
+    ));
     assert_eq!(audit_text("a\u{2028}b"), r"a\u2028b");
     assert_eq!(audit_text("a\u{2029}b"), r"a\u2029b");
     assert_eq!(audit_text("a\u{85}b"), r"a\u0085b");

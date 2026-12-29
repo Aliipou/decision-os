@@ -37,15 +37,16 @@ fn refused_log(name: &str, tool: &str) -> String {
     let out = gate.govern(tool, &serde_json::Map::new());
     assert!(matches!(out, Outcome::Deny(_)), "must be refused");
     let text = std::fs::read_to_string(&audit).unwrap();
-    drop(gate);
-    drop(path);
     let _ = std::fs::remove_dir_all(&root);
     text
 }
 
 fn check(name: &str, ch: char, escaped: &str) {
     let text = refused_log(name, &format!("shell{ch}"));
-    assert!(!text.is_empty(), "{name}: the refused model call left no entry");
+    assert!(
+        !text.is_empty(),
+        "{name}: the refused model call left no entry"
+    );
     assert!(text.contains(r#""kind":"refused""#), "{name}: {text}");
     // The JCS of the escaped capability text `...shell\u2029` (one backslash).
     let want = format!(r#"shell\{escaped}""#);
