@@ -110,26 +110,14 @@ impl SpentStore for KeydSpent {
     }
 }
 
-/// The signed log as the PEP's sink: `kid` (reserved by `FileSink`) is written as
-/// `decision_kid`, as `dos_gateway::trusted::PepSink` does.
+/// The signed log as the PEP's sink. dos-pep writes the decision's key id as `decision_kid`
+/// (#44), so entries pass through unchanged, as `dos_gateway::trusted::PepSink` does
+/// (HUNT-INT-1: the earlier renaming wrapper refused every entry after #44).
 struct PepSink(FileSink);
 
 impl AuditSink for PepSink {
     fn append(&self, entry_jcs: &[u8]) -> Result<AuditReceipt, StoreError> {
-        let Canon::Object(fields) =
-            parse_strict(entry_jcs).map_err(|_| StoreError::InvalidInput)?
-        else {
-            return Err(StoreError::InvalidInput);
-        };
-        if fields.iter().any(|(k, _)| k == "decision_kid") {
-            return Err(StoreError::InvalidInput);
-        }
-        let renamed = fields
-            .into_iter()
-            .map(|(k, v)| (if k == "kid" { "decision_kid".into() } else { k }, v))
-            .collect();
-        let bytes = to_jcs(&Canon::Object(renamed)).map_err(|_| StoreError::InvalidInput)?;
-        self.0.append(&bytes)
+        self.0.append(entry_jcs)
     }
 }
 

@@ -157,6 +157,9 @@ pub struct Keyd {
     audit: FileSink,
     tools: Value,
     hints: BTreeMap<String, Vec<String>>,
+    /// Tools whose raw manifest annotation says `destructiveHint: true` (HUNT-KEYD-2: the
+    /// derived hints drop `hint:destructive` when `readOnlyHint` is also true).
+    destructive: BTreeSet<String>,
     server: String,
     actor: String,
     reversible: BTreeSet<String>,
@@ -200,6 +203,23 @@ pub fn tool_hints(tool: &Value) -> Vec<String> {
     out
 }
 
+/// Tools whose manifest annotation has `destructiveHint: true`, whatever else it says. The
+/// irreversible check reads this, not the derived hints (HUNT-KEYD-2).
+pub fn manifest_destructive(tools: &Value) -> BTreeSet<String> {
+    tools
+        .get("tools")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|t| {
+            t.get("annotations")
+                .and_then(|a| a.get("destructiveHint"))
+                .is_some_and(|d| d == &Value::Bool(true))
+        })
+        .filter_map(|t| t.get("name").and_then(Value::as_str).map(str::to_owned))
+        .collect()
+}
+
 /// Tool name to hints, from a manifest `{"tools":[{"name":..,"annotations":..},..]}`.
 pub fn manifest_hints(tools: &Value) -> Result<BTreeMap<String, Vec<String>>, String> {
     let list = tools
@@ -235,6 +255,7 @@ impl Keyd {
             eprintln!("dos-keyd: {e}; every call is denied");
         }
         let hints = manifest_hints(&c.tools)?;
+        let destructive = manifest_destructive(&c.tools);
         let minter = Minter::new(
             Kernel::new(SigningKey::from_bytes(&seed)),
             KeydPolicy::new(policy, &c.client),
@@ -251,6 +272,7 @@ impl Keyd {
             audit,
             tools: c.tools,
             hints,
+            destructive,
             server: c.server,
             actor: format!("agent:{}", c.client),
             reversible: c.reversible,
@@ -267,7 +289,14 @@ impl Keyd {
         dos_core::sign::hex_encode(&self.verifying_key)
     }
 
-    fn audit_entry(&self, kind: &str, code: &str, tool: &str, token: Option<&str>) {
+    /// Appends one entry to keyd's signed log. `Err` if it was not written.
+    fn audit_entry(
+        &self,
+        kind: &str,
+        code: &str,
+        tool: &str,
+        token: Option<&str>,
+    ) -> Result<(), StoreError> {
         let mut f = vec![
             ("kind".to_owned(), Canon::String(kind.into())),
             ("code".to_owned(), Canon::String(code.into())),
@@ -283,13 +312,15 @@ impl Keyd {
         let written = to_jcs(&Canon::Object(f))
             .map_err(|_| StoreError::InvalidInput)
             .and_then(|b| self.audit.append(&b));
-        if let Err(e) = written {
+        if let Err(e) = &written {
             eprintln!("dos-keyd: audit write failed: {}", e.code());
         }
+        written.map(|_| ())
     }
 
     fn refuse(&self, status: Status, code: &str, tool: &str, msg: &str) -> Response {
-        self.audit_entry("refused", code, tool, None);
+        // The call is refused either way; a failed entry is reported on stderr.
+        let _ = self.audit_entry("refused", code, tool, None);
         refusal(status, code, msg)
     }
 
@@ -390,7 +421,10 @@ impl Keyd {
         let Some(hints) = self.hints.get(tool) else {
             return self.refuse(Status::Denied, "unknown_tool", tool, "no such tool");
         };
-        if !self.reversible.contains(tool) || hints.iter().any(|h| h == "hint:destructive") {
+        if !self.reversible.contains(tool)
+            || self.destructive.contains(tool)
+            || hints.iter().any(|h| h == "hint:destructive")
+        {
             // Irreversible unless the owner pinned it reversible (D-44). design 7: needs a
             // dos-cell owner consent; not verified in this version, so refused.
             let code = if has_consent {
@@ -454,10 +488,15 @@ impl Keyd {
             token_id: d.token_id,
         };
         match permit.to_jcs() {
-            Ok(b) => {
-                self.audit_entry("permit", "minted", tool, Some(&permit.token_id));
-                Response::Ok(b)
-            }
+            // HUNT-KEYD-1: no permit leaves keyd unless its entry is in the signed log.
+            Ok(b) => match self.audit_entry("permit", "minted", tool, Some(&permit.token_id)) {
+                Ok(()) => Response::Ok(b),
+                Err(_) => refusal(
+                    Status::Indeterminate,
+                    "audit_unavailable",
+                    "the permit could not be logged; none was issued",
+                ),
+            },
             Err(e) => self.refuse(Status::Indeterminate, "permit_encoding", tool, &e),
         }
     }
