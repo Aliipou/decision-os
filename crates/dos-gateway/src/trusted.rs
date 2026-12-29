@@ -736,19 +736,31 @@ impl TrustedPath {
 
     /// A refusal before the PEP, written to the log (the call is refused either way).
     fn audit_refused(&self, code: &str, class: &str, capability: &str, verdict: Option<Verdict>) {
-        let mut f = vec![
-            ("kind".to_owned(), Canon::String("refused".into())),
-            ("code".to_owned(), Canon::String(code.into())),
-            ("class".to_owned(), Canon::String(class.into())),
-            ("stage".to_owned(), Canon::String("kernel".into())),
-            ("capability".to_owned(), Canon::String(capability.into())),
-        ];
-        if let Some(v) = verdict {
-            f.push(("verdict".to_owned(), Canon::String(v.as_str().into())));
+        let base = |cap: (&str, Canon)| {
+            let mut f = vec![
+                ("kind".to_owned(), Canon::String("refused".into())),
+                ("code".to_owned(), Canon::String(code.into())),
+                ("class".to_owned(), Canon::String(class.into())),
+                ("stage".to_owned(), Canon::String("kernel".into())),
+                (cap.0.to_owned(), cap.1),
+            ];
+            if let Some(v) = verdict {
+                f.push(("verdict".to_owned(), Canon::String(v.as_str().into())));
+            }
+            to_jcs(&Canon::Object(f))
+                .map_err(|_| StoreError::InvalidInput)
+                .and_then(|b| self.audit.append(&b))
+        };
+        // The capability holds model- or client-chosen text: escaped as the PEP escapes its
+        // tool name (RV44-2), so U+2028 / U+2029 / U+0085 cannot stop the write.
+        let label = dos_pep::audit_text(capability);
+        let mut written = base(("capability", Canon::String(label.into_owned())));
+        // Every refusal is audited: if the sink still refuses the content, a minimal entry
+        // with the capability's digest instead of its text is written.
+        if matches!(written, Err(StoreError::InvalidInput)) {
+            let digest = hex_encode(&Sha256::digest(capability.as_bytes()));
+            written = base(("capability_digest", Canon::String(digest)));
         }
-        let written = to_jcs(&Canon::Object(f))
-            .map_err(|_| StoreError::InvalidInput)
-            .and_then(|b| self.audit.append(&b));
         if let Err(e) = written {
             eprintln!(
                 "decision-os: audit write failed for a refusal: {}",

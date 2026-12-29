@@ -23,6 +23,29 @@ impl Digests {
     }
 }
 
+/// Free text for an audit entry, escaped so the log accepts it (RV44-1/2). `dos_audit`
+/// refuses U+2028, U+2029 and U+0085 (Python's `splitlines` would split the line), so a
+/// signed tool name holding one left no entry at all. They are escaped, not dropped:
+/// `\` becomes `\\`, and the three characters become `\u2028`, `\u2029`, `\u0085`
+/// (six ASCII characters each). Injective, so two different names never log the same.
+/// Every other character is kept. Borrowed when nothing changes.
+pub fn audit_text(s: &str) -> std::borrow::Cow<'_, str> {
+    if !s.contains(['\\', '\u{2028}', '\u{2029}', '\u{85}']) {
+        return std::borrow::Cow::Borrowed(s);
+    }
+    let mut out = String::with_capacity(s.len() + 8);
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\u{2028}' => out.push_str("\\u2028"),
+            '\u{2029}' => out.push_str("\\u2029"),
+            '\u{85}' => out.push_str("\\u0085"),
+            c => out.push(c),
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+
 fn class_str(c: Class) -> &'static str {
     match c {
         Class::Denied => "denied",
@@ -72,7 +95,7 @@ pub(crate) fn intent<A: AuditSink>(
             // (dos-audit RESERVED) and refuses entries that carry it; this is the key id
             // of the signed decision.
             ("decision_kid", string(&c.kid)),
-            ("tool", string(&c.tool)),
+            ("tool", string(&audit_text(&c.tool))),
             ("verdict", string(c.verdict.as_str())),
             ("action_binding", string(&c.binding)),
             ("payload_digest", string(&c.payload_digest)),

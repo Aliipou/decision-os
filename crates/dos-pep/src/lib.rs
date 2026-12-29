@@ -17,7 +17,7 @@ mod check;
 mod code;
 mod value;
 
-pub use audit::unknown_outcomes;
+pub use audit::{audit_text, unknown_outcomes};
 pub use code::{Class, Code};
 
 use audit::Digests;
@@ -143,6 +143,19 @@ impl<'a, K: KeyStore, R: RevocationSource, S: SpentStore, A: AuditSink> Pep<'a, 
         Refusal { code, audit }
     }
 
+    /// The intent entry could not be written, so the effect never runs. If the sink is up
+    /// but refused the entry's content (`InvalidInput`), a minimal `refused` entry (codes
+    /// and digests only, which every sink accepts) still records the call: every call is
+    /// audited, every refusal included (RV44-1). A sink that is down is not retried.
+    fn intent_refused(&self, e: StoreError, now: i64, d: &Digests) -> Refusal {
+        let code = Code::AuditUnavailable;
+        let audit = match e {
+            StoreError::InvalidInput => audit::refused(self.audit, code, now, d),
+            StoreError::Unavailable => Err(StoreError::Unavailable),
+        };
+        Refusal { code, audit }
+    }
+
     /// Runs a call made with no policy context (no hints). A decision that signed a
     /// `context_digest` is refused here (`context_mismatch`).
     pub fn execute<T, E, F>(&self, req: &Request<'_>, effect: F) -> Result<Executed<T, E>, Refusal>
@@ -174,7 +187,7 @@ impl<'a, K: KeyStore, R: RevocationSource, S: SpentStore, A: AuditSink> Pep<'a, 
         let checked = check::run(self.keys, self.revocations, req, now, ctx.as_deref())
             .map_err(|code| self.refuse(code, now, &digests))?;
         let intent = audit::intent(self.audit, &checked, now, &digests)
-            .map_err(|_| self.refuse(Code::AuditUnavailable, now, &digests))?;
+            .map_err(|e| self.intent_refused(e, now, &digests))?;
         // The spend and the durable mark move together: a purge that ran since the clock
         // was read has raised the mark above the expiry it deleted, so this refuses.
         let spent = self
