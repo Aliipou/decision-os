@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dos_audit::FileSink;
@@ -536,25 +536,49 @@ pub const APPROVAL_SLACK: Duration = Duration::from_secs(60);
 
 /// The gateway's own approval store (`<home>/approvals`). An approval counts only if its
 /// record is here, a human resolved it as approved, it names the same server and tool, and
-/// it is younger than `ttl`. The id itself binds the canonical call and the client
-/// (`engine::call_fingerprint`), which the engine checks.
+/// it is live: `now < created + ttl` in milliseconds (D-03: one expiry convention, valid iff
+/// `now < expires_at`, exclusive, at the durable clock). The id itself binds the canonical
+/// call and the client (`engine::call_fingerprint`), which the engine checks.
 pub struct ApprovalLedger {
     pub dir: PathBuf,
     pub ttl: Duration,
 }
 
+/// How far in the future an approval record's creation time may be (clock skew), in ms.
+const APPROVAL_FUTURE_SKEW_MS: i64 = 60_000;
+
 impl ApprovalLedger {
-    fn approved(&self, req: &CallRequest, id: &str) -> bool {
+    /// `now_ms` is the durable clock's reading (see [`TrustedPath::propose`]).
+    fn approved(&self, req: &CallRequest, id: &str, now_ms: i64) -> bool {
         let Some(rec) = dos_ui::approvals::approved(&self.dir, id) else {
             return false;
         };
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
-        let fresh = rec.created_unix <= now.saturating_add(60)
-            && now <= rec.created_unix.saturating_add(self.ttl.as_secs());
-        fresh && rec.server == req.server && rec.tool == req.tool
+        approval_live(rec.created_unix, self.ttl, now_ms)
+            && rec.server == req.server
+            && rec.tool == req.tool
     }
+}
+
+/// D-03: an approval created at `created_unix` (seconds, as the record stores it) with a
+/// lifetime of `ttl` is live iff `created_ms <= now_ms + skew` and `now_ms < created_ms +
+/// ttl_ms`: exclusive at the expiry instant, in milliseconds, like the PEP's
+/// `issued_at <= now < expires_at`. Anything that does not fit refuses.
+pub fn approval_live(created_unix: u64, ttl: Duration, now_ms: i64) -> bool {
+    let Some(created_ms) = i64::try_from(created_unix)
+        .ok()
+        .and_then(|s| s.checked_mul(1000))
+    else {
+        return false;
+    };
+    let Ok(ttl_ms) = i64::try_from(ttl.as_millis()) else {
+        return false;
+    };
+    let Some(expires_ms) = created_ms.checked_add(ttl_ms) else {
+        return false;
+    };
+    now_ms >= 0
+        && created_ms <= now_ms.saturating_add(APPROVAL_FUTURE_SKEW_MS)
+        && now_ms < expires_ms
 }
 
 /// The gateway policy engine as the minter's policy source. It is asked about the payload
@@ -564,6 +588,9 @@ impl ApprovalLedger {
 pub struct EnginePolicy {
     engine: Arc<dyn DecisionEngine>,
     ledger: Option<ApprovalLedger>,
+    /// High-water of the durable clock readings `propose` made (D-03): approvals are judged
+    /// at this time, never at an older one, and never at the raw wall clock alone.
+    clock: AtomicI64,
 }
 
 fn verdict_of(v: Result<Policy, dos_exec::EngineError>) -> Result<Verdict, String> {
@@ -598,7 +625,8 @@ impl PolicySource for EnginePolicy {
         let (Verdict::Defer, Some(id), Some(ledger)) = (plain, approval, &self.ledger) else {
             return Ok(plain);
         };
-        if !ledger.approved(&req, id) {
+        let now = self.clock.load(Ordering::SeqCst).max(now_ms());
+        if !ledger.approved(&req, id, now) {
             return Ok(Verdict::Defer);
         }
         // The engine checks that the id is bound to this canonical call and client.
@@ -737,6 +765,7 @@ impl TrustedPath {
             EnginePolicy {
                 engine: policy,
                 ledger: None,
+                clock: AtomicI64::new(i64::MIN),
             },
         );
         let keys = KernelKeys {
@@ -800,6 +829,17 @@ impl TrustedPath {
         if self.proposals.fetch_add(1, Ordering::Relaxed) % PURGE_EVERY == PURGE_EVERY - 1 {
             self.purge_expired();
         }
+        // D-03: an approval is judged at the durable clock (the spent store's mark, #42),
+        // never earlier. A mark that cannot be read makes every approval stale from then on
+        // (fail-closed, until a restart); the PEP refuses the call itself for that reason.
+        let durable = match self.spent.high_water() {
+            Ok(mark) => mark.map_or(now_ms(), |m| m.max(now_ms())),
+            Err(_) => i64::MAX,
+        };
+        self.minter
+            .policy()
+            .clock
+            .fetch_max(durable, Ordering::SeqCst);
         let payload = to_canon(args).map_err(|e| fail("malformed_action", e))?;
         let nonce = random16().map_err(|e| fail("no_randomness", e))?;
         let token = random16().map_err(|e| fail("no_randomness", e))?;
