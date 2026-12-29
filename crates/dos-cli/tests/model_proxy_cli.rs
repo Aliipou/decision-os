@@ -1,6 +1,6 @@
 //! `decision-os model-proxy` is in the binary: bad arguments are usage errors (exit 2), an
 //! https upstream is refused at start (no TLS client yet), and `--path` takes only
-//! `legacy` or `trusted`. Throwaway home only.
+//! `trusted` (D-01 removed `legacy`). Throwaway home only.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -81,4 +81,40 @@ fn mcp_proxy_path_takes_only_legacy_or_trusted() {
         "x",
     ]);
     assert_eq!(code, Some(2), "{err}");
+}
+
+/// D-01: the legacy path is removed, not hidden: `--path legacy` is a usage error (exit 2)
+/// that says why, on `mcp-proxy` and on `proxy`, and nothing is started.
+#[test]
+fn path_legacy_is_removed_d01() {
+    let h = home("legacy");
+    let key = h.join("k");
+    std::fs::write(&key, "11".repeat(32)).unwrap();
+    for args in [
+        vec![
+            "mcp-proxy",
+            "--home",
+            h.to_str().unwrap(),
+            "--path",
+            "legacy",
+            "--",
+            "x",
+        ],
+        vec![
+            "proxy",
+            "--key-file",
+            key.to_str().unwrap(),
+            "--audit",
+            h.join("a.jsonl").to_str().unwrap(),
+            "--path",
+            "legacy",
+            "--",
+            "x",
+        ],
+    ] {
+        let (code, err) = run(&args);
+        assert_eq!(code, Some(2), "{args:?}: {err}");
+        assert!(err.contains("legacy was removed"), "{args:?}: {err}");
+    }
+    assert!(!h.join("a.jsonl").exists(), "the proxy started");
 }
