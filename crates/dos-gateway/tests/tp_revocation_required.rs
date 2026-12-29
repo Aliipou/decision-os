@@ -45,7 +45,7 @@ fn open_with_store(root: &Path) -> Result<TrustedPath, String> {
     let audit = root.join("audit.jsonl");
     let sink = open_audit(&audit, &SECRET, Some(&root.join("audit.lock"))).unwrap();
     let kdir = kernel_dir(&audit);
-    let spent = SqliteSpentStore::open(&kdir.join("other.sqlite")).unwrap();
+    let spent = SqliteSpentStore::open(kdir.join("other.sqlite")).unwrap();
     TrustedPath::open_with_spent_store(&kdir, Box::new(spent), sink, "test", engine())
 }
 
