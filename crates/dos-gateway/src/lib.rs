@@ -74,24 +74,23 @@ impl GatewaySettings {
     }
 }
 
-/// Which path an allowed MCP call takes.
+/// Which path an allowed MCP call takes. Since D-01 (E33 flip, decided 2026-12-14 and
+/// 2026-12-29) there is one: the trusted path, the default everywhere. The legacy path that
+/// forwarded on the policy verdict alone is removed, not hidden behind a flag, so
+/// `--path legacy` is a usage error.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum GatePath {
-    /// The policy verdict alone, then forward. The default until the flip of
-    /// `design/trusted-path.md` (plan PR 13), which the owner decides (see `ESCALATION.md`).
-    #[default]
-    Legacy,
     /// Minter (asks the policy itself), kernel decision, then the PEP
-    /// (`trusted::TrustedPath`). Chosen with `--path trusted`.
+    /// (`trusted::TrustedPath`).
+    #[default]
     Trusted,
 }
 
 impl GatePath {
-    /// `trusted` or `legacy`; anything else is `None`.
+    /// `trusted`; anything else (including the removed `legacy`) is `None`.
     pub fn parse(s: &str) -> Option<GatePath> {
         match s {
             "trusted" => Some(GatePath::Trusted),
-            "legacy" => Some(GatePath::Legacy),
             _ => None,
         }
     }
@@ -166,14 +165,14 @@ fn trusted_path_of(
     trusted::TrustedPath::open(&trusted::kernel_dir(&s.audit), pep_sink, &s.client, engine)
 }
 
-/// Builds the proxy on the default path (see [`build_proxy_with`]).
+/// Builds the proxy on the default (trusted) path (see [`build_proxy_with`]).
 pub fn build_proxy(s: GatewaySettings) -> Result<Proxy, String> {
     build(s, GatePath::default(), None)
 }
 
-/// Builds the proxy: policy engine, signed audit, approvals, and on [`GatePath::Trusted`] the
-/// minter, kernel and PEP. `Err` (the log, the kernel key or the spent store cannot be
-/// opened) means no proxy, so nothing runs without them.
+/// Builds the proxy: policy engine, signed audit, approvals, and the minter, kernel and PEP
+/// of [`GatePath::Trusted`] (the only path, D-01). `Err` (the log, the kernel key or the
+/// spent store cannot be opened) means no proxy, so nothing runs without them.
 pub fn build_proxy_with(s: GatewaySettings, path: GatePath) -> Result<Proxy, String> {
     build(s, path, None)
 }
@@ -201,37 +200,26 @@ fn build(
 ) -> Result<Proxy, String> {
     let sink = open_audit(&s.audit, &s.secret, s.lock.as_deref())?;
     let (policy, ask_timeout) = engine_of(&s);
-    let (engine, mediator): (Arc<dyn DecisionEngine>, _) = match path {
-        GatePath::Legacy => (with_consent(&s, policy, consent), None),
-        GatePath::Trusted => {
-            // The minter is the one decision that counts on this path, so it asks the
-            // consent-wrapped engine: a call that needs consent is never signed without a
-            // valid consent record, and the use is spent there, once. The proxy's own
-            // pre-check asks the policy alone; if it also spent the use, a one-use consent
-            // would be gone before the minter asked.
-            let tp = trusted_path_of(&s, with_consent(&s, Arc::clone(&policy), consent))?;
-            // The minter accepts only approvals from this gateway's own store.
-            let tp = match &s.approvals {
-                Some(dir) => tp.with_approvals(dir, ask_timeout + trusted::APPROVAL_SLACK),
-                None => tp,
-            };
-            (policy, Some(tp))
-        }
+    let GatePath::Trusted = path;
+    // The minter is the one decision that counts on this path, so it asks the
+    // consent-wrapped engine: a call that needs consent is never signed without a
+    // valid consent record, and the use is spent there, once. The proxy's own
+    // pre-check asks the policy alone; if it also spent the use, a one-use consent
+    // would be gone before the minter asked.
+    let tp = trusted_path_of(&s, with_consent(&s, Arc::clone(&policy), consent))?;
+    // The minter accepts only approvals from this gateway's own store.
+    let tp = match &s.approvals {
+        Some(dir) => tp.with_approvals(dir, ask_timeout + trusted::APPROVAL_SLACK),
+        None => tp,
     };
-    let mut proxy = Proxy::new(engine, &s.server_name).with_audit(Arc::new(CoreAudit::new(sink)));
+    let engine: Arc<dyn DecisionEngine> = policy;
+    let mut proxy = Proxy::new(engine, &s.server_name)
+        .with_audit(Arc::new(CoreAudit::new(sink)))
+        .with_mediator(Arc::new(tp));
     if let Some(dir) = s.approvals {
-        let fa = FileApprovals::new(dir, ask_timeout);
-        // On the trusted path the minter checks the approved record, spends its id once and
-        // removes it; on the legacy path the proxy removes it as before.
-        let fa = if mediator.is_some() {
-            fa.keeping_approved()
-        } else {
-            fa
-        };
+        // The minter checks the approved record, spends its id once and removes it.
+        let fa = FileApprovals::new(dir, ask_timeout).keeping_approved();
         proxy = proxy.with_approvals(Arc::new(fa));
-    }
-    if let Some(m) = mediator {
-        proxy = proxy.with_mediator(Arc::new(m));
     }
     Ok(proxy)
 }

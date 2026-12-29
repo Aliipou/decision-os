@@ -1,6 +1,6 @@
 //! End to end through `build_proxy_with` and the fake MCP server: the trusted path (minter
-//! asks the policy, kernel signs, PEP spends, decision digest in the log) and the legacy path.
-//! Observe mode never forwards a call the policy denies or asks about, on either path.
+//! asks the policy, kernel signs, PEP spends, decision digest in the log), the only path since
+//! D-01. Observe mode never forwards a call the policy denies or asks about.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -219,11 +219,11 @@ fn trusted_path_allowed_runs_through_the_pep_denied_never_forwarded() {
     );
 }
 
+/// D-01 (E33 flip): the default path is the trusted one and the legacy path is gone.
+/// Supersedes `default_path_stays_legacy_until_the_flip` (ESCALATION.md, D-01 entry).
 #[test]
-fn default_path_stays_legacy_until_the_flip() {
-    // The parent plan (design/trusted-path.md, PR 13) flips the default; the existing
-    // wire.rs and dos-cli e2e.rs pin the legacy entries, so the flip is the owner's call.
-    let f = fx("legacy", POLICY);
+fn default_path_is_trusted_and_legacy_is_gone() {
+    let f = fx("default", POLICY);
     let replies = f.session(
         None,
         &[
@@ -236,24 +236,28 @@ fn default_path_stays_legacy_until_the_flip() {
     let log = f.audit();
     let mut k = kinds(&log);
     k.sort();
-    assert_eq!(k, ["ALLOW", "DENY"], "{log:?}");
-    let allowed = log.iter().find(|e| e["verdict"] == json!("ALLOW")).unwrap();
-    assert_eq!(allowed["executed"], json!(true));
-    assert_eq!(allowed["tool"], json!("fake/read_file"));
+    // The allowed call ran through the PEP (signed decision, intent, outcome); no legacy
+    // `ALLOW` entry exists.
+    assert_eq!(k, ["DENY", "intent", "outcome"], "{log:?}");
+    let intent = log.iter().find(|e| e["kind"] == json!("intent")).unwrap();
+    assert_eq!(intent["tool"], json!("fake/read_file"));
+    assert_eq!(intent["decision_digest"].as_str().map(str::len), Some(64));
     assert!(
-        !f.home.0.join("kernel").exists(),
-        "legacy path opens no kernel"
+        log.iter()
+            .all(|e| e["verdict"] != json!("ALLOW") || e["kind"] == json!("intent"))
     );
-    assert_eq!(GatePath::default(), GatePath::Legacy);
+    assert!(f.home.0.join("kernel").join("kernel.key").is_file());
+    assert_eq!(GatePath::default(), GatePath::Trusted);
     assert_eq!(GatePath::parse("trusted"), Some(GatePath::Trusted));
-    assert_eq!(GatePath::parse("legacy"), Some(GatePath::Legacy));
-    assert_eq!(GatePath::parse("Legacy"), None);
+    assert_eq!(GatePath::parse("legacy"), None);
+    assert_eq!(GatePath::parse("Trusted"), None);
 }
 
 #[test]
 fn observe_mode_never_forwards_a_denied_or_asked_call_on_either_path() {
     let policy = "mode = \"observe\"\nask_timeout_seconds = 1\n\n[[rule]]\ntool = \"delete_everything\"\ndecision = \"deny\"\n\n[[rule]]\ntool = \"write_file\"\ndecision = \"ask\"\n";
-    for path in [GatePath::Trusted, GatePath::Legacy] {
+    // D-01: the legacy path is removed; the trusted path is the only one left to check.
+    for path in [GatePath::Trusted] {
         let f = fx(&format!("observe-{path:?}"), policy);
         let replies = f.session(
             Some(path),
@@ -289,6 +293,6 @@ fn an_unusable_spent_store_starts_no_trusted_proxy() {
     let kdir: &Path = &f.home.0.join("kernel");
     std::fs::create_dir_all(kdir.join("spent.sqlite")).unwrap(); // a directory, not a db
     assert!(build_proxy_with(f.settings(), GatePath::Trusted).is_err());
-    // The legacy path does not need it.
-    assert!(build_proxy(f.settings()).is_ok());
+    // D-01: the default path is the trusted one, so it needs the store too.
+    assert!(build_proxy(f.settings()).is_err());
 }

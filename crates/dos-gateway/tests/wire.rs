@@ -1,5 +1,5 @@
-//! End to end: `build_proxy` (the real policy engine, file approvals, learned choices and the
-//! signed audit log) in front of the fake MCP server of `dos-exec`. A denied call never
+//! End to end: `build_proxy` (the trusted path since D-01: the real policy engine, file
+//! approvals, learned choices, kernel, PEP and the signed audit log) in front of the fake MCP server of `dos-exec`. A denied call never
 //! reaches the upstream, and every decision is in the audit log. Design: `design/exec-wire.md`.
 #![allow(
     clippy::unwrap_used,
@@ -173,6 +173,23 @@ fn reply(replies: &[Value], id: i64) -> &Value {
         .unwrap_or_else(|| panic!("no reply for {id}: {replies:?}"))
 }
 
+/// D-01: an allowed call runs only through the PEP, which writes an `intent` (verdict ALLOW,
+/// the signed decision's digest) and an `outcome` that points back at it. True if `tool`
+/// ran that way. (The legacy single `ALLOW, executed: true` entry no longer exists.)
+fn ran_through_pep(audit: &[Value], tool: &str) -> bool {
+    audit.iter().any(|i| {
+        i["kind"] == json!("intent")
+            && i["tool"] == json!(tool)
+            && i["verdict"] == json!("ALLOW")
+            && i["decision_digest"].as_str().map(str::len) == Some(64)
+            && audit.iter().any(|o| {
+                o["kind"] == json!("outcome")
+                    && o["intent_hash"] == i["entry_hash"]
+                    && o["executed"] == json!(true)
+            })
+    })
+}
+
 fn blocked(v: &Value) -> bool {
     v.get("error").is_some() || v["result"]["isError"] == json!(true)
 }
@@ -203,15 +220,15 @@ fn denied_never_reaches_upstream_allowed_does_and_every_decision_is_audited() {
         "{served}"
     );
     let audit = f.audit();
-    assert_eq!(audit.len(), 3, "{audit:?}");
+    // Two policy refusals, and the PEP's intent and outcome for the allowed call (D-01).
+    assert_eq!(audit.len(), 4, "{audit:?}");
     let find = |t: &str| {
         audit
             .iter()
             .find(|e| e["tool"] == json!(format!("fake/{t}")))
             .unwrap_or_else(|| panic!("{t} not audited: {audit:?}"))
     };
-    assert_eq!(find("read_file")["verdict"], "ALLOW");
-    assert_eq!(find("read_file")["executed"], true);
+    assert!(ran_through_pep(&audit, "fake/read_file"), "{audit:?}");
     assert_eq!(find("delete_everything")["verdict"], "DENY");
     assert_eq!(find("delete_everything")["executed"], false);
     assert!(
@@ -221,7 +238,7 @@ fn denied_never_reaches_upstream_allowed_does_and_every_decision_is_audited() {
             .contains("never")
     );
     assert_eq!(find("write_file")["verdict"], "DENY");
-    assert_eq!(f.assert_audit_verifies(), 3);
+    assert_eq!(f.assert_audit_verifies(), 4);
 }
 
 #[test]
@@ -292,9 +309,13 @@ fn a_learned_choice_applies_and_a_policy_deny_still_wins() {
     );
     assert!(!blocked(reply(&replies, 2)), "{replies:?}");
     assert!(f.served().contains("one"));
-    let last = f.audit().pop().unwrap();
-    assert_eq!(last["verdict"], "ALLOW");
-    assert!(last["reason"].as_str().unwrap().contains("always allow"));
+    // Without the learned allow this Ask would time out unanswered; it ran through the PEP.
+    // (The PEP's intent records the signed decision, not the policy's reason text.)
+    assert!(
+        ran_through_pep(&f.audit(), "fake/write_file"),
+        "{:?}",
+        f.audit()
+    );
     // A deny rule in the policy beats the remembered allow.
     std::fs::write(
         f.home.policy(),
@@ -354,7 +375,11 @@ fn ask_approved_runs_once_and_denied_is_refused() {
     );
     assert!(!blocked(reply(&replies, 2)), "{replies:?}");
     assert!(f.served().contains("yes"));
-    assert_eq!(f.audit().pop().unwrap()["verdict"], "ALLOW");
+    assert!(
+        ran_through_pep(&f.audit(), "fake/write_file"),
+        "{:?}",
+        f.audit()
+    );
     // The approval was single use: the same call asks again, and "deny" refuses it.
     let replies = f.session(
         f.settings(),

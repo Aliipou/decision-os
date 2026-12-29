@@ -8,8 +8,8 @@
 )]
 
 use dos_exec::{
-    AuditEvent, AuditSink, CallRequest, DecisionEngine, EngineError, MemoryApprovals, Proxy,
-    StaticVerdict, Verdict,
+    AuditEvent, AuditSink, CallRequest, DecisionEngine, EngineError, Forward, MediationRefusal,
+    Mediator, MemoryApprovals, Proxy, StaticVerdict, Verdict,
 };
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
@@ -98,6 +98,35 @@ impl AuditSink for Audit {
     }
 }
 
+/// A stand-in for the trusted path's PEP. Since D-01 the proxy forwards an allowed call
+/// only through a mediator, so these tests wire one: it records the ALLOW entry before the
+/// effect (a failed write refuses), then forwards the client's arguments once.
+struct Pep(Arc<Audit>);
+
+impl Mediator for Pep {
+    fn mediate(
+        &self,
+        req: &CallRequest,
+        forward: &mut Forward<'_>,
+    ) -> Result<Value, MediationRefusal> {
+        self.0
+            .record(&AuditEvent {
+                tool: format!("{}/{}", req.server, req.tool),
+                verdict: "ALLOW",
+                reason: "pep".into(),
+                executed: true,
+            })
+            .map_err(|e| MediationRefusal::Denied {
+                code: "audit_unavailable".into(),
+                message: format!("audit write failed (fail-closed): {e}"),
+            })?;
+        forward(&req.arguments).map_err(|e| MediationRefusal::Indeterminate {
+            code: "effect_failed".into(),
+            message: e,
+        })
+    }
+}
+
 struct Client {
     w: Option<std::io::PipeWriter>,
     q: Receiver<Value>,
@@ -144,7 +173,9 @@ impl Client {
             fail: o.audit_fails,
             ..Default::default()
         });
-        let mut proxy = Proxy::new(engine.clone(), "fs").with_audit(audit.clone());
+        let mut proxy = Proxy::new(engine.clone(), "fs")
+            .with_audit(audit.clone())
+            .with_mediator(Arc::new(Pep(audit.clone())));
         if let Some(a) = o.approvals {
             proxy = proxy.with_approvals(a);
         }
@@ -586,7 +617,9 @@ fn audit_failure_refuses_before_the_effect() {
         ..Default::default()
     });
     let r = c.call("read_file", json!({"path": "/tmp/a"}));
-    assert!(is_error(&r) && text(&r).contains("audit"), "{r}");
+    // D-01: the intent record is the enforcement point's, so its refusal is a JSON-RPC error.
+    let msg = r["error"]["message"].as_str().unwrap_or("");
+    assert!(msg.contains("audit"), "{r}");
     assert!(c.upstream_calls().is_empty());
 }
 

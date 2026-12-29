@@ -8,8 +8,8 @@
 )]
 
 use dos_exec::{
-    ApprovalOutcome, Approvals, CallRequest, CancelToken, DecisionEngine, EngineError, Proxy,
-    StaticVerdict, Verdict,
+    ApprovalOutcome, Approvals, CallRequest, CancelToken, DecisionEngine, EngineError, Forward,
+    MediationRefusal, Mediator, Proxy, StaticVerdict, Verdict,
 };
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
@@ -41,6 +41,17 @@ impl DecisionEngine for E {
         false
     }
 }
+/// Since D-01 an allowed call is forwarded only through a mediator (the PEP); this one
+/// forwards the client's arguments once.
+struct Pass;
+impl Mediator for Pass {
+    fn mediate(&self, r: &CallRequest, f: &mut Forward<'_>) -> Result<Value, MediationRefusal> {
+        f(&r.arguments).map_err(|e| MediationRefusal::Indeterminate {
+            code: "effect_failed".into(),
+            message: e,
+        })
+    }
+}
 struct Hang;
 impl Approvals for Hang {
     fn wait(&self, _: &CallRequest, _: &str, _: &str, c: &CancelToken) -> ApprovalOutcome {
@@ -56,6 +67,7 @@ impl Approvals for Hang {
 fn asks_over_the_bound_are_denied_and_allowed_calls_still_run() {
     let proxy = Proxy::new(Arc::new(E), "fs")
         .with_approvals(Arc::new(Hang))
+        .with_mediator(Arc::new(Pass))
         .with_max_pending_asks(3);
     let argv = vec![env!("CARGO_BIN_EXE_dos-exec-fake-mcp").to_owned()];
     let (in_r, mut in_w) = std::io::pipe().unwrap();

@@ -42,7 +42,7 @@ use home::{Home, create_new_file, default_home, ensure_key, new_secret_hex, read
 
 pub(crate) fn usage() -> ExitCode {
     eprintln!(
-        "usage:\n  decision-os install|uninstall|status [--client <id>]... [--project <dir>] [--home <dir>] [--dry-run] [--force-jsonc]\n  decision-os mcp-proxy --home <dir> --client <id> --server <name> [--path legacy|trusted] -- <server command...>\n  decision-os model-proxy --upstream http://<host:port>[/base] [--home <dir>] [--client <id>] [--port <n>]\n  decision-os proxy --key-file <f> [--policy <toml>] [--audit <log>] [--client <name>] [--server-name <name>] -- <server command...>\n  decision-os keygen <key-file>\n  decision-os approvals [--home <dir>] | approve|deny <id> [--always] [--home <dir>]\n  decision-os ui [--home <dir>] [--port <n>]\n  decision-os audit verify <log> --key <pubkey-hex>... [--anchor-file <p>] [--python-compat] [--no-anchor]"
+        "usage:\n  decision-os install|uninstall|status [--client <id>]... [--project <dir>] [--home <dir>] [--dry-run] [--force-jsonc]\n  decision-os mcp-proxy --home <dir> --client <id> --server <name> [--path trusted] -- <server command...>\n  decision-os model-proxy --upstream http://<host:port>[/base] [--home <dir>] [--client <id>] [--port <n>]\n  decision-os proxy --key-file <f> [--policy <toml>] [--audit <log>] [--client <name>] [--server-name <name>] -- <server command...>\n  decision-os keygen <key-file>\n  decision-os approvals [--home <dir>] | approve|deny <id> [--always] [--home <dir>]\n  decision-os ui [--home <dir>] [--port <n>]\n  decision-os audit verify <log> --key <pubkey-hex>... [--anchor-file <p>] [--python-compat] [--no-anchor]"
     );
     ExitCode::from(2)
 }
@@ -105,10 +105,18 @@ fn keygen(path: &Path) -> ExitCode {
     }
 }
 
-/// `--path trusted|legacy` (default legacy until the flip). `None`: an unknown value (a usage error).
+/// `--path trusted`, the default (D-01). `None`: any other value, a usage error. The legacy
+/// path (policy verdict alone, no PEP) is removed, so `--path legacy` says so and refuses.
 fn gate_path(flags: &[(String, String)]) -> Option<GatePath> {
     match flag(flags, "--path") {
         None => Some(GatePath::default()),
+        Some("legacy") => {
+            eprintln!(
+                "decision-os: --path legacy was removed (D-01): every call runs through the \
+                 trusted path (kernel decision and PEP)"
+            );
+            None
+        }
         Some(p) => GatePath::parse(p),
     }
 }

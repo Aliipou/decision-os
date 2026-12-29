@@ -620,3 +620,33 @@ holds the bucket is still an escape. Design: `design/audit-s3-anchor.md` (an `S3
 `dos_audit::Anchor`, entries plus signed heads, put-only role, MinIO object-lock test in CI as
 a stand-in, real AWS as a manual owner step). Not implemented yet; condition (b) of E-GU-1
 item 5 stays OPEN until it is implemented and the release-gate test passes.
+## D-01 (d01/trusted-default, 2026-12-29): E33 flip done; tests the decision supersedes
+
+Decision D-01 (DECISIONS-2026-12-29, lead under owner mandate; E33 option 1 approved
+2026-12-14) makes the trusted path the only MCP path and removes the legacy `release()` tail
+that forwarded on the policy verdict alone (L4-PROXY-BYPASS). `GatePath` has one variant,
+`Trusted` (the default); `--path legacy` is a usage error that says it was removed; a
+`dos_exec::Proxy` without a mediator refuses every allowed call (`NO_PEP`). Tests changed
+because they pinned the removed behaviour (none deleted without a replacement):
+
+1. `crates/dos-gateway/tests/trusted_wire.rs`: `default_path_stays_legacy_until_the_flip`
+   is replaced by `default_path_is_trusted_and_legacy_is_gone`; the observe-mode loop runs
+   on `Trusted` only; `an_unusable_spent_store_starts_no_trusted_proxy` now expects
+   `build_proxy` (default path) to fail too.
+2. `crates/dos-gateway/tests/wire.rs` and `crates/dos-cli/tests/e2e.rs` (the two files E33
+   named): an allowed call is asserted as a PEP `intent` (verdict ALLOW, 64-hex decision
+   digest) plus an executed `outcome` pointing at it, instead of one legacy
+   `ALLOW, executed: true` entry; entry counts grow by one per allowed call. The three
+   assertions on the legacy entry's `reason` text ("approved", "always allow") are dropped:
+   the PEP intent records the signed decision, not the policy's reason string. Each such
+   test still proves the same thing by outcome (the call would otherwise be refused).
+3. `crates/dos-exec/tests/proxy.rs` and `asks.rs`: the proxy now forwards only through a
+   mediator, so they wire a test PEP (`Pep`, `Pass`) that audits then forwards once.
+   `audit_failure_refuses_before_the_effect` now reads the refusal as a JSON-RPC error (the
+   intent record belongs to the enforcement point).
+
+New red-team tests (fail on the base 6a0bbc4): `dos-exec/tests/redteam_no_pep.rs`,
+`dos-gateway/tests/redteam_d01_no_bypass.rs`, and `path_legacy_is_removed_d01` in
+`dos-cli/tests/model_proxy_cli.rs`. Open PRs #37 (task/os-boundary) and #57
+(task/keyd-split) carry the base versions of `dos-gateway/src/lib.rs`, `dos-cli/src/lib.rs`
+and `trusted_wire.rs`, so whichever merges second resolves a small conflict there.
