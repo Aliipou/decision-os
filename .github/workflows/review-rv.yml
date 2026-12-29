@@ -1,0 +1,17 @@
+name: review-rv
+on:
+  push:
+    branches: ["review/rv67"]
+permissions:
+  contents: read
+jobs:
+  rv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup show active-toolchain || rustup toolchain install
+      - name: late PUT probe
+        run: cargo test --locked -p dos-audit --test rv67
+      - name: environment probe
+        if: always()
+        run: cargo test --locked -p dos-audit --test rv67_env
