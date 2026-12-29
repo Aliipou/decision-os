@@ -257,7 +257,8 @@ fn default_path_is_trusted_and_legacy_is_gone() {
 fn observe_mode_never_forwards_a_denied_or_asked_call_on_either_path() {
     let policy = "mode = \"observe\"\nask_timeout_seconds = 1\n\n[[rule]]\ntool = \"delete_everything\"\ndecision = \"deny\"\n\n[[rule]]\ntool = \"write_file\"\ndecision = \"ask\"\n";
     // D-01: the legacy path is removed; the trusted path is the only one left to check.
-    for path in [GatePath::Trusted] {
+    {
+        let path = GatePath::Trusted;
         let f = fx(&format!("observe-{path:?}"), policy);
         let replies = f.session(
             Some(path),

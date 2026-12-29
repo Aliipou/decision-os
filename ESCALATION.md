@@ -644,6 +644,9 @@ because they pinned the removed behaviour (none deleted without a replacement):
    mediator, so they wire a test PEP (`Pep`, `Pass`) that audits then forwards once.
    `audit_failure_refuses_before_the_effect` now reads the refusal as a JSON-RPC error (the
    intent record belongs to the enforcement point).
+4. `crates/dos-cli/tests/e2e.rs::a_planted_approval_does_not_pre_approve_a_call`: its wait
+   for the first Ask grows from 3 s to 15 s, because the trusted path starts the kernel
+   first (Windows CI run 52449787652 timed out at 3 s). The assertions are unchanged.
 
 New red-team tests (fail on the base 6a0bbc4): `dos-exec/tests/redteam_no_pep.rs`,
 `dos-gateway/tests/redteam_d01_no_bypass.rs`, and `path_legacy_is_removed_d01` in

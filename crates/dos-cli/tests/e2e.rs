@@ -588,7 +588,9 @@ fn a_planted_approval_does_not_pre_approve_a_call() {
         writeln!(si, r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"write_file","arguments":{{"path":"/tmp/x","content":"hi"}}}}}}"#).unwrap();
         si.flush().unwrap();
         let mut id = None;
-        for _ in 0..100 {
+        // D-01: the trusted path starts the kernel first (on Windows the key's owner-only ACL
+        // is set by spawning PowerShell), so the first Ask can take longer than 3 s to appear.
+        for _ in 0..500 {
             let o = Command::new(BIN)
                 .arg("approvals")
                 .arg("--home")
