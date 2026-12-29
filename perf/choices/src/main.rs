@@ -402,6 +402,7 @@ fn stores() {
     }
 
     // redb (Durability::Immediate default): per-op commit and group commit
+    use redb::ReadableTable as _;
     const T: redb::TableDefinition<&str, i64> = redb::TableDefinition::new("spent");
     for group in [1usize, GROUP] {
         let d = fresh(&base, &format!("redb-{group}"));
