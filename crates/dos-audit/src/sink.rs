@@ -38,13 +38,22 @@ pub struct FileSink {
     state: Mutex<()>,
     /// Set when a failed append could not be rolled back: the log may hold an entry whose
     /// append reported Err, so every later append refuses (fail closed) instead of
-    /// writing a second copy (A-ROLLBACK). The durable form is the marker file
+    /// writing a second copy (A-ROLLBACK). Sticky for the life of the process, as is the
+    /// process-wide `POISONED_LOGS` entry; the durable form is the marker file
     /// ([`FileSink::poison_path`]), which every sink of this log checks under the lock.
     poisoned: AtomicBool,
+    /// This log's identity in `POISONED_LOGS`: its canonical path (or the given path if
+    /// that cannot be resolved).
+    log_id: PathBuf,
 }
 
 /// Suffix of the poison marker next to the log (`<log>.poisoned`).
 pub const POISON_SUFFIX: &str = ".poisoned";
+
+/// Logs a sink in this process saw poisoned (RV45-2). Every sink of such a log opened in
+/// this process refuses, also when the marker could not be written or was deleted: only a
+/// restart clears it, after the owner has inspected the log and deleted the marker.
+static POISONED_LOGS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     let mut s = path.as_os_str().to_os_string();
@@ -98,6 +107,7 @@ impl FileSink {
             .append(true)
             .open(&path)
             .map_err(|_| StoreError::Unavailable)?;
+        let log_id = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
         Ok(FileSink {
             lock_path: path.with_extension("lock"),
             path,
@@ -106,21 +116,49 @@ impl FileSink {
             adopt_unanchored: false,
             state: Mutex::new(()),
             poisoned: AtomicBool::new(false),
+            log_id,
         })
     }
 
-    /// True once a failed append could not be rolled back, by this sink or by any other
-    /// sink or process on the same log (the marker file exists, or cannot be checked).
-    /// A poisoned log refuses every append, also after a reopen or restart (RV45-1).
+    /// True once a failed append could not be rolled back, by this sink, by another sink
+    /// of the same log in this process, or by any sink or process before (the marker file
+    /// exists, or cannot be checked). A poisoned log refuses every append, also after a
+    /// reopen or restart (RV45-1).
     ///
-    /// Recovery is an owner action, never automatic: the log may hold an entry whose
-    /// append reported Err (its `seq` and `entry_hash` are in the marker). Verify the log
-    /// (`dos-audit verify`), decide whether that entry stands (it is signed and chained;
-    /// the caller was told it failed, so its effect or refusal may also have been recorded
-    /// again elsewhere), then delete the marker file ([`FileSink::poison_path`]). Appends
-    /// resume after it is gone. Never delete it to "retry": a retry would duplicate.
+    /// Recovery is an owner action, never automatic, and needs a restart: the log may hold
+    /// an entry whose append reported Err (its `seq` and `entry_hash` are in the marker).
+    /// 1. Stop every process that has the log open (or let them keep refusing).
+    /// 2. Verify the log (`dos-audit verify`) and decide whether that entry stands (it is
+    ///    signed and chained; the caller was told it failed, so it may have retried).
+    /// 3. Delete the marker file ([`FileSink::poison_path`]).
+    /// 4. Restart. Appends resume only in a process that did not see the failure: a sink
+    ///    that saw it, and every sink of that log opened later in the same process, stay
+    ///    poisoned for the life of the process (RV45-2), because a process whose rollback
+    ///    failed must not trust that log again without re-reading and verifying it.
+    ///
+    /// Never delete the marker to "retry": a retry would duplicate the entry.
     pub fn is_poisoned(&self) -> bool {
-        self.poisoned.load(Ordering::SeqCst) || !matches!(self.marker_absent(), Ok(true))
+        self.poisoned_here() || !matches!(self.marker_absent(), Ok(true))
+    }
+
+    /// This sink, or another sink of the same log in this process, saw a failed rollback.
+    /// An unreadable registry counts as poisoned (fail closed).
+    fn poisoned_here(&self) -> bool {
+        self.poisoned.load(Ordering::SeqCst)
+            || match POISONED_LOGS.lock() {
+                Ok(logs) => logs.contains(&self.log_id),
+                Err(_) => true,
+            }
+    }
+
+    /// Marks this log poisoned for this sink and for every sink of it in this process.
+    fn poison(&self) {
+        self.poisoned.store(true, Ordering::SeqCst);
+        if let Ok(mut logs) = POISONED_LOGS.lock()
+            && !logs.contains(&self.log_id)
+        {
+            logs.push(self.log_id.clone());
+        }
     }
 
     /// The poison marker of this log: `<log>.poisoned`.
@@ -137,8 +175,9 @@ impl FileSink {
         }
     }
 
-    /// Writes and syncs the marker (and, on Unix, its directory) before the failed append
-    /// returns, so a reopened sink or another process refuses too.
+    /// Writes and syncs the marker (and, on Unix, its directory). Called before the
+    /// rollback is tried, so no crash between a failed rollback and the marker can leave
+    /// the possibly-present entry without a durable poison.
     fn write_marker(&self, receipt: &AuditReceipt, len: u64) -> std::io::Result<()> {
         #[cfg(test)]
         if seam::FAIL_MARKER.with(std::cell::Cell::get) {
@@ -151,9 +190,10 @@ impl FileSink {
             .write(true)
             .open(&path)?;
         let body = format!(
-            "A-ROLLBACK: an append reported Err but its rollback failed; the log may hold \
-             this entry.\nseq={}\nentry_hash={}\nlog_len_before={len}\nRecovery: verify the \
-             log, decide whether this entry stands, then delete this file.\n",
+            "A-ROLLBACK: an append failed and its rollback failed or did not finish; the log \
+             may hold this entry.\nseq={}\nentry_hash={}\nlog_len_before={len}\nRecovery: \
+             stop the processes using the log, verify it, decide whether this entry stands, \
+             delete this file, then restart.\n",
             receipt.seq, receipt.entry_hash
         );
         f.write_all(body.as_bytes())?;
@@ -367,7 +407,7 @@ impl FileSink {
             use std::io::{Seek as _, SeekFrom};
             // Under the cross-process lock: a marker written by another sink or process
             // (or before a restart) refuses here, as does an unreadable marker state.
-            if self.poisoned.load(Ordering::SeqCst) || !self.marker_absent()? {
+            if self.poisoned_here() || !self.marker_absent()? {
                 return Err(StoreError::Unavailable);
             }
             // Not opened in append mode: a failed append is rolled back with `set_len`.
@@ -402,21 +442,39 @@ impl FileSink {
                 Ok(())
             })();
             if let Err(e) = written {
-                // Err must mean "no entry": take back what was written. If that fails the
-                // entry may stay in the log, so refuse every later append (fail closed).
-                // The poison is made durable before returning (RV45-1): a reopened sink
-                // or another process must refuse too, not append the retry as a second
-                // entry. If even the marker cannot be written the in-memory poison still
-                // holds for this sink; nothing further can be done here.
+                // Err must mean "no entry": take back what was written. The durable poison
+                // is written FIRST (RV45-1/2): a crash before or during the rollback then
+                // leaves the marker, so a restarted or other process refuses instead of
+                // appending the retry as a second entry. A rollback that works removes it.
+                let marked = self.write_marker(&receipt, len).is_ok();
+                #[cfg(test)]
+                if seam::CRASH_BEFORE_ROLLBACK.with(std::cell::Cell::get) {
+                    return Err(e); // emulates a process that dies here
+                }
                 if rollback(&f, len).is_err() {
-                    self.poisoned.store(true, Ordering::SeqCst);
-                    let _ = self.write_marker(&receipt, len);
+                    // The entry may stay in the log: refuse every later append through
+                    // this log in this process (also if the marker could not be written).
+                    self.poison();
+                } else if marked {
+                    // Clean: no entry. If the marker cannot be removed it stays, and the
+                    // log refuses until the owner clears it (fail closed, never a duplicate).
+                    let _ = remove_marker(&self.poison_path());
                 }
                 return Err(e);
             }
             Ok(receipt)
         })
     }
+}
+
+/// Removes the marker after a rollback that worked, durably on Unix (directory sync).
+fn remove_marker(path: &Path) -> std::io::Result<()> {
+    fs::remove_file(path)?;
+    #[cfg(unix)]
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        File::open(dir)?.sync_all()?;
+    }
+    Ok(())
 }
 
 /// Truncates a failed append back to `len` and makes that durable.
@@ -436,6 +494,16 @@ mod seam {
         pub(super) static FAIL_ROLLBACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         /// Test-only fault injection: writing the poison marker fails.
         pub(super) static FAIL_MARKER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// Test-only: the append returns right after the marker, before the rollback and
+        /// without touching any in-memory state (a process that dies at that point).
+        pub(super) static CRASH_BEFORE_ROLLBACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// Test-only: what a restart does to this process's memory of one poisoned log.
+    pub(super) fn forget_poisoned_log(sink: &super::FileSink) {
+        if let Ok(mut logs) = super::POISONED_LOGS.lock() {
+            logs.retain(|l| *l != sink.log_id);
+        }
     }
 }
 
@@ -630,7 +698,8 @@ mod rollback_tests {
 
     /// RV45-1: the poison is durable. A second sink on the same log (a reopen, a restart,
     /// another process) refuses the retry; the marker names the possibly-present entry;
-    /// after the owner deletes the marker, appends continue the chain.
+    /// after the owner deletes the marker AND the process restarts, appends continue the
+    /// chain (RV45-2: deleting the marker alone does not resume this process).
     #[test]
     fn poison_survives_a_reopen_until_the_owner_clears_it() {
         let (path, fail, sink) = poisoned_log("poison-durable");
@@ -652,12 +721,27 @@ mod rollback_tests {
         assert_eq!(reopened.append(ENTRY), Err(StoreError::Unavailable));
         assert_eq!(lines(&path), 1, "reopened sink wrote a duplicate");
 
-        // Owner recovery: inspect, then delete the marker; appends resume on the chain.
+        // Owner recovery: inspect, delete the marker. This process saw the failure, so it
+        // keeps refusing until it restarts.
         fs::remove_file(&marker).unwrap();
-        assert!(!reopened.is_poisoned());
-        let r = reopened.append(br#"{"kind":"outcome","ran":true,"tok":"t2"}"#);
+        assert!(
+            reopened.is_poisoned(),
+            "same process resumed without a restart"
+        );
+        assert_eq!(reopened.append(ENTRY), Err(StoreError::Unavailable));
+        // Restart: a new process has no memory of the failure.
+        seam::forget_poisoned_log(&reopened);
+        drop(reopened);
+        let restarted = FileSink::open_with_anchor(
+            &path,
+            &[9u8; 32],
+            Some(Box::new(FlakyAnchor(fail.clone()))),
+        )
+        .unwrap();
+        assert!(!restarted.is_poisoned());
+        let r = restarted.append(br#"{"kind":"outcome","ran":true,"tok":"t2"}"#);
         let n = lines(&path);
-        let ok = reopened.verify_own(None);
+        let ok = restarted.verify_own(None);
         let _ = fs::remove_dir_all(path.parent().unwrap());
         assert_eq!(r.map(|x| x.seq), Ok(1));
         assert_eq!(n, 2);
@@ -750,5 +834,96 @@ mod rollback_tests {
         assert_eq!(retry, Err(StoreError::Unavailable), "second sink appended");
         assert!(poisoned);
         assert_eq!(n, 1, "the retry was written as a second entry");
+    }
+
+    /// RV45-2, corrected contract: the sink that saw the failed rollback stays poisoned
+    /// after the owner deletes the marker (it must not trust the log again without a
+    /// restart, which re-reads and verifies it); after the restart appends resume.
+    #[test]
+    fn the_running_sink_stays_poisoned_after_the_marker_is_deleted() {
+        let (path, fail, sink) = poisoned_log("poison-running");
+        fs::remove_file(sink.poison_path()).unwrap();
+        assert!(sink.is_poisoned(), "running sink trusted the log again");
+        assert_eq!(sink.append(ENTRY), Err(StoreError::Unavailable));
+        assert_eq!(lines(&path), 1);
+        seam::forget_poisoned_log(&sink);
+        drop(sink);
+        let restarted = FileSink::open_with_anchor(
+            &path,
+            &[9u8; 32],
+            Some(Box::new(FlakyAnchor(fail.clone()))),
+        )
+        .unwrap();
+        let r = restarted.append(br#"{"kind":"outcome","ran":true,"tok":"t2"}"#);
+        let n = lines(&path);
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+        assert_eq!(r.map(|x| x.seq), Ok(1));
+        assert_eq!(n, 2);
+    }
+
+    /// RV45-2 (reviewer's unproven point, crash window): the process dies after the entry
+    /// landed and before the rollback. The marker is written before the rollback, so the
+    /// restarted process refuses the retry instead of writing a second entry.
+    #[test]
+    fn a_crash_before_the_rollback_leaves_a_durable_poison() {
+        let dir =
+            std::env::temp_dir().join(format!("dos-audit-poison-crash-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("audit.log");
+        let fail = Arc::new(AtomicBool::new(true));
+        let sink = FileSink::open_with_anchor(
+            &path,
+            &[9u8; 32],
+            Some(Box::new(FlakyAnchor(fail.clone()))),
+        )
+        .unwrap();
+        seam::CRASH_BEFORE_ROLLBACK.with(|c| c.set(true));
+        let first = sink.append(ENTRY);
+        seam::CRASH_BEFORE_ROLLBACK.with(|c| c.set(false));
+        drop(sink); // the process is gone; nothing in memory survives
+        fail.store(false, Ordering::SeqCst);
+        let restarted = FileSink::open_with_anchor(
+            &path,
+            &[9u8; 32],
+            Some(Box::new(FlakyAnchor(fail.clone()))),
+        )
+        .unwrap();
+        let poisoned = restarted.is_poisoned();
+        let retry = restarted.append(ENTRY);
+        let n = lines(&path);
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(first, Err(StoreError::Unavailable));
+        assert!(
+            poisoned,
+            "no durable poison after a crash before the rollback"
+        );
+        assert_eq!(retry, Err(StoreError::Unavailable));
+        assert_eq!(n, 1, "the retry was written as a second entry");
+    }
+
+    /// The marker written before the rollback is removed when the rollback works: a clean
+    /// failure leaves neither an entry nor a poison.
+    #[test]
+    fn a_rollback_that_works_removes_the_marker() {
+        let dir =
+            std::env::temp_dir().join(format!("dos-audit-poison-clean-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("audit.log");
+        let fail = Arc::new(AtomicBool::new(true));
+        let sink = FileSink::open_with_anchor(
+            &path,
+            &[9u8; 32],
+            Some(Box::new(FlakyAnchor(fail.clone()))),
+        )
+        .unwrap();
+        let first = sink.append(ENTRY);
+        let marker = sink.poison_path().exists();
+        let poisoned = sink.is_poisoned();
+        let n = lines(&path);
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(first, Err(StoreError::Unavailable));
+        assert!(!marker, "marker left after a clean rollback");
+        assert!(!poisoned);
+        assert_eq!(n, 0);
     }
 }
