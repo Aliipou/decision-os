@@ -2,9 +2,11 @@
 # UNTESTED on Linux in this slice: written from the dos-gate hardening of branch
 # task/gate-user (deploy/systemd/dos-gate@.service, docs/gate-setup.md). Run it there first.
 #
-# One long-running instance per upstream MCP server. It holds the decision key, the audit key,
-# the spent store and the upstream's credential; the agent's relay reaches it only through
-# /run/dos-keyd/keyd.sock (directory dos-gate:dos-agent 0750, socket 0666 inside it).
+# One long-running instance per upstream MCP server. Decision D-05: it decides, signs and
+# spends; it holds the decision key, its audit key and the spent store, and no upstream and no
+# credential (those are in dos-executor.service). The relay (user dos-agent) and the executor
+# (user dos-exec, supplementary group dos-agent) reach it only through /run/dos-keyd/keyd.sock
+# (directory dos-gate:dos-agent 0750, socket 0666 inside it).
 
 [Unit]
 Description=Decision OS keyd (trusted process)
@@ -14,12 +16,11 @@ Type=simple
 User=dos-gate
 Group=dos-gate
 ExecStartPre=+/bin/chgrp dos-agent /run/dos-keyd
-ExecStart=/usr/local/bin/dos-keyd serve --home /var/lib/dos-keyd --policy /etc/dos-keyd/policy.toml --client agent --server cloud --unix /run/dos-keyd/keyd.sock --mode 0666 --irreversible delete_file -- /usr/local/lib/dos-gate/mcp-server
+ExecStart=/usr/local/bin/dos-keyd serve --home /var/lib/dos-keyd --policy /etc/dos-keyd/policy.toml --tools /etc/dos-keyd/tools.json --client agent --server cloud --unix /run/dos-keyd/keyd.sock --mode 0666 --irreversible delete_file
 StandardError=journal
 Environment=HOME=/var/lib/dos-keyd
 RuntimeDirectory=dos-keyd
 RuntimeDirectoryMode=0750
-LoadCredential=cloud-token:/etc/dos-gate/cloud.token
 StateDirectory=dos-keyd
 StateDirectoryMode=0700
 ReadWritePaths=/var/lib/dos-keyd
@@ -53,7 +54,7 @@ SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources
 SystemCallErrorNumber=EPERM
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictAddressFamilies=AF_UNIX
 
 [Install]
 WantedBy=multi-user.target

@@ -1,6 +1,10 @@
 # Design: the keyd split (separate the trusted part, do not shrink it)
 
-Status: first working slice on branch `task/keyd-split` (base `rust/integrate` at ad3bda0).
+Status: working slice on branch `task/keyd-split` (PR #57, base `rust/integrate`). Revised
+2026-12-29 for decision D-05 (`dos-plan/DECISIONS-2026-12-29.md`): keyd only decides, signs
+and spends; a separate executor accepts one-shot permits and runs the effect; the gateway
+holds no key. D-06 (empty environment plus allow-list for the upstream, no `std::env` in the
+policy engine) is applied in both trusted processes.
 This is plan PRs 14 to 17 of `design/trusted-path.md` ("mode B: kernel service with thin
 relays", "credentials into the kernel service"), built on that design, not a second one.
 Owner direction 2026-12-25: don't shrink Decision OS, separate it.
@@ -34,7 +38,8 @@ changes; mode A keeps working while B matures. Against: a second MCP front end (
 ~200 lines) next to `dos-exec::Proxy`; the policy wiring is re-done in keyd (~60 lines)
 rather than shared with `dos-gateway::engine`.
 
-**Choice: B.** The relay is deliberately small; a later PR can make `decision-os mcp-proxy
+**Choice: B**, refined by D-05 into three processes: keyd (decide, sign, spend), the executor
+(verify, run), the relay (carry). The relay is deliberately small; a later PR can make `decision-os mcp-proxy
 --keyd <socket>` start the relay instead of the in-process path (section 9).
 
 ## 3. Process boundary and wire format (v1, exact bytes)
@@ -42,12 +47,25 @@ rather than shared with `dos-gateway::engine`.
 ```
  agent (MCP client)
    | stdio, JSON-RPC lines
- dos-relay            untrusted, user dos-agent (or the agent's own user)
-   | local socket, dos-keyd-proto v1 frames
- dos-keyd             trusted, user dos-gate (deploy/keyd/)
-   | stdio, JSON-RPC lines (pipes exist only inside keyd)
- upstream MCP server  launched by keyd, inherits keyd's environment (credentials)
+ dos-relay            untrusted, user dos-agent (or the agent's own user); holds nothing
+   | local socket A, dos-keyd-proto v1         | local socket B, dos-keyd-proto v1
+ dos-keyd  (decides, signs, spends)  <-SPEND-  dos-executor (verifies, runs)
+   trusted, user dos-gate                        trusted, user dos-exec
+   kernel.key, audit.key, spent.sqlite           audit.key (its own log), the upstream's
+   no upstream, no credential                    pipes and credential; no decision key
+                                                   | stdio, JSON-RPC (pipes only here)
+                                                 upstream MCP server: empty environment
+                                                 plus --pass-env names (D-06)
 ```
+
+One call: relay sends TOOL_CALL to keyd; keyd checks the tool against its pinned manifest,
+asks policy, mints, and answers OK with a **permit** (below), or a refusal. The relay sends
+the permit unchanged as EXECUTE to the executor. The executor runs `dos_pep::Pep`: signature
+under keyd's pinned public key, action bound to the decision, unexpired (30 s), context
+digest over the permit's hints, then SPEND to keyd (one-time, keyd's durable store and keyd's
+clock), intent entry in its own signed log, then the upstream call with exactly the signed
+payload, then the outcome entry. A permit the relay alters fails the PEP; one it replays is
+`already_spent`; one it keeps past 30 s is expired. The relay can only withhold.
 
 Request frame, all integers big-endian (`crates/dos-keyd-proto/src/lib.rs`):
 
@@ -55,8 +73,8 @@ Request frame, all integers big-endian (`crates/dos-keyd-proto/src/lib.rs`):
 |---|---|---|---|
 | 0 | 4 | magic | `44 4B 59 44` ("DKYD") |
 | 4 | 1 | version | `01` |
-| 5 | 1 | kind | `01` LIST_TOOLS, `02` TOOL_CALL; anything else refused |
-| 6 | 4 | body length | u32, at most `MAX_REQUEST_BODY` (263,429); checked before the body is read or allocated |
+| 5 | 1 | kind | `01` LIST_TOOLS, `02` TOOL_CALL, `03` EXECUTE, `04` SPEND; anything else refused |
+| 6 | 4 | body length | u32, at most `MAX_REQUEST_BODY` (4 + `MAX_PERMIT` = 278,532); checked before the body is read or allocated |
 | 10 | n | body | exactly `body length` bytes |
 
 LIST_TOOLS body: empty. TOOL_CALL body:
@@ -68,20 +86,33 @@ LIST_TOOLS body: empty. TOOL_CALL body:
 | consent tag | u8 | `00` none, `01` dos-cell consent, else refused |
 | consent (tag 01) | u8 thing length, thing, u64 seq, u64 exp, u8 n, n x 64-byte signatures | thing 1..=64 of `a-z 0-9 _ - .`, not starting with `.` (dos-cell `valid_id`); n 1..=8 (dos-cell `MAX_HOLDERS`) |
 
-Nothing else can be said: there is no server name (keyd serves the one upstream it launched),
-no hints (keyd reads them from its own `tools/list`), no verdict, reason, approval or policy.
+EXECUTE body (executor only): u32 length, then the permit, 2..=`MAX_PERMIT` (278,528) bytes,
+the JCS of an object. SPEND body (keyd only; sent by the executor): 16-byte token id, u64
+expiry in Unix ms. keyd answers SPEND with OK `{"high_water":N,"spend":"first"|"already_spent"}`
+and refuses EXECUTE (`wrong_endpoint`); the executor refuses every kind but EXECUTE.
+
+Permit (`crates/dos-keyd-proto/src/permit.rs`), canonical JCS with exactly these members:
+`{"action":<action>,"decision":<decision>,"hints":[...],"signature":<128 hex>,"token_id":<32 hex>}`,
+at most 16 hints of 1..=64 printable ASCII. `action` and `decision` are the kernel's JCS
+objects; JCS is idempotent, so the executor re-encodes them to the signed bytes.
+
+Nothing else can be said: there is no server name (keyd serves the one server in its pinned
+manifest), no hints from the relay (keyd reads them from the manifest), no verdict, reason,
+approval or policy.
 
 Response frame: magic `44 4B 59 52` ("DKYR"), version `01`, status (`00` OK, `01` DENIED,
 `02` DEFERRED, `03` INDETERMINATE, `04` BAD_REQUEST), u32 body length (at most 4 MiB), body.
-OK body: JCS bytes of a JSON object (the MCP result, or `{"tools":[...]}`). Refusal body:
+OK body: JCS bytes of a JSON object (a permit, the MCP result, a spend answer, or `{"tools":[...]}`). Refusal body:
 u8 code length + code (1..=64 of `a-z 0-9 _`), u16 message length + message (at most 1,024
 bytes of UTF-8 without control characters).
 
 Canonical by construction: `decode_request` accepts a frame only if
 `encode_request(decoded) == frame`. So every non-canonical spelling (a longer length prefix,
 trailing bytes, a reordered or re-spaced JSON object, `1.0` for `1`, an escaped `\u0041`) is
-refused. A connection carries frames in order; a refused header gets one BAD_REQUEST and the
-connection is closed (no resynchronisation). Idle connections close after 60 s; at most 16
+refused. A connection carries frames in order; a refused header gets one BAD_REQUEST, the
+server reads and discards up to 64 KiB of pending input (so the peer's TCP stack does not
+reset the connection and drop the answer, seen on Windows CI), and closes (no
+resynchronisation). Idle connections close after 60 s; at most 16
 connections are served at once.
 
 ## 4. Which crate lives where
@@ -89,15 +120,24 @@ connections are served at once.
 | Process | Crates (workspace) | Holds |
 |---|---|---|
 | dos-relay (untrusted) | `dos-relay`, `dos-keyd-proto`, `dos-core` (canon and hex only; no key material) | nothing secret |
-| dos-keyd (trusted) | `dos-keyd`, `dos-keyd-proto`, `dos-core`, `dos-kernel`, `dos-pep`, `dos-store`, `dos-audit`, `dos-decision` | `kernel.key`, `audit.key`, `spent.sqlite`, `audit.jsonl`, the upstream's pipes and environment |
+| dos-keyd (trusted) | `dos-keyd`, `dos-keyd-proto`, `dos-core`, `dos-kernel`, `dos-store`, `dos-audit`, `dos-decision` | `kernel.key`, `audit.key`, `spent.sqlite`, `audit.jsonl`, `kernel.pub`, the tool manifest |
+| dos-executor (trusted) | `dos-executor`, `dos-keyd-proto`, `dos-core`, `dos-pep`, `dos-audit` | its `audit.key` and `audit.jsonl`, keyd's public key, the upstream's pipes and credential |
 | decision-os (mode A, unchanged) | everything, as today | as today |
 
-Enforced: `scripts/check-keyd-split.sh` (and the test `relay_dependency_tree_has_no_key_crates`)
-fail if `cargo tree -p dos-relay -e normal` shows `dos-kernel`, `dos-pep`, `dos-store`,
-`dos-audit`, `dos-authority`, `dos-decision`, `dos-gateway`, `dos-ui` or `rusqlite`, with a
-positive control that `dos-keyd` does show `dos-kernel`. The test
-`relay_binary_carries_no_key_crate_code` scans the built relay binary for those crate names,
-with the same positive control on the keyd binary.
+Enforced by `scripts/check-keyd-split.sh` (CI step in `rust-strict`): `cargo tree -p dos-relay
+-e normal` shows none of `dos-kernel`, `dos-pep`, `dos-store`, `dos-audit`, `dos-authority`,
+`dos-decision`, `dos-gateway`, `dos-ui`, `dos-executor`, `dos-keyd`, `rusqlite`;
+`cargo tree -p dos-executor -e normal` shows none of `dos-kernel`, `dos-keyd`, `dos-decision`,
+`dos-authority`, `dos-gateway`, `dos-ui` (the executor cannot mint). Positive controls: keyd
+does show `dos-kernel`, the executor does show `dos-pep`. The tests
+`relay_dependency_tree_has_no_key_crates` and `relay_binary_carries_no_key_crate_code` repeat
+the relay check and scan the built relay binary for the crate names (positive control on the
+keyd binary).
+
+Why two trusted processes (D-05): keyd never touches an upstream, so a malicious or buggy
+MCP server, or a parser bug in the effect path, runs next to the upstream credential but not
+next to the decision key; and the executor cannot sign, so taking it over gives one upstream's
+credential, not the power to authorise calls elsewhere.
 
 `dos-decision` stays inside keyd for now because the authority verdict still comes from
 policy (`Minter` asks `KeydPolicy`). When authority comes from the owner-signed chain
@@ -107,22 +147,25 @@ refuse more, never grant (the meet in `compose_with` never rises above authority
 
 ## 5. TCB, measured
 
-`python3 scripts/tcb-count.py dos-cli dos-gateway dos-keyd dos-relay` (workspace crates in the
-normal-dependency closure; `code` = non-blank, non-comment lines outside `#[cfg(test)]` and
-`#[cfg(kani)]` items; third-party crates listed, not counted). Run on this branch:
+`python3 scripts/tcb-count.py dos-cli dos-keyd dos-executor dos-relay` (workspace crates in
+the normal-dependency closure; `code` = non-blank, non-comment lines outside `#[cfg(test)]`
+and `#[cfg(kani)]` items; third-party crates listed, not counted). Run on this branch at the
+D-05 commit (also printed by the `rust-strict` CI step):
 
-| Binary holding the decision key | Workspace crates | raw lines | code lines |
+| Binary | Workspace crates | raw lines | code lines |
 |---|---|---|---|
-| before: `decision-os` (dos-cli, mode A) | 13 | 22,551 | 17,240 |
-| after: `dos-keyd` | 8 | 10,187 | 7,101 |
-| of which new in this PR (`dos-keyd`, `dos-keyd-proto`) | 2 | 1,487 | 1,199 |
+| before: `decision-os` (dos-cli, mode A), holds every key | 13 | 22,551 | 17,240 |
+| after: `dos-keyd`, holds the decision key | 7 | 9,629 | 6,620 |
+| after: `dos-executor`, holds the upstream credential | 5 | 5,864 | 3,830 |
+| union of the two trusted processes | 9 | 10,911 | 7,686 |
 | of which `dos-decision` (leaves with signed authority) | 1 | 2,782 | 2,116 |
-| untrusted `dos-relay` (not TCB) | 3 | 3,244 | 1,704 |
+| untrusted `dos-relay` (not TCB) | 3 | 3,656 | 2,028 |
 
-So the TCB shrinks by 10,139 code lines (59 %) without deleting anything: `dos-gateway`,
-`dos-ui`, `dos-llm`, `dos-consent`, `dos-exec`, `dos-install` and `dos-cli` are outside it.
-`dos-kernel` is 311 code lines, as the owner counted. After `dos-decision` leaves, the TCB
-would be about 4,985 code lines, close to the owner's ~6,200 raw-line set.
+The code next to the decision key shrinks by 10,620 lines (62 %) without deleting anything:
+`dos-pep`, `dos-gateway`, `dos-ui`, `dos-llm`, `dos-consent`, `dos-exec`, `dos-install` and
+`dos-cli` are outside it. `dos-kernel` is 311 code lines. After `dos-decision` leaves, keyd
+would be about 4,504 code lines. Shared crates (`dos-core` 1,030, `dos-keyd-proto` 808,
+`dos-audit` 926) are counted in both trusted processes; the union counts them once.
 
 ## 6. Threat model
 
@@ -130,27 +173,34 @@ Attacker: the agent, with full control of the relay process (arbitrary code as t
 user), the agent's user account, its MCP client config, and every byte it sends to keyd.
 
 Must hold: no effect reaches the upstream unless keyd's policy allows exactly that call,
-keyd minted a decision for exactly those arguments, the PEP verified, bound, spent and
-audited it; no irreversible effect without the owners' dos-cell consent.
+keyd signed a decision for exactly those arguments, and the executor's PEP verified it under
+keyd's key, bound it, spent it once at keyd and audited it; no irreversible effect without the
+owners' dos-cell consent.
 
-| Attack | Why it fails | Evidence |
+| Attack | Why it fails | Evidence (test) |
 |---|---|---|
-| Send a call the policy denies | keyd asks its own policy about the exact payload; DENY or DEFER never mints | `policy_decides_and_only_allowed_calls_reach_the_upstream` |
-| Claim a tool is read-only (hint) to get auto-allow | hints are not on the wire; keyd uses the upstream's own `tools/list` | wire format, section 3 |
-| Call a tool the upstream never listed | allowlist: `unknown_tool` | same test |
-| Malformed, oversized, truncated, non-canonical, random frames | decoder refuses; header bound before allocation; panics caught | `hostile_frames_are_refused_and_keyd_survives` (corpus of 470+ frames), proptests |
-| Read the decision key, audit key or token from the relay | relay links no key crate and never receives a key | `relay_dependency_tree_has_no_key_crates`, `relay_binary_carries_no_key_crate_code`, Linux `/proc` memory and environ scan in `end_to_end_through_keyd_and_the_relay_holds_no_secret` |
-| Talk to the upstream directly | its pipes exist only in keyd; credentials in keyd's environment (systemd credential) | design; deployment (`deploy/keyd/`), not tested here |
-| Read keyd's files | separate OS user, 0700 home, 0600 keys, refused at load if group/other readable (Unix) | `keys.rs`; deployment |
-| Delete through an allowed tool | owner lists it with `--irreversible` (or upstream marks `destructiveHint`): refused unless dos-cell consent; consent verification not wired yet, so always refused | `cell_consent_required` / `cell_consent_unverified` in the test |
-| Replay a decision | the relay never sees one; keyd mints and spends in one call | dos-pep `already_spent` (existing) |
-| Starve keyd | 16 connections max, 60 s idle timeout, bounded frames | code; not load-tested |
+| Send a call the policy denies | keyd asks its own policy about the exact payload; DENY or DEFER never mints | `policy_decides_permits_and_spends_once` |
+| Claim a tool is read-only (hint) to get auto-allow | hints are not on the TOOL_CALL wire; keyd uses its pinned manifest; altering the permit's hints breaks the signed context digest | wire format; `a_permit_runs_once_and_only_as_signed` (rehinted case) |
+| Call a tool the manifest does not list | allowlist: `unknown_tool` | `policy_decides_permits_and_spends_once` |
+| Malformed, oversized, truncated, non-canonical, random frames | decoder refuses; header bound before allocation; panics caught | `hostile_frames_are_refused_and_keyd_survives` (470+ frames), `the_executor_accepts_only_execute_and_survives_garbage`, proptests |
+| Alter a permit's arguments | action binding fails in the PEP; nothing runs, nothing spent | `a_permit_runs_once_and_only_as_signed` (`secret.txt` never in the upstream log) |
+| Forge a permit with another key | the executor trusts only keyd's pinned key | same test (forged `write_file`) |
+| Replay a permit | SPEND at keyd: `already_spent`; the upstream ran once | same test |
+| Send EXECUTE to keyd, or TOOL_CALL/SPEND to the executor | `wrong_endpoint` | both test files |
+| Read a key or the upstream token from the relay | relay links no key crate, never receives a key; the token lives only in the executor and the upstream | `relay_dependency_tree_has_no_key_crates`, `relay_binary_carries_no_key_crate_code`, Linux `/proc` memory and environ scan in `end_to_end_through_keyd_and_the_executor_the_relay_holds_no_secret` |
+| Talk to the upstream directly | its pipes exist only in the executor; credentials only in the executor's environment, passed by name (D-06) | design; deployment (`deploy/keyd/`), not tested here |
+| Spend tokens at keyd to burn permits | SPEND is open on keyd's socket: a relay that guesses a token id (128 random bits) could deny one call; it cannot cause one | OPEN: E-KEYD-1 (peer authentication would restrict SPEND to the executor's user) |
+| Read keyd's or the executor's files | separate OS users, 0700 home, 0600 keys, refused at load if group/other readable (Unix) | `keys.rs`; deployment |
+| Delete through an allowed tool | owner lists it with `--irreversible` (or the manifest marks `destructiveHint`): refused unless dos-cell consent; verification not wired yet, so always refused | `cell_consent_required` / `cell_consent_unverified` |
+| Starve keyd or the executor | 16 connections max each, 60 s idle timeout, bounded frames | code; not load-tested |
 
-Still trusted: the OS kernel, the keyd host's root and admin, the compiler, `ed25519-dalek`,
-`sha2`, sqlite, `serde_json` (keyd uses it only for the upstream's JSON), and the owner who
-writes the policy and the irreversible list. Still open: socket peer authentication (E-KEYD-1),
-Windows transport (E-KEYD-2); the upstream server itself (keyd forwards only allowed calls,
-but what the server does with them is its own code).
+Still trusted: the OS kernel, root and admin on the trusted host, the compiler,
+`ed25519-dalek`, `sha2`, sqlite, `serde_json`, and the owner who writes the policy, the
+manifest and the irreversible list. The manifest is now owner-pinned rather than read from the
+upstream at start: a server that adds a tool later is refused (`unknown_tool`) until the owner
+lists it. Still open: socket peer authentication (E-KEYD-1), Windows transport (E-KEYD-2); the
+upstream server itself (the executor forwards only permitted calls, but what the server does
+with them is its own code).
 
 ## 7. dos-cell as the lock for irreversible effects
 
@@ -169,7 +219,7 @@ for irreversible effects. In keyd:
    equal to `Cell.lean` on all inputs. `used(thing)` is a durable counter in keyd's store
    (spent key `cell:<thing>:<seq>` plus the counter), so a yes works once, crashes included.
    Withdrawals are a third frame kind (v2) or the cell's own socket.
-4. Only then does the normal path run (policy, mint, PEP). The consent is an extra AND: it can
+4. Only then does the normal path run (policy, mint, permit; then the executor's PEP). The consent is an extra AND: it can
    never lift a policy DENY.
 
 This version implements steps 1 and 2 and refuses at step 3 (`cell_consent_unverified`): it
@@ -178,23 +228,29 @@ local branch `proof/closed-discharge`) and the titles file in keyd's home; it is
 
 ## 8. Failure modes (each refuses; nothing reaches the upstream)
 
-keyd unreachable or the round trip fails: the relay answers JSON-RPC `-32001`. Frame refused:
-BAD_REQUEST and close. Policy unparseable: every call DENY (logged at start). Approval id
-present (not in v1 wire): DENY. Randomness, spent store or audit unavailable: INDETERMINATE.
-Upstream error, timeout, exit, non-object result: INDETERMINATE `effect_failed` (after the
-PEP's intent entry, so the audit shows the unknown outcome). A panic below `handle_frame`:
-INDETERMINATE `internal`, keyd keeps serving. Key file readable by group or others (Unix):
-keyd refuses to start.
+keyd or the executor unreachable, or a round trip fails: the relay answers JSON-RPC `-32001`.
+Frame refused: BAD_REQUEST and close. Policy unparseable: every call DENY (logged at start).
+Approval id present (not in v1 wire): DENY. Randomness unavailable: INDETERMINATE. keyd's spent
+store unavailable, or keyd unreachable from the executor: the PEP refuses (INDETERMINATE) before
+the effect. Audit unavailable in the executor: refused before the effect. Upstream error,
+timeout, exit, non-object result: INDETERMINATE `effect_failed` (after the PEP's intent entry,
+so the audit shows the unknown outcome). A panic below `handle_frame`: INDETERMINATE, the
+server keeps serving. Key file readable by group or others (Unix): the process refuses to
+start.
 
 ## 9. Not done in this slice (next PRs)
 
-- dos-cell verification in keyd (section 7, step 3).
-- Socket peer check (E-KEYD-1) and Windows named-pipe transport with an ACL (E-KEYD-2); the TCP
-  transport is development-only (any local user can connect).
+- dos-cell verification in keyd (section 7, step 3; ESCALATION E-KEYD-3).
+- Socket peer check (E-KEYD-1; would also restrict SPEND to the executor's user) and Windows
+  named-pipe transport with an ACL (E-KEYD-2); the TCP transport is development-only (any
+  local user can connect).
 - Approvals and consent records over the human channel (keyd refuses every Ask as DEFER).
 - `decision-os mcp-proxy --keyd` wiring in dos-cli, the model proxy through keyd, more than one
-  upstream per keyd.
-- Revocation backend (keyd uses `NoRevocations`, as mode A does).
-- Kani run of the decoder harnesses (written, `#[cfg(kani)]`; CI step added; not run locally).
+  upstream per executor.
+- Revocation backend (the executor uses `NoRevocations`, as mode A does).
+- Kani run of the decoder harnesses (written under `#[cfg(kani)]`; CI step in `formal.yml`;
+  the result is reported in `status/keyd-split.md`).
+- The PEP's audit lives in the executor, keyd's mint log in keyd: two signed logs to
+  reconcile. A combined view is not built.
 - Deployment files `deploy/keyd/` are written from the `task/gate-user` hardening but were not
   run on Linux here.

@@ -634,7 +634,13 @@ boundary is the file system: the socket lives in `/run/dos-keyd/` (owner `dos-ga
 3. 2 plus a per-boot token handed to the relay by systemd (`LoadCredential`), sent as a first
    frame. Adds a frame kind (wire v2).
 
-Recommend: 2 (cheap, closes a misconfiguration class). Decision needed.
+Update 2026-12-29 (D-05): the executor (user `dos-exec`) also connects to keyd, to send SPEND.
+With option 1 any `dos-agent` member can send SPEND and burn a permit whose 128-bit token id it
+knows (it cannot cause an effect). Option 2 should then allow the relay uid for LIST_TOOLS and
+TOOL_CALL and only the executor uid for SPEND; the executor's socket likewise allows only the
+relay uid.
+
+Recommend: 2 (cheap, closes a misconfiguration class and restricts SPEND). Decision needed.
 
 ## E-KEYD-2 (task/keyd-split, 2026-12-26): Windows transport for keyd
 

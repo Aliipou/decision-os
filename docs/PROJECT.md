@@ -201,12 +201,15 @@ canonicalization and complete mediation are OPEN. Status and the F3 list are in
 
 ## 7. State and open work
 
-- **Keyd split (`task/keyd-split`, 2026-12-26..29, `design/keyd-split.md`):** the key-holding
-  code moves to its own process and OS user (`dos-keyd`); the agent-facing `dos-relay` links
-  no key crate (`scripts/check-keyd-split.sh`, CI). TCB of the process holding the decision key,
-  measured by `scripts/tcb-count.py`: 17,240 code lines in 13 crates (`decision-os`, mode A)
-  -> 7,101 in 8 crates (`dos-keyd`), of which `dos-decision` (2,116) leaves once authority
-  comes from the signed chain. One path only (MCP `tools/call`); irreversible tools are
+- **Keyd split (`task/keyd-split`, 2026-12-26..29, `design/keyd-split.md`, decision D-05):**
+  three processes. `dos-keyd` (own OS user) decides, signs and spends; `dos-executor` (own OS
+  user) verifies a one-shot permit with the PEP under keyd's pinned key, spends it at keyd and
+  runs the upstream with an empty environment plus an allow-list (D-06); the agent-facing
+  `dos-relay` links no key crate and no executor (`scripts/check-keyd-split.sh`, CI), and the
+  executor links no minter. Code next to the decision key, measured by `scripts/tcb-count.py`:
+  17,240 code lines in 13 crates (`decision-os`, mode A) -> 6,620 in 7 crates (`dos-keyd`),
+  of which `dos-decision` (2,116) leaves once authority comes from the signed chain; the
+  executor is 3,830 in 5 crates. One path only (MCP `tools/call`); irreversible tools are
   refused until the dos-cell lock is wired (E-KEYD-3); peer auth and the Windows transport
   are E-KEYD-1/2. Status: `status/keyd-split.md`.
 

@@ -1,0 +1,65 @@
+# Decision OS executor: the effect process of the keyd split (design/keyd-split.md, D-05).
+# UNTESTED on Linux in this slice: written from the dos-gate hardening of branch
+# task/gate-user (deploy/systemd/dos-gate@.service, docs/gate-setup.md). Run it there first.
+#
+# One long-running instance per upstream MCP server. It holds the upstream's pipes and
+# credential and its own audit key; it has no decision key and trusts only keyd's public key
+# (/var/lib/dos-keyd/kernel.pub, copied to /etc/dos-executor/keyd.pub by the owner). The relay
+# reaches it through /run/dos-executor/exec.sock (directory dos-exec:dos-agent 0750, socket
+# 0666). The upstream starts with an empty environment plus the --pass-env names (D-06); it
+# reads the credential from $CREDENTIALS_DIRECTORY/cloud-token.
+
+[Unit]
+Description=Decision OS executor (trusted process)
+After=dos-keyd.service
+Requires=dos-keyd.service
+
+[Service]
+Type=simple
+User=dos-exec
+Group=dos-exec
+SupplementaryGroups=dos-agent
+ExecStartPre=+/bin/chgrp dos-agent /run/dos-executor
+ExecStart=/bin/sh -c 'exec /usr/local/bin/dos-executor serve --home /var/lib/dos-executor --server cloud --keyd-pub "$(cat /etc/dos-executor/keyd.pub)" --keyd-unix /run/dos-keyd/keyd.sock --unix /run/dos-executor/exec.sock --mode 0666 --pass-env CREDENTIALS_DIRECTORY --pass-env PATH -- /usr/local/lib/dos-gate/mcp-server'
+StandardError=journal
+Environment=HOME=/var/lib/dos-executor PATH=/usr/bin:/bin
+RuntimeDirectory=dos-executor
+RuntimeDirectoryMode=0750
+LoadCredential=cloud-token:/etc/dos-gate/cloud.token
+StateDirectory=dos-executor
+StateDirectoryMode=0700
+ReadWritePaths=/var/lib/dos-executor
+UMask=0077
+
+# Hardening (same as dos-gate@.service).
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+KeyringMode=private
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target
