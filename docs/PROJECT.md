@@ -226,6 +226,14 @@ canonicalization and complete mediation are OPEN. Status and the F3 list are in
   decisions bind the hints (`context_digest`, PEP `context_mismatch`), docs corrected (no
   Kani harness for mint; proptest). rt_tp1_03 as changed: owner accepted 2026-12-22. Needs
   verifier round 2. See `status/trusted-path-1.md`.
+- **Complete mediation at the OS boundary (`task/gate-user`, pushed, no PR):** the gate as
+  its own Linux user so the agent never holds the credential. Mode 1: `deploy/systemd/`
+  (socket 0660 group `dos-agent`, `Accept=yes` so the unchanged `mcp-proxy --path trusted`
+  serves each connection; token via `LoadCredential=`; hardening). Mode 2: `deploy/ssh/`
+  (gate on a separate Linux host, sshd `ForceCommand`; also serves Windows agents).
+  `scripts/close_bypass.sh` runs every bypass attack as the agent; CI
+  `.github/workflows/gate-user.yml` on `ubuntu-latest` under real systemd. Guide:
+  `docs/gate-setup.md`; gap row MED-1 in `spec/KNOWN_GAPS.md`; evidence `status/gate-user.md`.
 - **Not done:** the `executor` and `mcp` vectors; `dos-py` (Phase 4); the signed release
   binaries (Phase 5); an end-to-end latency benchmark; fuzz targets in CI; any verifier
   round; the `dos-pep` Kani and fuzz targets.
