@@ -193,21 +193,23 @@ fn trusted_path_allowed_runs_through_the_pep_denied_never_forwarded() {
     // read_file: intent+outcome; delete: policy DENY at the proxy; big integer: kernel
     // refused. Calls run in parallel, so the order is not fixed. The resource read (an
     // unapproved Ask since E46) has no intent, no outcome and nothing executed.
-    const RES: &str = "resource:fake/file:///r";
-    let others: Vec<Value> = log
-        .iter()
-        .filter(|e| e["tool"] != json!(RES))
-        .cloned()
-        .collect();
+    // The resource read is audited as the intent tool `resource:fake/file:///r` (none since E46)
+    // or, when the proxy refuses it, as `fake/resources/read`.
+    let is_res = |e: &Value| {
+        e["tool"] == json!("resource:fake/file:///r") || e["tool"] == json!("fake/resources/read")
+    };
+    let others: Vec<Value> = log.iter().filter(|e| !is_res(e)).cloned().collect();
     let mut k = kinds(&others);
     k.sort();
     assert_eq!(k, ["DENY", "intent", "outcome", "refused"], "{log:?}");
+    let res: Vec<&Value> = log.iter().filter(|e| is_res(e)).collect();
+    assert_eq!(res.len(), 1, "{log:?}");
+    assert_eq!(res[0]["verdict"], json!("DENY"), "{log:?}");
+    assert_eq!(res[0]["executed"], json!(false), "{log:?}");
     assert!(
-        log.iter().filter(|e| e["tool"] == json!(RES)).all(|e| {
-            e["kind"] != json!("intent")
-                && e["kind"] != json!("outcome")
-                && e.get("executed") != Some(&json!(true))
-        }),
+        res[0]["reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("(unknown argument key)")),
         "{log:?}"
     );
     let intent_for = |tool: &str| {
