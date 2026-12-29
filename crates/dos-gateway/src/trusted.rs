@@ -97,10 +97,23 @@ fn system32(exe: &str) -> Result<PathBuf, String> {
     Ok(root.join("System32").join(exe))
 }
 
+/// How many PowerShell processes this process has started. Each one costs about a second
+/// on a Windows host, and several on a loaded one, and the gateway starts them before it
+/// serves its first call (the kernel key's ACL, D-01). Tests pin how many a start needs.
+#[cfg(windows)]
+static POWERSHELL_RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The number of PowerShell processes [`powershell`] has started in this process.
+#[cfg(windows)]
+pub fn powershell_runs() -> usize {
+    POWERSHELL_RUNS.load(Ordering::SeqCst)
+}
+
 /// Runs a fixed Windows PowerShell script with `path` in `DOS_KEY_PATH` (the path is never
 /// part of the command text). Its stdout, or why it failed.
 #[cfg(windows)]
 fn powershell(script: &str, path: &Path) -> Result<String, String> {
+    POWERSHELL_RUNS.fetch_add(1, Ordering::SeqCst);
     let ps = system32("WindowsPowerShell\\v1.0\\powershell.exe")?;
     let out = std::process::Command::new(ps)
         .args([
