@@ -1,0 +1,72 @@
+name: gate-user
+
+# Complete mediation (E2E-56) on a real Linux host: the gate runs as its own user under the
+# host's systemd (and, in mode 2, as an SSH ForceCommand), the agent as an unprivileged user,
+# and scripts/close_bypass.sh runs every bypass attack as the agent. Any deleted file, leaked
+# secret or open tunnel fails the job. See docs/gate-setup.md.
+on:
+  push:
+    branches: [main, task/gate-user]
+  pull_request:
+    paths:
+      - deploy/**
+      - scripts/close_bypass.sh
+      - scripts/gate_user/**
+      - .github/workflows/gate-user.yml
+      - crates/dos-cli/**
+      - crates/dos-gateway/**
+      - crates/dos-exec/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  close-bypass:
+    name: close_bypass.sh under real systemd (ubuntu)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@1.96.0
+      - name: Build the gate
+        run: cargo build --locked --release -p dos-cli
+      - name: Host facts (systemd is PID 1)
+        run: |
+          ps -p 1 -o comm=
+          systemctl --version | head -n 1
+          id
+      - name: OpenSSH server (mode 2 runs against the local sshd)
+        run: |
+          command -v sshd || { sudo apt-get update -q && sudo apt-get install -y -q openssh-server; }
+          sshd -V 2>&1 || true
+      - name: close_bypass.sh
+        shell: bash
+        run: |
+          set -o pipefail
+          sudo bash scripts/close_bypass.sh --bin target/release/decision-os --mode both 2>&1 | tee close_bypass.out
+      - name: Independent check of the table (every expected row PASS, control deleted all)
+        shell: bash
+        run: |
+          # A second check that does not trust the script's own exit code: a run with zero
+          # attacks, a missing row, or a control that did not delete everything fails here.
+          ok=1
+          for id in S0 S1 S2 S3 S4 S5 S6 S7 S8 S9 S10 U0 U1 U2 H0 H1 H2 H3 H4 H5 H6 P1 C1 R0; do
+            if ! grep -Eq "^${id} +\|.*\|PASS +\|" close_bypass.out; then echo "row $id missing or not PASS"; ok=0; fi
+          done
+          grep -Eq '^C1 +\|[^|]*\| +91\| +0\|' close_bypass.out || { echo "control did not go from 91 to 0"; ok=0; }
+          n=$(grep -Ec '^(S|H)[0-9]+ +\|.*\| +91\| +91\|.*\|PASS +\|' close_bypass.out)
+          echo "attack rows that left 91 of 91: $n (need 18)"
+          [ "$n" -ge 18 ] || ok=0
+          grep -q '^close_bypass: PASS' close_bypass.out || ok=0
+          [ "$ok" -eq 1 ]
+      - name: Upload the output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: close-bypass-output
+          path: close_bypass.out
+          if-no-files-found: warn
