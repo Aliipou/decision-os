@@ -199,6 +199,12 @@ audit are discharged by the existing models (model proofs only). Kernel signing,
 canonicalization and complete mediation are OPEN. Status and the F3 list are in
 `status/f1-stack.md`.
 
+Every open, half-done or assumed proof obligation, at every level (theory, F1, per-layer models,
+code refinement, links, protocol/crypto, deployment, concurrency), is one row of
+`assurance/obligations.toml`, rendered to `assurance/PROOF_OBLIGATIONS.md`. `python scripts/check-obligations.py`
+(CI job `obligations` in `formal.yml`) fails on an unregistered sorry/axiom/assumption marker, a cited theorem that is not
+declared, or a moved cited sha.
+
 ## 7. State and open work
 
 - **Consent v2 (`ws/consent`, local, not pushed):** `dos-consent` and the gateway's

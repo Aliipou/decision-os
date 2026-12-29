@@ -67,3 +67,28 @@ jobs:
         run: cargo kani -p dos-core --output-format terse
       - name: Kani harnesses in dos-authority
         run: cargo kani -p dos-authority --output-format terse
+
+  # Proof-obligation registry (assurance/obligations.toml): every sorry/admit/axiom/Rocq Axiom or
+  # Parameter/TLA+ ASSUME/Verus external*/assume_specification/kani::stub/kani::assume/#[ignore]
+  # under formal/, crates/, verif/ and oracle/ needs a row, every PROVED/REFINED row's theorem must
+  # be declared in its file, cited blob shas must match, and PROOF_OBLIGATIONS.md must be current.
+  # The checker's planted-case self-test runs first.
+  obligations:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Checker self-test (planted cases must behave)
+        run: python3 scripts/check-obligations.py --self-test
+      - name: Registry matches this checkout
+        run: python3 scripts/check-obligations.py
+      - name: Rows on other decision-os refs (informational until those refs are merged)
+        continue-on-error: true
+        run: |
+          git fetch --no-tags origin '+refs/heads/*:refs/remotes/origin/*'
+          python3 scripts/check-obligations.py --remote
