@@ -9,8 +9,8 @@
 
 use crate::fsutil;
 use crate::{
-    Spend, SpendAt, SpentStore, StoreError, StoreOptions, raised_mark, validate_token_id,
-    wall_ceiling,
+    Spend, SpendAt, SpentStore, StoreError, StoreOptions, persisted_mark, raised_mark,
+    validate_token_id, wall_ceiling,
 };
 use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, ffi, params,
@@ -277,7 +277,7 @@ impl SpentStore for SqliteSpentStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(u)?;
         let mark = read_mark(&tx)?;
-        let high_water = raised_mark(mark, now_unix_ms)?;
+        let high_water = persisted_mark(mark, now_unix_ms)?;
         if mark != Some(high_water) {
             write_mark(&tx, high_water)?;
         }

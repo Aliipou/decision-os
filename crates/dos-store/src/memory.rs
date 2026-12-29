@@ -5,7 +5,9 @@
 //! in this crate's unit tests), and constructed only by the explicitly named
 //! [`MemorySpentStore::single_process_only`].
 
-use crate::{Spend, SpendAt, SpentStore, StoreError, raised_mark, validate_token_id};
+use crate::{
+    Spend, SpendAt, SpentStore, StoreError, persisted_mark, raised_mark, validate_token_id,
+};
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::sync::Mutex;
@@ -49,7 +51,7 @@ impl SpentStore for MemorySpentStore {
 
     fn raise_high_water(&self, now_unix_ms: i64) -> Result<i64, StoreError> {
         let mut mark = self.mark.lock().map_err(|_| StoreError::Unavailable)?;
-        let high_water = raised_mark(*mark, now_unix_ms)?;
+        let high_water = persisted_mark(*mark, now_unix_ms)?;
         *mark = Some(high_water);
         Ok(high_water)
     }

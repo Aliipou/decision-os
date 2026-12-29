@@ -78,3 +78,18 @@ pub(crate) fn raised_mark(mark: Option<i64>, now: i64) -> Result<i64, StoreError
         _ => Ok(now),
     }
 }
+
+/// The mark a `raise_high_water(now)` persists: as [`raised_mark`], but a `now` ahead of
+/// the host wall clock is persisted only up to the wall clock. `raise_high_water` runs
+/// before any signature check, so its `now` is unauthenticated: a forged request may
+/// claim any time up to the ceiling, and that claim must not become a durable mark that
+/// refuses honest tokens after a restart (RV46 suspicion). The caller still checks its
+/// own request at its own `now`; only the durable record is clamped. A spend
+/// (`try_spend_at`, after every check passed) still raises the mark to its full `now`.
+pub(crate) fn persisted_mark(mark: Option<i64>, now: i64) -> Result<i64, StoreError> {
+    let wall = wall_ms()?;
+    if now > wall.saturating_add(MAX_AHEAD_OF_WALL_MS) && mark.is_none_or(|m| m < now) {
+        return Err(StoreError::Unavailable);
+    }
+    raised_mark(mark, now.min(wall))
+}

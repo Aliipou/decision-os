@@ -57,6 +57,11 @@ pub trait SpentStore {
     /// Raise the durable mark to `max(mark, now_unix_ms)` and return it, durably, before
     /// the caller checks anything at that time (so a refused call's time also survives a
     /// restart, F1 round 6). Default: no durable mark (`max(high_water, now)`).
+    ///
+    /// `now_unix_ms` is unauthenticated here (it runs before the signature check). A
+    /// store that knows the host wall clock persists it only up to that clock (dos-store
+    /// does), so a forged request cannot leave a durable mark ahead of real time (RV46).
+    /// Wrappers must forward this method; the default drops the durable mark.
     fn raise_high_water(&self, now_unix_ms: i64) -> Result<i64, StoreError> {
         Ok(self
             .high_water()?
@@ -65,6 +70,7 @@ pub trait SpentStore {
 
     /// The earliest time a caller's `now` may be (the trusted host clock, E-A8), or
     /// `None` for no floor. The PEP raises a lower `now` to it. Default: `None`.
+    /// Wrappers must forward this method; the default drops the floor.
     fn time_floor(&self) -> Result<Option<i64>, StoreError> {
         Ok(None)
     }

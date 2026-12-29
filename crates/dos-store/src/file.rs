@@ -11,8 +11,8 @@
 
 use crate::fsutil::{self, FsId};
 use crate::{
-    Spend, SpendAt, SpentStore, StoreError, StoreOptions, raised_mark, validate_token_id,
-    wall_ceiling,
+    Spend, SpendAt, SpentStore, StoreError, StoreOptions, persisted_mark, raised_mark,
+    validate_token_id, wall_ceiling,
 };
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
@@ -317,7 +317,7 @@ impl SpentStore for FileSpentStore {
         let _lock = fsutil::lock_exclusive(&self.lock_path(), self.options.lock_timeout)?;
         self.check_identity()?;
         let mark = self.read_clock()?;
-        let high_water = raised_mark(mark, now_unix_ms)?;
+        let high_water = persisted_mark(mark, now_unix_ms)?;
         if mark != Some(high_water) {
             self.write_clock(high_water)?;
         }
