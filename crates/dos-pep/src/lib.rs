@@ -118,7 +118,8 @@ impl<'a, K: KeyStore, R: RevocationSource, S: SpentStore, A: AuditSink> Pep<'a, 
     /// durable mark)`. A rolled-back `now` is clamped up, never trusted (design/
     /// pep-durable-clock.md, choice (b)). A `now` past the store's ceiling (wall + 5
     /// min) is refused as `bad_time` before it can raise this instance's mark (RV42-1);
-    /// an unreadable mark or ceiling refuses as `spent_store_unavailable`.
+    /// an unreadable mark or ceiling refuses as `spent_store_unavailable`. Only the
+    /// store's (wall-clamped) mark is carried to later calls, never the raw request `now`.
     fn clock(&self, now: i64) -> Result<i64, Code> {
         if !check::in_range(now) {
             return Ok(now); // refused as bad_time; must not poison the high-water mark
@@ -129,9 +130,22 @@ impl<'a, K: KeyStore, R: RevocationSource, S: SpentStore, A: AuditSink> Pep<'a, 
         {
             return Err(Code::BadTime);
         }
-        let durable = self.spent.high_water().map_err(unavailable)?;
-        let now = now.max(durable.unwrap_or(i64::MIN));
-        Ok(self.high_water.fetch_max(now, Ordering::SeqCst).max(now))
+        // E-A8: a store that trusts the host clock gives a floor; a lower `now` is raised.
+        let floor = self.spent.time_floor().map_err(unavailable)?;
+        let now = now.max(floor.unwrap_or(i64::MIN));
+        // The time is made durable before any check uses it, so even a call refused
+        // before the spend moves the mark, and a restart cannot go back (F1 round 6).
+        // This runs before the signature check, so `now` is unauthenticated: a durable
+        // store persists it only up to the host wall clock, and this instance's mark
+        // carries only what the store returned. The request's own (possibly later) `now`
+        // applies to this call alone, so a forged request cannot push the time ahead for
+        // honest callers, in this process or after a restart (RV46 suspicion).
+        let durable = self.spent.raise_high_water(now).map_err(unavailable)?;
+        let mark = self
+            .high_water
+            .fetch_max(durable, Ordering::SeqCst)
+            .max(durable);
+        Ok(now.max(mark))
     }
 
     fn refuse(&self, code: Code, now: i64, d: &Digests) -> Refusal {

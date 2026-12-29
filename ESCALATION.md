@@ -500,6 +500,7 @@ Also found while wiring (fixed in the gateway, no decision needed unless you dis
 so every PEP intent on the real signed log was `audit_unavailable` (nothing could run). The
 gateway's `PepSink` writes it as `decision_kid`. A cleaner fix renames it in `dos-pep` (its
 audit format, design/pep.md), which is your call.
+Resolved by DOS-TR-1 (PR #44): `dos-pep` writes `decision_kid`; `PepSink` now forwards unchanged.
 
 ## E-F1-1 (F1 stack model, revision 2; red-team RT-3): what counts as Audited
 
