@@ -1,0 +1,42 @@
+name: review-rv38
+on:
+  push:
+    branches: [review/rv38]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  probes:
+    name: rv38 failing probes (fac97d5)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup show active-toolchain || rustup toolchain install
+      - name: Registry, restart and PEP probes
+        run: cargo test --locked -p dos-kernel --test rv38_registry --no-fail-fast
+      - name: One secret in a 2-of-2 attestor set
+        if: always()
+        run: cargo test --locked -p dos-authority --test rv38_torsion --no-fail-fast
+
+  merged:
+    name: existing tests on fac97d5 merged with b75cdee
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: fac97d5e346e7daaadd9fa44decd79e58f25d187
+          fetch-depth: 0
+      - run: rustup show active-toolchain || rustup toolchain install
+      - name: Merge b75cdee (PR #46)
+        run: |
+          git -c user.name=review -c user.email=review@invalid merge --no-edit b75cdee26253bb1600295d2a1d7d5f1db84d31dc
+          echo "merged tree: $(git rev-parse 'HEAD^{tree}')"
+      - name: Test the merged workspace
+        run: cargo test --workspace --locked --no-fail-fast
+      - name: Clippy on the merged workspace
+        if: always()
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
