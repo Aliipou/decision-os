@@ -71,8 +71,10 @@ fn arb_request() -> impl Strategy<Value = Request> {
     prop_oneof![
         Just(Request::ListTools),
         arb_args().prop_map(|permit_jcs| Request::Execute { permit_jcs }),
-        (any::<[u8; 16]>(), any::<u64>())
-            .prop_map(|(token, expires_at_ms)| Request::Spend { token, expires_at_ms }),
+        (any::<[u8; 16]>(), any::<u64>()).prop_map(|(token, expires_at_ms)| Request::Spend {
+            token,
+            expires_at_ms
+        }),
         (arb_tool(), arb_args(), arb_consent()).prop_map(|(tool, args_jcs, consent)| {
             Request::ToolCall {
                 tool,

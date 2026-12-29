@@ -53,7 +53,11 @@ pub fn tool_hints(tool: &Value) -> Vec<String> {
 
 impl Upstream {
     /// Starts `argv`, runs `initialize`, `notifications/initialized` and `tools/list`.
-    pub fn start(argv: &[String], timeout: Duration, pass_env: &[String]) -> Result<Upstream, String> {
+    pub fn start(
+        argv: &[String],
+        timeout: Duration,
+        pass_env: &[String],
+    ) -> Result<Upstream, String> {
         let (prog, args) = argv.split_first().ok_or("no upstream command")?;
         let mut cmd = Command::new(prog);
         cmd.env_clear();

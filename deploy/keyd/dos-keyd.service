@@ -16,7 +16,9 @@ Type=simple
 User=dos-gate
 Group=dos-gate
 ExecStartPre=+/bin/chgrp dos-agent /run/dos-keyd
-ExecStart=/usr/local/bin/dos-keyd serve --home /var/lib/dos-keyd --policy /etc/dos-keyd/policy.toml --tools /etc/dos-keyd/tools.json --client agent --server cloud --unix /run/dos-keyd/keyd.sock --mode 0666 --irreversible delete_file
+# Peer uids (E-KEYD-1, D-44): TOOL_CALL/LIST_TOOLS only from dos-agent (the relay), SPEND
+# only from dos-exec (the executor); checked per frame with SO_PEERCRED.
+ExecStart=/bin/sh -c 'exec /usr/local/bin/dos-keyd serve --home /var/lib/dos-keyd --policy /etc/dos-keyd/policy.toml --tools /etc/dos-keyd/tools.json --client agent --server cloud --unix /run/dos-keyd/keyd.sock --mode 0666 --relay-uid "$(id -u dos-agent)" --executor-uid "$(id -u dos-exec)" --reversible read_file --reversible list_files'
 StandardError=journal
 Environment=HOME=/var/lib/dos-keyd
 RuntimeDirectory=dos-keyd

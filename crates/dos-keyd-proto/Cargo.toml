@@ -13,5 +13,9 @@ workspace = true
 [dependencies]
 dos-core = { path = "../dos-core" }
 
+# SO_PEERCRED without unsafe (E-KEYD-1, D-44); already in the tree through dos-store.
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", default-features = false, features = ["std", "net"] }
+
 [dev-dependencies]
 proptest = "1.12.0"

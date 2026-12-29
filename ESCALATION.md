@@ -642,6 +642,12 @@ relay uid.
 
 Recommend: 2 (cheap, closes a misconfiguration class and restricts SPEND). Decision needed.
 
+**Decided 2026-12-29 (D-44): option 2.** keyd answers TOOL_CALL and LIST_TOOLS only for the
+relay's uid and SPEND only for the executor's uid; the executor runs EXECUTE only for the
+relay's uid; uids come from the command line or unit; both refuse to start on a unix socket
+without them. Implemented on `task/keyd-split` (`dos_keyd_proto::net::peer_uid` via rustix,
+no `unsafe`; test `crates/dos-keyd/tests/peer_uid.rs`).
+
 ## E-KEYD-2 (task/keyd-split, 2026-12-26): Windows transport for keyd
 
 Std Rust has no named pipes and no AF_UNIX on Windows, and the workspace forbids `unsafe`. The
@@ -651,7 +657,8 @@ slice uses loopback TCP, which every local user can reach (development only; doc
 for the peer check; (b) keep Windows as agent-only and run keyd on a Linux host (the
 `task/gate-user` mode 2 stance); (c) loopback TCP plus a token in a file only the relay's user
 can read. Recommend: (b) now (matches `docs/gate-setup.md`: Windows is not a gate host), (a)
-later. Decision needed. Also on Windows: the ACL of keyd's home and key files is not checked by
+later. **Decided 2026-12-29 (D-44): (b)**; TCP stays development-only and refuses a
+non-loopback address; named pipes with ACLs are later work. Also on Windows: the ACL of keyd's home and key files is not checked by
 keyd (on Unix 0600 is enforced at load).
 
 ## E-KEYD-3 (task/keyd-split, 2026-12-26): dos-cell as the lock for irreversible effects
@@ -663,3 +670,8 @@ keyd (on Unix 0600 is enforced at load).
 thing-argument mapping live (keyd command line now; later the signed constitution); and whether
 upstream `destructiveHint` alone makes a tool irreversible (implemented: yes, fail-closed).
 Until then keyd refuses every irreversible call. Decision needed on the three points.
+
+**Decided 2026-12-29 (D-44):** irreversible is everything not on the owner-pinned reversible
+allow-list (D-34); `destructiveHint=true` is always irreversible; irreversible calls stay
+refused until dos-cell (#53) merges, then require the cell's signatures. Not yet implemented
+on `task/keyd-split`: keyd still uses the `--irreversible` deny-list plus `destructiveHint`.

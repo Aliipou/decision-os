@@ -20,7 +20,7 @@ User=dos-exec
 Group=dos-exec
 SupplementaryGroups=dos-agent
 ExecStartPre=+/bin/chgrp dos-agent /run/dos-executor
-ExecStart=/bin/sh -c 'exec /usr/local/bin/dos-executor serve --home /var/lib/dos-executor --server cloud --keyd-pub "$(cat /etc/dos-executor/keyd.pub)" --keyd-unix /run/dos-keyd/keyd.sock --unix /run/dos-executor/exec.sock --mode 0666 --pass-env CREDENTIALS_DIRECTORY --pass-env PATH -- /usr/local/lib/dos-gate/mcp-server'
+ExecStart=/bin/sh -c 'exec /usr/local/bin/dos-executor serve --home /var/lib/dos-executor --server cloud --keyd-pub "$(cat /etc/dos-executor/keyd.pub)" --keyd-unix /run/dos-keyd/keyd.sock --unix /run/dos-executor/exec.sock --mode 0666 --relay-uid "$(id -u dos-agent)" --pass-env CREDENTIALS_DIRECTORY --pass-env PATH -- /usr/local/lib/dos-gate/mcp-server'
 StandardError=journal
 Environment=HOME=/var/lib/dos-executor PATH=/usr/bin:/bin
 RuntimeDirectory=dos-executor

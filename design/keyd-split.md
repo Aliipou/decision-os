@@ -189,16 +189,20 @@ owners' dos-cell consent.
 | Send EXECUTE to keyd, or TOOL_CALL/SPEND to the executor | `wrong_endpoint` | both test files |
 | Read a key or the upstream token from the relay | relay links no key crate, never receives a key; the token lives only in the executor and the upstream | `relay_dependency_tree_has_no_key_crates`, `relay_binary_carries_no_key_crate_code`, Linux `/proc` memory and environ scan in `end_to_end_through_keyd_and_the_executor_the_relay_holds_no_secret` |
 | Talk to the upstream directly | its pipes exist only in the executor; credentials only in the executor's environment, passed by name (D-06) | design; deployment (`deploy/keyd/`), not tested here |
-| Spend tokens at keyd to burn permits | SPEND is open on keyd's socket: a relay that guesses a token id (128 random bits) could deny one call; it cannot cause one | OPEN: E-KEYD-1 (peer authentication would restrict SPEND to the executor's user) |
+| Spend tokens at keyd to burn permits | keyd reads each peer's uid (`SO_PEERCRED`) and answers SPEND only for the executor's uid | `a_peer_that_is_not_the_executor_cannot_spend` (Linux) |
+| Another local account (or the executor) asks keyd for permits | TOOL_CALL and LIST_TOOLS only for the relay's uid | `a_peer_that_is_not_the_relay_gets_no_permit` (Linux) |
+| Another local account sends EXECUTE to the executor | EXECUTE only for the relay's uid | code (`Executor::handle_frame`); not tested with a wrong uid |
+| Run keyd so that uids cannot be checked | keyd and the executor refuse to start on a unix socket without the uids, and with uids on TCP | `keyd_refuses_to_start_without_a_checkable_peer_rule` |
 | Read keyd's or the executor's files | separate OS users, 0700 home, 0600 keys, refused at load if group/other readable (Unix) | `keys.rs`; deployment |
-| Delete through an allowed tool | owner lists it with `--irreversible` (or the manifest marks `destructiveHint`): refused unless dos-cell consent; verification not wired yet, so always refused | `cell_consent_required` / `cell_consent_unverified` |
+| Delete through an allowed tool | every tool not pinned `--reversible`, and every `destructiveHint` tool, is irreversible: refused unless dos-cell consent; verification not wired yet, so always refused | `cell_consent_required` / `cell_consent_unverified`; `wipe` (destructiveHint, pinned reversible) still refused |
 | Starve keyd or the executor | 16 connections max each, 60 s idle timeout, bounded frames | code; not load-tested |
 
 Still trusted: the OS kernel, root and admin on the trusted host, the compiler,
 `ed25519-dalek`, `sha2`, sqlite, `serde_json`, and the owner who writes the policy, the
 manifest and the irreversible list. The manifest is now owner-pinned rather than read from the
 upstream at start: a server that adds a tool later is refused (`unknown_tool`) until the owner
-lists it. Still open: socket peer authentication (E-KEYD-1), Windows transport (E-KEYD-2); the
+lists it. Peers are checked by uid (E-KEYD-1, decided D-44); Windows is not a keyd host and
+TCP is development-only (E-KEYD-2, D-44). Still open: the
 upstream server itself (the executor forwards only permitted calls, but what the server does
 with them is its own code).
 
@@ -208,9 +212,10 @@ with them is its own code).
 reference for this split (one socket, a fixed command set, its own user) and the extra lock
 for irreversible effects. In keyd:
 
-1. The owner declares irreversible tools (`--irreversible TOOL`, later a signed constitution
-   field) and, per tool, which argument names the thing (for example `delete_file: path`).
-   Tools the upstream marks `destructiveHint` are irreversible by default.
+1. Every tool is irreversible unless the owner pins it reversible (`--reversible TOOL`, later
+   a signed constitution field; D-34, D-44). A tool the manifest marks `destructiveHint` is
+   irreversible even if pinned reversible. Per irreversible tool, the owner names the argument
+   that identifies the thing (for example `delete_file: path`).
 2. A TOOL_CALL for such a tool must carry the consent block (wire tag `01`): `thing`, `seq`,
    `exp`, one signature per holder, in the order of keyd's titles file.
 3. keyd requires `args[<thing argument>] == thing` (the consent is for this exact act), then
@@ -241,9 +246,10 @@ start.
 ## 9. Not done in this slice (next PRs)
 
 - dos-cell verification in keyd (section 7, step 3; ESCALATION E-KEYD-3).
-- Socket peer check (E-KEYD-1; would also restrict SPEND to the executor's user) and Windows
-  named-pipe transport with an ACL (E-KEYD-2); the TCP transport is development-only (any
-  local user can connect).
+- Windows named-pipe transport with an ACL (E-KEYD-2, later work per D-44); until then
+  Windows is not a keyd host and the TCP transport is development-only (any local user can
+  connect; no peer check). On Unix platforms other than Linux the peer uid is unknown, so a
+  configured keyd refuses every frame there.
 - Approvals and consent records over the human channel (keyd refuses every Ask as DEFER).
 - `decision-os mcp-proxy --keyd` wiring in dos-cli, the model proxy through keyd, more than one
   upstream per executor.

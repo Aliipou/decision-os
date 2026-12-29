@@ -1,5 +1,9 @@
 //! `dos-executor serve --home DIR --server NAME --keyd-pub HEX (--keyd-tcp ADDR | --keyd-unix PATH)
-//!     (--unix PATH [--mode OCTAL] | --tcp 127.0.0.1:PORT) [--pass-env NAME]... -- UPSTREAM...`
+//!     (--unix PATH [--mode OCTAL] --relay-uid UID | --tcp 127.0.0.1:PORT) [--pass-env NAME]...
+//!     -- UPSTREAM...`
+//!
+//! On a unix socket only the relay's uid may send EXECUTE (E-KEYD-1, D-44). TCP is
+//! development-only and loopback only.
 //!
 //! Run it as its own OS user, with the upstream's credentials in its environment (passed to
 //! the upstream only if named by `--pass-env`). Ready line on stderr:
@@ -21,6 +25,7 @@ fn run() -> Result<(), String> {
     let (mut home, mut server, mut keyd_pub, mut keyd) = (None, None, None, None);
     let (mut unix, mut tcp, mut mode) = (None::<PathBuf>, None::<String>, 0o600u32);
     let (mut pass_env, mut upstream) = (Vec::new(), Vec::new());
+    let mut relay_uid = None::<u32>;
     while let Some(a) = args.next() {
         let mut val = || args.next().ok_or(format!("{a} needs a value"));
         match a.as_str() {
@@ -41,11 +46,20 @@ fn run() -> Result<(), String> {
                 mode = u32::from_str_radix(&val()?, 8).map_err(|_| "--mode is octal")?;
             }
             "--pass-env" => pass_env.push(val()?),
+            "--relay-uid" => {
+                relay_uid = Some(val()?.parse().map_err(|_| "--relay-uid is a number")?);
+            }
             "--" => upstream.extend(args.by_ref()),
             other => return Err(format!("unknown argument {other}")),
         }
     }
+    match (&unix, relay_uid) {
+        (Some(_), None) => return Err("--unix needs --relay-uid".into()),
+        (None, Some(_)) => return Err("peer uids cannot be checked on TCP; use --unix".into()),
+        _ => {}
+    }
     let exec = Executor::open(Config {
+        relay_uid,
         home: home.ok_or("--home is required")?,
         server: server.ok_or("--server is required")?,
         keyd_pub: keyd_pub.ok_or("--keyd-pub is required")?,
@@ -55,7 +69,8 @@ fn run() -> Result<(), String> {
         pass_env,
     })?;
     let exec = Arc::new(exec);
-    let handler: Handler = Arc::new(move |f: &[u8]| exec.handle_frame(f));
+    let handler: Handler =
+        Arc::new(move |p: dos_keyd_proto::net::Peer, f: &[u8]| exec.handle_frame(p, f));
     match (unix, tcp) {
         (Some(path), None) => {
             #[cfg(unix)]

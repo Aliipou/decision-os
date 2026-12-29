@@ -1,7 +1,9 @@
 //! Framed transport shared by dos-keyd, the executor and the relay. No keys, no policy: a
 //! server answers each request frame with the response frame its handler returns; a client
-//! sends one request and reads one response. Linux uses unix sockets; loopback TCP exists for
-//! development and tests only (any local user can connect to it, no peer check).
+//! sends one request and reads one response. Linux uses unix sockets, and the server learns
+//! each peer's uid from the kernel (`SO_PEERCRED`, decision D-44) and hands it to the handler,
+//! which decides per frame kind. Loopback TCP exists for development and tests only (any local
+//! user can connect to it; the peer uid is unknown).
 
 use std::io::{Read, Write};
 use std::sync::Arc;
@@ -21,16 +23,25 @@ pub const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 /// peer receives the answer instead of a reset on Windows).
 pub const DRAIN_LIMIT: u64 = 64 * 1024;
 
-/// Turns one request frame into one response frame. Must not panic (the server catches a
-/// panic anyway and answers INDETERMINATE).
-pub type Handler = Arc<dyn Fn(&[u8]) -> Vec<u8> + Send + Sync>;
+/// Who is on the other end of a connection, as the kernel reports it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Peer {
+    /// The peer's uid from `SO_PEERCRED` (Linux unix sockets). `None` on TCP and on other
+    /// platforms: a handler that requires a uid must then refuse.
+    pub uid: Option<u32>,
+}
+
+/// Turns one request frame from `Peer` into one response frame. Must not panic (the server
+/// catches a panic anyway and answers INDETERMINATE).
+pub type Handler = Arc<dyn Fn(Peer, &[u8]) -> Vec<u8> + Send + Sync>;
 
 /// The response frame for `r`; never fails (an out-of-bound response becomes INDETERMINATE).
 pub fn encode(r: &Response) -> Vec<u8> {
     match encode_response(r) {
         Ok(b) => b,
-        Err(_) => encode_response(&refusal(Status::Indeterminate, "internal", ""))
-            .unwrap_or_default(),
+        Err(_) => {
+            encode_response(&refusal(Status::Indeterminate, "internal", "")).unwrap_or_default()
+        }
     }
 }
 
@@ -43,8 +54,8 @@ pub fn bad_request(e: DecodeError) -> Response {
     )
 }
 
-fn answer(handler: &Handler, frame: &[u8]) -> Vec<u8> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handler(frame))).unwrap_or_else(
+fn answer(handler: &Handler, peer: Peer, frame: &[u8]) -> Vec<u8> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handler(peer, frame))).unwrap_or_else(
         |_| {
             encode(&refusal(
                 Status::Indeterminate,
@@ -58,11 +69,11 @@ fn answer(handler: &Handler, frame: &[u8]) -> Vec<u8> {
 /// Serves one connection: frames in order until the peer closes. A refused header gets one
 /// BAD_REQUEST answer, a bounded drain of what the peer already sent, and the connection is
 /// closed (no resynchronisation).
-pub fn serve_conn<S: Read + Write>(handler: &Handler, s: &mut S) {
+pub fn serve_conn<S: Read + Write>(handler: &Handler, peer: Peer, s: &mut S) {
     loop {
         match read_request_frame(s) {
             Ok(frame) => {
-                let out = answer(handler, &frame);
+                let out = answer(handler, peer, &frame);
                 if s.write_all(&out).and_then(|()| s.flush()).is_err() {
                     return;
                 }
@@ -114,14 +125,29 @@ pub fn serve_tcp(handler: Handler, listener: std::net::TcpListener) -> Result<()
             .name("keyd-conn".into())
             .spawn(move || {
                 let _slot = slot;
-                serve_conn(&h, &mut s);
+                serve_conn(&h, Peer { uid: None }, &mut s);
             });
     }
     Ok(())
 }
 
-/// Production transport on Unix: a socket file chmod'ed to `mode` after bind. Access is
-/// limited by the directory it lives in (deployment); a peer uid check is ESCALATION E-KEYD-1.
+/// The peer's uid of a unix socket connection (`SO_PEERCRED`). `Err` if the kernel does not
+/// answer: the caller closes the connection.
+#[cfg(target_os = "linux")]
+pub fn peer_uid(s: &std::os::unix::net::UnixStream) -> std::io::Result<Option<u32>> {
+    let cred = rustix::net::sockopt::socket_peercred(s)?;
+    Ok(Some(cred.uid.as_raw()))
+}
+
+/// Other Unix platforms: unknown, so a handler that requires a uid refuses every frame.
+#[cfg(all(unix, not(target_os = "linux")))]
+pub fn peer_uid(_s: &std::os::unix::net::UnixStream) -> std::io::Result<Option<u32>> {
+    Ok(None)
+}
+
+/// Production transport on Unix: a socket file chmod'ed to `mode` after bind, inside a
+/// directory that limits who can reach it (deployment). Each connection's peer uid is read
+/// from the kernel and passed to the handler (E-KEYD-1, D-44).
 #[cfg(unix)]
 pub fn serve_unix(handler: Handler, path: &std::path::Path, mode: u32) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt as _;
@@ -133,6 +159,7 @@ pub fn serve_unix(handler: Handler, path: &std::path::Path, mode: u32) -> Result
     let busy = Arc::new(AtomicUsize::new(0));
     for conn in listener.incoming() {
         let Ok(mut s) = conn else { continue };
+        let Ok(uid) = peer_uid(&s) else { continue };
         let Some(slot) = take_slot(&busy) else {
             continue;
         };
@@ -142,7 +169,7 @@ pub fn serve_unix(handler: Handler, path: &std::path::Path, mode: u32) -> Result
             .name("keyd-conn".into())
             .spawn(move || {
                 let _slot = slot;
-                serve_conn(&h, &mut s);
+                serve_conn(&h, Peer { uid }, &mut s);
             });
     }
     Ok(())

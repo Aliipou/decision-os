@@ -16,8 +16,10 @@ use dos_keyd_proto::net::Client;
 use dos_keyd_proto::permit::{Permit, token_hex};
 use dos_keyd_proto::*;
 
-const POLICY: &str = "profile = \"strict\"\n\n[[rule]]\ntool = \"read_file\"\ndecision = \"allow\"\n";
-const TOOLS: &str = r#"{"tools":[{"name":"read_file","annotations":{"readOnlyHint":true}},{"name":"write_file"}]}"#;
+const POLICY: &str =
+    "profile = \"strict\"\n\n[[rule]]\ntool = \"read_file\"\ndecision = \"allow\"\n";
+const TOOLS: &str =
+    r#"{"tools":[{"name":"read_file","annotations":{"readOnlyHint":true}},{"name":"write_file"}]}"#;
 
 fn bin(pkg: &str, name: &str) -> PathBuf {
     let exe = std::env::current_exe().unwrap();
@@ -91,6 +93,7 @@ fn start(name: &str) -> Fx {
         .args(["--policy".as_ref(), root.join("policy.toml").as_os_str()])
         .args(["--tools".as_ref(), root.join("tools.json").as_os_str()])
         .args(["--client", "t", "--server", "fake", "--tcp", "127.0.0.1:0"])
+        .args(["--reversible", "read_file", "--reversible", "write_file"])
         .stdin(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
@@ -101,8 +104,22 @@ fn start(name: &str) -> Fx {
     let mut exec = Command::new(env!("CARGO_BIN_EXE_dos-executor"))
         .arg("serve")
         .args(["--home".as_ref(), root.join("exec").as_os_str()])
-        .args(["--server", "fake", "--keyd-pub", &pubkey, "--keyd-tcp", &keyd_addr])
-        .args(["--tcp", "127.0.0.1:0", "--pass-env", "SystemRoot", "--pass-env", "PATH"])
+        .args([
+            "--server",
+            "fake",
+            "--keyd-pub",
+            &pubkey,
+            "--keyd-tcp",
+            &keyd_addr,
+        ])
+        .args([
+            "--tcp",
+            "127.0.0.1:0",
+            "--pass-env",
+            "SystemRoot",
+            "--pass-env",
+            "PATH",
+        ])
         .arg("--")
         .arg(bin("dos-exec", "dos-exec-fake-mcp"))
         .arg(root.join("server.log"))

@@ -11,6 +11,11 @@
 //! - SPEND (from the executor's PEP): spends a token id once in keyd's durable store, at
 //!   keyd's clock.
 //! - EXECUTE is refused: effects run in `dos-executor`, which holds the upstream credentials.
+//!
+//! Peers (E-KEYD-1, D-44): on a unix socket keyd knows each peer's uid from the kernel. With
+//! [`PeerUids`] configured, LIST_TOOLS and TOOL_CALL are answered only for the relay's uid and
+//! SPEND only for the executor's uid; any other peer, or a peer whose uid is unknown, is
+//! refused (`peer_not_allowed`) before the frame is acted on.
 #![forbid(unsafe_code)]
 
 pub mod keys;
@@ -25,10 +30,10 @@ use dos_core::sign::SigningKey;
 use dos_core::store::{AuditSink, Spend, SpentStore, StoreError};
 use dos_core::verdict::Verdict;
 use dos_decision::{Call, Decision, FixedEnv, Flavor, GatewayPolicy, Value as Py, evaluate};
-use dos_keyd_proto::net::{bad_request, encode};
+use dos_kernel::{Decided, Kernel, Minter, PolicySource, Proposal, Target};
+use dos_keyd_proto::net::{Peer, bad_request, encode};
 use dos_keyd_proto::permit::{Permit, token_hex};
 use dos_keyd_proto::{Request, Response, Status, decode_request, refusal};
-use dos_kernel::{Decided, Kernel, Minter, PolicySource, Proposal, Target};
 use dos_store::SqliteSpentStore;
 use serde_json::Value;
 
@@ -113,7 +118,19 @@ impl PolicySource for KeydPolicy {
 
 // ------------------------------------------------------------------ keyd
 
+/// Which uid may send what (from keyd's command line or unit, never from a peer).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PeerUids {
+    /// The relay's uid: LIST_TOOLS and TOOL_CALL.
+    pub relay: u32,
+    /// The executor's uid: SPEND.
+    pub executor: u32,
+}
+
 pub struct Config {
+    /// `Some` on the production unix socket: every frame is checked against the peer's uid.
+    /// `None` only for the development TCP transport (no peer check is possible there).
+    pub peers: Option<PeerUids>,
     /// keyd's own home: `kernel.key`, `kernel.pub`, `audit.key`, `spent.sqlite`, `audit.jsonl`.
     pub home: PathBuf,
     /// The policy text (TOML) and its origin for error messages.
@@ -126,10 +143,11 @@ pub struct Config {
     /// The owner's tool manifest: a `tools/list` result (`{"tools":[...]}`). Only these tools
     /// can get a permit; their annotations are the hints the policy sees.
     pub tools: Value,
-    /// Tools whose effect cannot be undone. They need a dos-cell owner consent
-    /// (`design/keyd-split.md` 7), which this version does not verify yet, so they are
-    /// always refused. Tools the manifest marks `destructiveHint` are treated the same.
-    pub irreversible: BTreeSet<String>,
+    /// The owner-pinned reversible allow-list (D-34, D-44). Every other tool is irreversible
+    /// and needs a dos-cell owner consent (`design/keyd-split.md` 7), which this version does
+    /// not verify yet, so it is always refused. A tool the manifest marks `destructiveHint` is
+    /// irreversible even if listed here.
+    pub reversible: BTreeSet<String>,
 }
 
 pub struct Keyd {
@@ -141,7 +159,8 @@ pub struct Keyd {
     hints: BTreeMap<String, Vec<String>>,
     server: String,
     actor: String,
-    irreversible: BTreeSet<String>,
+    reversible: BTreeSet<String>,
+    peers: Option<PeerUids>,
 }
 
 fn now_ms() -> i64 {
@@ -234,7 +253,8 @@ impl Keyd {
             hints,
             server: c.server,
             actor: format!("agent:{}", c.client),
-            irreversible: c.irreversible,
+            reversible: c.reversible,
+            peers: c.peers,
         })
     }
 
@@ -273,12 +293,39 @@ impl Keyd {
         refusal(status, code, msg)
     }
 
-    /// One request frame in, one response frame out.
-    pub fn handle_frame(&self, frame: &[u8]) -> Vec<u8> {
+    /// One request frame from `peer` in, one response frame out.
+    pub fn handle_frame(&self, peer: Peer, frame: &[u8]) -> Vec<u8> {
         encode(&match decode_request(frame) {
-            Ok(r) => self.handle(r),
+            Ok(r) => match self.peer_refusal(peer, &r) {
+                Some(refused) => refused,
+                None => self.handle(r),
+            },
             Err(e) => bad_request(e),
         })
+    }
+
+    /// `Some(refusal)` if `peer` may not send `r`. Without configured uids (development TCP)
+    /// every peer may send every kind.
+    pub fn peer_refusal(&self, peer: Peer, r: &Request) -> Option<Response> {
+        let rule = self.peers?;
+        let wanted = match r {
+            Request::ListTools | Request::ToolCall { .. } => rule.relay,
+            Request::Spend { .. } => rule.executor,
+            // Refused anyway (wrong_endpoint); no peer check needed to say so.
+            Request::Execute { .. } => return None,
+        };
+        if peer.uid == Some(wanted) {
+            return None;
+        }
+        let who = peer
+            .uid
+            .map_or_else(|| "unknown".to_owned(), |u| u.to_string());
+        eprintln!("dos-keyd: refused a frame from uid {who}");
+        Some(refusal(
+            Status::Denied,
+            "peer_not_allowed",
+            "this peer may not send this frame",
+        ))
     }
 
     pub fn handle(&self, r: Request) -> Response {
@@ -343,8 +390,9 @@ impl Keyd {
         let Some(hints) = self.hints.get(tool) else {
             return self.refuse(Status::Denied, "unknown_tool", tool, "no such tool");
         };
-        if self.irreversible.contains(tool) || hints.iter().any(|h| h == "hint:destructive") {
-            // design 7: needs a dos-cell owner consent; not verified in this version.
+        if !self.reversible.contains(tool) || hints.iter().any(|h| h == "hint:destructive") {
+            // Irreversible unless the owner pinned it reversible (D-44). design 7: needs a
+            // dos-cell owner consent; not verified in this version, so refused.
             let code = if has_consent {
                 "cell_consent_unverified"
             } else {
@@ -362,7 +410,12 @@ impl Keyd {
             _ => return self.refuse(Status::Denied, "malformed_action", tool, "bad arguments"),
         };
         let (Ok(nonce), Ok(token)) = (random16(), random16()) else {
-            return self.refuse(Status::Indeterminate, "no_randomness", tool, "no randomness");
+            return self.refuse(
+                Status::Indeterminate,
+                "no_randomness",
+                tool,
+                "no randomness",
+            );
         };
         let proposal = Proposal {
             target: Target::Tool {

@@ -54,7 +54,12 @@ impl Permit {
             ("decision".into(), object(&self.decision)?),
             (
                 "hints".into(),
-                Value::Array(self.hints.iter().map(|h| Value::String(h.clone())).collect()),
+                Value::Array(
+                    self.hints
+                        .iter()
+                        .map(|h| Value::String(h.clone()))
+                        .collect(),
+                ),
             ),
             ("signature".into(), Value::String(self.signature.clone())),
             ("token_id".into(), Value::String(self.token_id.clone())),

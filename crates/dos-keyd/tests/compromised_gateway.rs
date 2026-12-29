@@ -39,7 +39,8 @@ const TOOLS: &str = r#"{"tools":[
  {"name":"read_file","annotations":{"readOnlyHint":true}},
  {"name":"write_file"},
  {"name":"delete_everything"},
- {"name":"ask_roots"}]}"#;
+ {"name":"ask_roots"},
+ {"name":"wipe","annotations":{"destructiveHint":true}}]}"#;
 
 struct Fx {
     root: PathBuf,
@@ -67,7 +68,8 @@ fn start(name: &str) -> Fx {
         .args(["--policy".as_ref(), root.join("policy.toml").as_os_str()])
         .args(["--tools".as_ref(), root.join("tools.json").as_os_str()])
         .args(["--client", "t", "--server", "fake", "--tcp", "127.0.0.1:0"])
-        .args(["--irreversible", "delete_everything"])
+        .args(["--reversible", "read_file", "--reversible", "write_file"])
+        .args(["--reversible", "ask_roots", "--reversible", "wipe"])
         .stdin(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
@@ -130,8 +132,8 @@ fn refused(r: &Response) -> (Status, &str) {
 
 /// An OK body from keyd is a permit, and only ever for the one tool the policy allows.
 fn assert_read_file_permit(body: &[u8]) -> Permit {
-    let p = Permit::parse(body)
-        .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(body)));
+    let p =
+        Permit::parse(body).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(body)));
     let d = String::from_utf8_lossy(&p.decision).into_owned();
     assert!(d.contains(r#""capability":"tool:fake/read_file""#), "{d}");
     assert!(d.contains(r#""verdict":"ALLOW""#), "{d}");
@@ -161,7 +163,13 @@ fn policy_decides_permits_and_spends_once() {
         fx.ask(&call("ask_roots", "{}")),
         Response::Refused { .. }
     ));
-    // Irreversible: refused without a dos-cell consent, and with one (not verified yet).
+    // destructiveHint is irreversible even when the owner listed the tool as reversible.
+    assert_eq!(
+        refused(&fx.ask(&call("wipe", "{}"))),
+        (Status::Deferred, "cell_consent_required")
+    );
+    // Irreversible (not on the reversible list): refused without a dos-cell consent, and
+    // with one (not verified yet).
     assert_eq!(
         refused(&fx.ask(&call("delete_everything", "{}"))),
         (Status::Deferred, "cell_consent_required")

@@ -16,6 +16,8 @@ first start, the owner copies `/var/lib/dos-keyd/kernel.pub` to `/etc/dos-execut
 (pinning) and writes `/etc/dos-keyd/tools.json` (`{"tools":[...]}`, the server's tools as the
 owner approves them).
 
-Peer authentication beyond the directory mode is ESCALATION E-KEYD-1 (until then, any process
-in group `dos-agent` can send SPEND to keyd and burn a permit whose token id it knows; it cannot
-cause an effect). Windows is not a keyd host (E-KEYD-2).
+Peers (E-KEYD-1, decided D-44): keyd and the executor read each connection's uid with
+`SO_PEERCRED`. keyd answers LIST_TOOLS and TOOL_CALL only for `dos-agent`'s uid and SPEND only
+for `dos-exec`'s uid; the executor runs EXECUTE only for `dos-agent`'s uid. Both refuse to start
+on a unix socket without these uids. Windows is not a keyd host (E-KEYD-2, D-44): TCP is
+development-only and loopback-only.

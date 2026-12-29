@@ -152,6 +152,7 @@ fn start_trusted(root: &Path, token: &str) -> (Kill, Kill, String, String) {
         .args(["--policy".as_ref(), root.join("policy.toml").as_os_str()])
         .args(["--tools".as_ref(), root.join("tools.json").as_os_str()])
         .args(["--client", "t", "--server", "fake", "--tcp", "127.0.0.1:0"])
+        .args(["--reversible", "read_file", "--reversible", "write_file"])
         .stdin(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
@@ -162,7 +163,14 @@ fn start_trusted(root: &Path, token: &str) -> (Kill, Kill, String, String) {
     let mut exec = Command::new(bin("dos-executor", "dos-executor"))
         .arg("serve")
         .args(["--home".as_ref(), root.join("exec").as_os_str()])
-        .args(["--server", "fake", "--keyd-pub", &pubkey, "--keyd-tcp", &keyd_addr])
+        .args([
+            "--server",
+            "fake",
+            "--keyd-pub",
+            &pubkey,
+            "--keyd-tcp",
+            &keyd_addr,
+        ])
         .args(["--tcp", "127.0.0.1:0"])
         .args(["--pass-env", "SystemRoot", "--pass-env", "PATH"])
         .args(["--pass-env", "UPSTREAM_API_TOKEN", "--"])

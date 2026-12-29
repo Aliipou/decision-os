@@ -91,9 +91,14 @@ pub enum Request {
         consent: Option<CellConsent>,
     },
     /// To the executor: run the effect of this permit (JCS bytes of the permit object).
-    Execute { permit_jcs: Vec<u8> },
+    Execute {
+        permit_jcs: Vec<u8>,
+    },
     /// To keyd, from the executor: spend this token id once (keyd's durable store and clock).
-    Spend { token: [u8; 16], expires_at_ms: u64 },
+    Spend {
+        token: [u8; 16],
+        expires_at_ms: u64,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

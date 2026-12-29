@@ -141,10 +141,9 @@ pub fn on_message(peers: &Peers, msg: &Value) -> Option<Value> {
             // keyd decides; only an OK answer is a permit, and only a permit reaches the
             // executor. A refusal is passed back as is.
             match peers.keyd.call(&req) {
-                Ok(Response::Ok(permit_jcs)) => answer(
-                    peers.executor.call(&Request::Execute { permit_jcs }),
-                    &id,
-                ),
+                Ok(Response::Ok(permit_jcs)) => {
+                    answer(peers.executor.call(&Request::Execute { permit_jcs }), &id)
+                }
                 other => answer(other, &id),
             }
         }

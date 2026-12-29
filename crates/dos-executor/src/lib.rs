@@ -11,7 +11,8 @@
 //! - intent and outcome go to the executor's own signed audit log;
 //! - the effect sends exactly the signed payload to the upstream.
 //!
-//! It accepts only EXECUTE frames; everything else is refused.
+//! It accepts only EXECUTE frames; everything else is refused. On a unix socket it accepts
+//! them only from the relay's uid (`SO_PEERCRED`, E-KEYD-1, D-44).
 #![forbid(unsafe_code)]
 
 pub mod keys;
@@ -26,7 +27,7 @@ use dos_core::store::{
     AuditReceipt, AuditSink, KeyStore, RevocationSource, Spend, SpendAt, SpentStore, StoreError,
 };
 use dos_core::verdict::Verdict;
-use dos_keyd_proto::net::{Client, bad_request, encode};
+use dos_keyd_proto::net::{Client, Peer, bad_request, encode};
 use dos_keyd_proto::permit::{Permit, token_bytes};
 use dos_keyd_proto::{Request, Response, Status, decode_request, refusal};
 use dos_pep::{Class, Pep, Request as PepRequest};
@@ -65,7 +66,8 @@ pub struct KeydSpent(pub Client);
 impl KeydSpent {
     fn ask(&self, token_id: &str, expires_at_unix_ms: i64) -> Result<SpendAt, StoreError> {
         let token = token_bytes(token_id).ok_or(StoreError::InvalidInput)?;
-        let expires_at_ms = u64::try_from(expires_at_unix_ms).map_err(|_| StoreError::InvalidInput)?;
+        let expires_at_ms =
+            u64::try_from(expires_at_unix_ms).map_err(|_| StoreError::InvalidInput)?;
         let resp = self
             .0
             .call(&Request::Spend {
@@ -132,6 +134,9 @@ impl AuditSink for PepSink {
 }
 
 pub struct Config {
+    /// The relay's uid: the only peer whose EXECUTE frames are run. `None` only for the
+    /// development TCP transport.
+    pub relay_uid: Option<u32>,
     /// The executor's home: `audit.key`, `audit.jsonl`.
     pub home: PathBuf,
     /// The server name; a permit for another server is refused.
@@ -152,6 +157,7 @@ pub struct Executor {
     audit: PepSink,
     upstream: Upstream,
     server: String,
+    relay_uid: Option<u32>,
 }
 
 fn now_ms() -> i64 {
@@ -189,12 +195,22 @@ impl Executor {
             audit: PepSink(sink),
             upstream,
             server: c.server,
+            relay_uid: c.relay_uid,
         })
     }
 
     /// One request frame in, one response frame out.
-    pub fn handle_frame(&self, frame: &[u8]) -> Vec<u8> {
+    pub fn handle_frame(&self, peer: Peer, frame: &[u8]) -> Vec<u8> {
         encode(&match decode_request(frame) {
+            Ok(Request::Execute { .. })
+                if self.relay_uid.is_some_and(|want| peer.uid != Some(want)) =>
+            {
+                refusal(
+                    Status::Denied,
+                    "peer_not_allowed",
+                    "this peer may not send this frame",
+                )
+            }
             Ok(Request::Execute { permit_jcs }) => self.execute(&permit_jcs),
             Ok(_) => refusal(
                 Status::Denied,
