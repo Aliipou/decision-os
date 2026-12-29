@@ -1,0 +1,40 @@
+name: dos-cell
+
+# The cell's shell (src/main.rs) is Unix-only, so its lints and tests/shell.rs only mean
+# something on Linux. Runs as an ordinary user: no root, no bubblewrap (room/test.sh is separate).
+on:
+  # push too: a PR with merge conflicts gets no pull_request runs.
+  push:
+    branches: ["proof/**"]
+    paths:
+      - "crates/dos-cell/**"
+      - ".github/workflows/dos-cell.yml"
+      - "Cargo.lock"
+  pull_request:
+    paths:
+      - "crates/dos-cell/**"
+      - ".github/workflows/dos-cell.yml"
+      - "Cargo.lock"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install the pinned toolchain with clippy
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup component add clippy rustfmt
+      - name: Format
+        run: cargo fmt -p dos-cell -- --check
+      - name: Clippy (warnings are errors)
+        run: cargo clippy -p dos-cell --all-targets --locked -- -D warnings
+      - name: Tests (lib, Lean table, setup, shell)
+        run: cargo test -p dos-cell --locked --no-fail-fast -- --test-threads=4

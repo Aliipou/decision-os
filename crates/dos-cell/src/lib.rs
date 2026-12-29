@@ -45,7 +45,7 @@ pub fn valid_id(s: &str) -> bool {
 
 /// Read who the people are (`name key`) and whose each thing is (`thing person...`). Refuses the
 /// whole setup on: a person who is a thing, one key under two names, a weak key, a thing listed
-/// twice or without anyone, a holder who is not a known person.
+/// twice or without anyone, a holder who is not a known person, a holder named twice for one thing.
 pub fn load(people: &str, titles: &str) -> Result<Titles, String> {
     let mut keys = BTreeMap::new();
     let mut seen = BTreeSet::new();
@@ -72,7 +72,8 @@ pub fn load(people: &str, titles: &str) -> Result<Titles, String> {
         } else {
             let known = |n: &&str| Some(((*n).to_owned(), *keys.get(*n)?));
             let all: Option<Vec<_>> = names.iter().map(known).collect();
-            all.filter(|a| (1..=MAX_HOLDERS).contains(&a.len()))
+            let once = names.iter().collect::<BTreeSet<_>>().len() == names.len();
+            all.filter(|a| once && (1..=MAX_HOLDERS).contains(&a.len()))
                 .ok_or_else(bad)?
         };
         if keys.contains_key(id) || out.insert(id.to_owned(), holders).is_some() {

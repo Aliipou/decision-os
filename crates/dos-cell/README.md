@@ -31,7 +31,8 @@ the rest:
 |---|---|
 | `allowed` | **proved for all inputs on the compiled machine code** (`verif/cell-binary/prove.py`: symbolic execution, x86-64, the probe's copy of the function), and equal on a 1344-row table the Lean definition computes |
 | `consented`, `load`, `parse` | tests (all 125 signer combinations for three holders, 2 million random edits), 16 of 16 mutants caught |
-| `main.rs`: log, restart, deletion, socket | `room/test.sh` only |
+| `load`: a holder named twice for one thing | `tests/setup.rs` |
+| `main.rs`: log, restart, deletion, socket | `room/test.sh`, and `tests/shell.rs` (Linux, ordinary user): directory checks, deletion through the checked handle, log repair after a failed write, slow clients. TESTED: 11 of 11 passed on Linux in workflow `dos-cell`, run 52448380257 (commit 509df84); failed 10 of 11 before the fix (run 52414705372). macOS not yet run |
 
 Next: prove `consented`, `parse` and the bookkeeping of `main.rs` against `step` with Verus or
 Aeneas in CI. `main.rs` touches the operating system, so part of it stays an assumption.
@@ -54,6 +55,18 @@ delete THING NUMBER EXPIRY SIGNATURE...               # what the agent sends, ho
 root and creates two users, so use a throwaway machine.
 
 ## What it does not do
+
+- It trusts its own directories only as far as their owner. `serve` refuses to start unless ROOT
+  and the socket's directory are owned by the cell's user, not writable by group or others, and
+  not symlinks, and it deletes through the handle of the ROOT it checked. It does not check the
+  directories above them, or the log, people and titles files: keep those root-owned and
+  unwritable for the agent (as `room/test.sh` does).
+- A failed log write is cut back to the last whole entry and the number stays unspent. If even
+  that fails, the cell stops; a restart drops a half entry at the end. A failed `fsync` is taken
+  as a failed write.
+- Slow clients: each client gets 2 s to send its line and 2 s to take the reply, on its own
+  thread; commands still run one at a time. At most 32 clients are read at once and the rest are
+  closed straight away, so a flood of clients can delay others by up to about 4 s, not stop them.
 
 - It checks who agreed, not whether the thing agreed to is good. A person can still be
   deceived or pressured into signing. `agree` shows the kernel's own words, never the agent's.

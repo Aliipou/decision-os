@@ -9,19 +9,33 @@ mod unix {
     use dos_cell::{NOBODY, withdraw_message};
     use dos_cell::{delete_message, hex, load, parse, render, signed, unhex, valid_id};
     use ed25519_dalek::{Signer, SigningKey};
+    use rustix::fs::{AtFlags, FileType, Mode, OFlags, chmodat, fstat, open, statat, unlinkat};
+    use rustix::io::Errno;
     use std::collections::BTreeMap;
     use std::fs::{self, File, OpenOptions};
     use std::io::{Error, Read, Result, Write};
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    use std::os::fd::OwnedFd;
+    use std::os::unix::fs::OpenOptionsExt;
     use std::os::unix::net::{UnixListener, UnixStream};
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc::{Sender, channel};
+    use std::thread;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+    /// Most clients being read at once. More are closed straight away. A slot frees within
+    /// 4 s (2 s to send the line, 2 s to take the reply), so a flood delays others by that much.
+    const MAX_CLIENTS: usize = 32;
 
     struct Cell {
         name: String,
         titles: Titles,
-        root: PathBuf,
+        /// The ROOT directory checked at start, used through this handle from then on.
+        root: OwnedFd,
         log: File,
+        /// Length of the log up to its last whole entry.
+        len: u64,
         used: BTreeMap<String, u64>,
     }
 
@@ -30,11 +44,33 @@ mod unix {
         t.map(|d| d.as_secs()).map_err(Error::other)
     }
 
+    fn file_type(st: &rustix::fs::Stat) -> FileType {
+        FileType::from_raw_mode(st.st_mode)
+    }
+
+    /// Open a directory that only the cell's own user can change: owned by its effective user,
+    /// not writable by group or others, and not a symlink. Anyone else able to write in it could
+    /// swap an entry between a check and its use.
+    fn own_dir(path: &Path) -> Result<OwnedFd> {
+        let why = |e: &dyn std::fmt::Display| Error::other(format!("{}: {e}", path.display()));
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let dir = open(path, flags, Mode::empty()).map_err(|e| why(&e))?;
+        let st = fstat(&dir)?;
+        if st.st_uid != rustix::process::geteuid().as_raw() {
+            return Err(why(&"not owned by the cell's user"));
+        }
+        if st.st_mode & 0o022 != 0 {
+            return Err(why(&"group or others can write in it"));
+        }
+        Ok(dir)
+    }
+
     impl Cell {
         fn open(name: &str, root: &str, log: &str, people: &str, titles: &str) -> Result<Self> {
             if !valid_id(name) {
                 return Err(Error::other("bad cell name"));
             }
+            let root = own_dir(Path::new(root))?;
             let read = |p| fs::read_to_string(p);
             let titles = load(&read(people)?, &read(titles)?).map_err(Error::other)?;
             // A missing log is an error, not empty: a lost log must not make old approvals new.
@@ -43,8 +79,9 @@ mod unix {
             file.read_to_end(&mut text)?;
             // A half-written last entry never reached its deletion, so it did not happen.
             let whole = text.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+            let len = u64::try_from(whole).map_err(Error::other)?;
             if whole < text.len() {
-                file.set_len(u64::try_from(whole).map_err(Error::other)?)?;
+                file.set_len(len)?;
                 file.sync_all()?;
                 text.truncate(whole);
             }
@@ -60,8 +97,9 @@ mod unix {
             Ok(Self {
                 name: name.into(),
                 titles,
-                root: root.into(),
+                root,
                 log: file,
+                len,
                 used,
             })
         }
@@ -71,13 +109,44 @@ mod unix {
         }
 
         fn exists(&self, id: &str) -> bool {
-            fs::symlink_metadata(self.root.join(id)).is_ok_and(|m| m.is_file())
+            let st = statat(&self.root, id, AtFlags::SYMLINK_NOFOLLOW);
+            st.is_ok_and(|st| file_type(&st) == FileType::RegularFile)
         }
 
-        /// Spend the number, in memory first: a failed write must not leave it usable.
-        fn spend(&mut self, id: &str, cmd: &Cmd) -> Result<()> {
+        /// Write the entry that spends the number; true once it is on disk. A failed write is
+        /// cut back to the last whole entry, so the number stays unspent here as it would after
+        /// a restart, and the next entry starts on a clean line. If the log cannot be cut back
+        /// the cell cannot know what it says: that error stops the cell.
+        fn spend(&mut self, id: &str, cmd: &Cmd) -> Result<bool> {
+            let line = render(cmd) + "\n";
+            let n = u64::try_from(line.len()).map_err(Error::other)?;
+            if let Err(e) = self.append(line.as_bytes()) {
+                eprintln!("dos-cell: log write failed, cutting back: {e}");
+                self.cut_back()?;
+                return Ok(false);
+            }
+            self.len += n;
             *self.used.entry(id.into()).or_insert(0) += 1;
-            self.log.write_all((render(cmd) + "\n").as_bytes())?;
+            Ok(true)
+        }
+
+        fn append(&mut self, bytes: &[u8]) -> Result<()> {
+            #[cfg(debug_assertions)]
+            if injected("DOS_CELL_FAIL_WRITES") {
+                let half = bytes.get(..bytes.len() / 2).unwrap_or_default();
+                self.log.write_all(half)?; // test hook, absent from release builds
+                return Err(Error::other("injected write failure"));
+            }
+            self.log.write_all(bytes)?;
+            self.log.sync_all()
+        }
+
+        fn cut_back(&mut self) -> Result<()> {
+            #[cfg(debug_assertions)]
+            if std::env::var_os("DOS_CELL_FAIL_REPAIR").is_some() {
+                return Err(Error::other("injected repair failure")); // test hook
+            }
+            self.log.set_len(self.len)?;
             self.log.sync_all()
         }
 
@@ -95,20 +164,30 @@ mod unix {
             out
         }
 
+        /// Err only when the cell must stop.
         fn delete(&mut self, a: &Approval, sigs: &[Sig]) -> Result<bool> {
             let Some(holders) = self.titles.get(&a.id) else {
                 return Ok(false); // nobody knows whose it is, so nobody can agree
             };
+            let Ok(now) = now() else {
+                return Ok(false); // a clock before 1970 makes no approval current
+            };
             let yes = consented(&self.name, a, holders, sigs);
-            if !allowed(a, self.used(&a.id), now()?, TTL, yes, self.exists(&a.id)) {
+            if !allowed(a, self.used(&a.id), now, TTL, yes, self.exists(&a.id)) {
                 return Ok(false);
             }
-            self.spend(&a.id, &Cmd::Delete(a.clone(), sigs.to_vec()))?;
+            if !self.spend(&a.id, &Cmd::Delete(a.clone(), sigs.to_vec()))? {
+                return Ok(false);
+            }
             #[cfg(debug_assertions)]
             if std::env::var_os("DOS_CELL_CRASH").is_some() {
                 std::process::abort(); // test hook, absent from release builds
             }
-            fs::remove_file(self.root.join(&a.id))?;
+            // Through the checked directory's handle, never the ROOT path again.
+            if let Err(e) = unlinkat(&self.root, a.id.as_str(), AtFlags::empty()) {
+                eprintln!("dos-cell: {}: {e}", a.id); // spent, not deleted: like a crash here
+                return Ok(false);
+            }
             Ok(true)
         }
 
@@ -116,13 +195,12 @@ mod unix {
             let m = withdraw_message(&self.name, id, seq);
             let holders = self.titles.get(id).map_or(&[][..], Vec::as_slice);
             let ok = holders.iter().any(|(n, k)| n == who && signed(k, &m, sig));
-            if ok && seq == self.used(id) {
-                self.spend(id, &Cmd::Withdraw(id.into(), seq, who.into(), *sig))?;
-                return Ok(true);
-            }
-            Ok(false)
+            Ok(ok
+                && seq == self.used(id)
+                && self.spend(id, &Cmd::Withdraw(id.into(), seq, who.into(), *sig))?)
         }
 
+        /// Err only when the cell must stop.
         fn answer(&mut self, line: &[u8]) -> Result<String> {
             Ok(match parse(line) {
                 Some(Cmd::List) => self.list(),
@@ -135,7 +213,18 @@ mod unix {
         }
     }
 
-    /// One line, at most `MAX_LINE` bytes, within two seconds.
+    /// Test hook: true for the first `N` calls when the variable is set to `N`.
+    #[cfg(debug_assertions)]
+    fn injected(var: &str) -> bool {
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        let want: usize = std::env::var(var)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        CALLS.fetch_add(1, Ordering::SeqCst) < want
+    }
+
+    /// One line, at most `MAX_LINE` bytes, within two seconds of the first byte asked for.
     fn read_line(s: &mut UnixStream) -> Result<Vec<u8>> {
         let end = Instant::now() + Duration::from_secs(2);
         let mut line = Vec::new();
@@ -155,25 +244,87 @@ mod unix {
         Err(Error::other("too long"))
     }
 
+    /// Bind the socket in a directory only the cell's user can change. A stale socket there is
+    /// replaced; anything else at that name stops the start.
+    fn listen(socket: &str) -> Result<UnixListener> {
+        let path = Path::new(socket);
+        let name = path
+            .file_name()
+            .ok_or_else(|| Error::other("bad socket path"))?;
+        let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+        let dir = own_dir(parent.unwrap_or(Path::new(".")))?;
+        match statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(st) if file_type(&st) == FileType::Socket => unlinkat(&dir, name, AtFlags::empty())?,
+            Ok(_) => return Err(Error::other(format!("{socket}: there, and not a socket"))),
+            Err(Errno::NOENT) => {}
+            Err(e) => return Err(e.into()),
+        }
+        let l = UnixListener::bind(path)?;
+        // The bind went by path: the socket must be in the checked directory.
+        let st = statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        if file_type(&st) != FileType::Socket {
+            return Err(Error::other(format!(
+                "{socket}: not bound in the checked directory"
+            )));
+        }
+        chmodat(&dir, name, Mode::from_raw_mode(0o660), AtFlags::empty())?;
+        Ok(l)
+    }
+
+    type Job = (Vec<u8>, Sender<String>);
+
+    /// Clients are read on their own short-lived threads, so a slow one holds up nobody else.
+    /// Commands still run one at a time, in arrival order, on this one thread: one writer, one
+    /// log order. Returns only when the cell must stop.
     fn serve(mut cell: Cell, socket: &str) -> Result<()> {
-        if Path::new(socket).exists() {
-            fs::remove_file(socket)?;
+        let l = listen(socket)?;
+        let (tx, rx) = channel::<Job>();
+        thread::Builder::new()
+            .name("accept".into())
+            .spawn(move || accept(&l, &tx))?;
+        for (line, back) in rx {
+            let reply = cell.answer(&line)?;
+            let _ = back.send(reply); // the client may be gone; nothing depends on it
         }
-        let l = UnixListener::bind(socket)?;
-        fs::set_permissions(socket, fs::Permissions::from_mode(0o660))?;
+        Err(Error::other("the listener stopped"))
+    }
+
+    fn accept(l: &UnixListener, core: &Sender<Job>) {
+        let live = Arc::new(AtomicUsize::new(0));
         for s in l.incoming() {
-            let mut s = s?;
-            s.set_write_timeout(Some(Duration::from_secs(2)))?;
-            let reply = match read_line(&mut s) {
-                Ok(line) => cell.answer(&line).unwrap_or_else(|e| {
-                    eprintln!("dos-cell: {e}");
-                    "no\n".into()
-                }),
-                Err(_) => "no\n".into(),
+            let Ok(s) = s else {
+                thread::sleep(Duration::from_millis(10)); // e.g. out of descriptors: retry
+                continue;
             };
-            let _ = s.write_all(reply.as_bytes()); // the agent may be gone; nothing depends on it
+            if live.fetch_add(1, Ordering::SeqCst) >= MAX_CLIENTS {
+                live.fetch_sub(1, Ordering::SeqCst);
+                continue; // dropped, so closed: the client may try again
+            }
+            let (core, done) = (core.clone(), Arc::clone(&live));
+            let spawned = thread::Builder::new().spawn(move || {
+                client(s, &core);
+                done.fetch_sub(1, Ordering::SeqCst);
+            });
+            if spawned.is_err() {
+                live.fetch_sub(1, Ordering::SeqCst);
+            }
         }
-        Ok(())
+    }
+
+    fn client(mut s: UnixStream, core: &Sender<Job>) {
+        let reply = match read_line(&mut s) {
+            Ok(line) => {
+                let (back, answer) = channel();
+                if core.send((line, back)).is_err() {
+                    return;
+                }
+                let Ok(reply) = answer.recv() else { return };
+                reply
+            }
+            Err(_) => "no\n".into(),
+        };
+        let _ = s.set_write_timeout(Some(Duration::from_secs(2)));
+        let _ = s.write_all(reply.as_bytes()); // the agent may be gone; nothing depends on it
     }
 
     fn new_file(path: &str, mode: u32, text: &str) -> Result<()> {
