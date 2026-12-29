@@ -40,3 +40,12 @@ jobs:
       - name: Clippy on the merged workspace
         if: always()
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  mutants:
+    name: invariant-map rules under mutation (fac97d5)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup show active-toolchain || rustup toolchain install
+      - name: Break each rule and see whether a test fails
+        run: python3 -I scripts/rv38_mutants.py
