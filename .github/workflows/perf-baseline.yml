@@ -86,6 +86,17 @@ jobs:
         run: |
           export PERF_OUT="$PWD/perf-out/results.jsonl"
           cargo test --release --locked -p dos-cli --test perf_e2e -- --ignored --nocapture --test-threads=1
+      - name: Head-to-head choices (system allocator, then mimalloc)
+        if: always()
+        env:
+          PERF_DISK_DIR: ${{ runner.temp }}
+          PERF_STORE_N: "2000"
+        working-directory: perf/choices
+        run: |
+          export PERF_OUT="$GITHUB_WORKSPACE/perf-out/results.jsonl"
+          cargo run --release -- all
+          cargo run --release --features mimalloc -- all
+          cp Cargo.lock "$GITHUB_WORKSPACE/perf-out/choices-Cargo.lock"
       - name: Summary
         if: always()
         run: |

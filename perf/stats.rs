@@ -57,12 +57,11 @@ pub fn record(json_line: &str) {
     }
 }
 
-/// Micro benchmark: `warmup` untimed calls, then `n` samples, each timing `batch`
-/// back-to-back calls (per-op time = sample / batch). `f` gets the global call index
-/// so callers can use per-call inputs (e.g. one-time tokens). Outputs go through
-/// `black_box` in the caller.
-pub fn bench(group: &str, name: &str, batch: usize, mut f: impl FnMut(usize)) {
-    let (n, warmup) = iters();
+/// Times `n` samples after `warmup` untimed samples; each sample runs `batch` back-to-back
+/// calls of `f` (per-op time = sample / batch). `f` gets the global call index, so callers
+/// can use per-call inputs (one-time tokens) or close a group every `batch` calls.
+/// Callers put outputs through `black_box`.
+pub fn measure(batch: usize, n: usize, warmup: usize, mut f: impl FnMut(usize)) -> Vec<f64> {
     let mut idx = 0usize;
     for _ in 0..warmup * batch {
         f(idx);
@@ -77,5 +76,12 @@ pub fn bench(group: &str, name: &str, batch: usize, mut f: impl FnMut(usize)) {
         }
         samples.push(t.elapsed().as_nanos() as f64 / batch as f64);
     }
+    samples
+}
+
+/// `measure` with `PERF_N` / `PERF_WARMUP`, then `report`.
+pub fn bench(group: &str, name: &str, batch: usize, f: impl FnMut(usize)) {
+    let (n, warmup) = iters();
+    let samples = measure(batch, n, warmup, f);
     report(group, name, &samples, batch, warmup, "");
 }

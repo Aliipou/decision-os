@@ -1,0 +1,31 @@
+# Head-to-head micro benchmarks for implementation choices (CI only, ci/perf-baseline).
+# Its own workspace and lockfile: none of these candidate crates reach the product's
+# Cargo.lock. Measures only; production code is not changed.
+[package]
+name = "dos-perf-choices"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[features]
+mimalloc = ["dep:mimalloc"]
+
+[dependencies]
+# current implementation, for the "current" rows
+dos-core = { path = "../../crates/dos-core" }
+dos-store = { path = "../../crates/dos-store" }
+# candidates
+serde_json = "1"
+ciborium = "0.2"
+minicbor = { version = "0.25", features = ["std"] }
+sha2 = "=0.10.9"
+blake3 = "1"
+ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["batch", "fast", "zeroize"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
+redb = "2"
+mimalloc = { version = "0.1", default-features = false, optional = true }
+
+[profile.release]
+# same as the product workspace: cargo defaults

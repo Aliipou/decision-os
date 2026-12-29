@@ -235,6 +235,24 @@ fn main() {
         let first = rs.iter().flatten().next();
         let _ = writeln!(out, " {} |", first.map_or("-".into(), |o| gs(o, "audit_lines")));
     }
+    let _ = writeln!(
+        out,
+        "\n## Choices: allocations and sizes (first run that has the row)\n\n| name | allocs/op | alloc bytes/op | size |\n|---|---|---|---|"
+    );
+    for ((_, n), rs) in series.iter().filter(|(k, _)| k.0.as_str() == "choice") {
+        let Some(o) = rs.iter().flatten().next() else { continue };
+        let size: Vec<String> = ["out_bytes", "in_bytes", "disk_bytes_per_op", "msg_bytes", "batch_size", "cpu_sha_ni"]
+            .iter()
+            .filter_map(|k| get(o, k).map(|v| format!("{k}={}", v.text())))
+            .collect();
+        let _ = writeln!(
+            out,
+            "| {n} | {} | {} | {} |",
+            get(o, "allocs_per_op").map_or("-".into(), V::text),
+            get(o, "alloc_bytes_per_op").map_or("-".into(), V::text),
+            size.join(", ")
+        );
+    }
     let _ = write!(out, "\n## Other measurements\n\n| group | name |");
     for i in 1..=nr {
         let _ = write!(out, " r{i} |");

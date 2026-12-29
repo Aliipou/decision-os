@@ -10,6 +10,7 @@ Measures; changes no production code. Runs only in GitHub Actions (`.github/work
 - `crates/dos-cli/tests/perf_e2e.rs`: end-to-end `tools/call` through `decision-os mcp-proxy`
   (legacy and trusted paths, allowed and denied) in front of `dos-exec-fake-mcp`, closed loop,
   the stub alone as reference, cold start and gateway peak RSS (Linux `/proc`).
+- `choices/`: standalone workspace (own lockfile, generated in CI) with head-to-head candidate benches: JCS vs deterministic CBOR (ciborium, minicbor), SHA-256 vs BLAKE3, Ed25519 single vs batch, spend-once stores (dos-store current, SQLite WAL per-op vs group commit, redb, append log), IPC pipe JSON lines vs unix fixed frame, system vs mimalloc; counting allocator gives allocs and bytes per op.
 - `summarize.rs`: standalone Rust (no deps, built with plain `rustc`), Markdown tables from one or more run directories, with p50 spread across runs.
 
 All perf tests are `#[ignore]`: the normal test suites do not run them.
