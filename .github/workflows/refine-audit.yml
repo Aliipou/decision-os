@@ -126,6 +126,10 @@ jobs:
     timeout-minutes: 300
     # NON-GATING (round 2): see the header. A red aeneas job does not fail the workflow.
     continue-on-error: true
+    env:
+      # scripts/check-advisory-expiry.sh: a nightly job (Charon drives a pinned nightly) must
+      # build dalek with the fiat backend while RUSTSEC-2026-0620 is ignored
+      RUSTFLAGS: --cfg curve25519_dalek_backend="fiat"
     steps:
       - name: Free disk space
         run: |
