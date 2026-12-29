@@ -1,6 +1,7 @@
 //! The gateway is fully compromised: it sends dos-keyd whatever bytes it likes. keyd must
 //! refuse every malformed, oversized, truncated or non-canonical frame without panicking or
-//! dying, never reach the upstream for a call its policy does not allow, and keep serving.
+//! dying, issue a permit only for a call its policy allows, spend a token once, run no
+//! effect itself (D-05), and keep serving.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -14,35 +15,8 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
+use dos_keyd_proto::permit::Permit;
 use dos_keyd_proto::*;
-
-fn fake_server() -> PathBuf {
-    let exe = std::env::current_exe().unwrap();
-    let name = format!("dos-exec-fake-mcp{}", std::env::consts::EXE_SUFFIX);
-    let find = || {
-        exe.ancestors()
-            .skip(1)
-            .map(|d| d.join(&name))
-            .find(|p| p.is_file())
-    };
-    if let Some(p) = find() {
-        return p;
-    }
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-    let st = Command::new(cargo)
-        .args([
-            "build",
-            "-p",
-            "dos-exec",
-            "--bin",
-            "dos-exec-fake-mcp",
-            "--offline",
-        ])
-        .status()
-        .unwrap();
-    assert!(st.success());
-    find().expect("fake MCP server missing after build")
-}
 
 const POLICY: &str = r#"
 profile = "strict"
@@ -59,6 +33,13 @@ decision = "deny"
 tool = "delete_everything"
 decision = "allow"
 "#;
+
+/// The owner's pinned manifest (the fake MCP server's tools).
+const TOOLS: &str = r#"{"tools":[
+ {"name":"read_file","annotations":{"readOnlyHint":true}},
+ {"name":"write_file"},
+ {"name":"delete_everything"},
+ {"name":"ask_roots"}]}"#;
 
 struct Fx {
     root: PathBuf,
@@ -79,14 +60,14 @@ fn start(name: &str) -> Fx {
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join("policy.toml"), POLICY).unwrap();
+    std::fs::write(root.join("tools.json"), TOOLS).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_dos-keyd"))
         .arg("serve")
         .args(["--home".as_ref(), root.join("home").as_os_str()])
         .args(["--policy".as_ref(), root.join("policy.toml").as_os_str()])
+        .args(["--tools".as_ref(), root.join("tools.json").as_os_str()])
         .args(["--client", "t", "--server", "fake", "--tcp", "127.0.0.1:0"])
-        .args(["--irreversible", "delete_everything", "--"])
-        .arg(fake_server())
-        .arg(root.join("server.log"))
+        .args(["--irreversible", "delete_everything"])
         .stdin(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
@@ -99,6 +80,7 @@ fn start(name: &str) -> Fx {
         .and_then(|r| r.split(' ').next())
         .unwrap_or_else(|| panic!("no ready line: {line}"))
         .to_owned();
+    assert!(line.contains(" pub "), "{line}");
     std::thread::spawn(move || {
         let mut sink = String::new();
         let _ = err.read_to_string(&mut sink);
@@ -129,9 +111,6 @@ impl Fx {
         assert!(self.child.try_wait().unwrap().is_none(), "keyd died");
         assert!(matches!(self.ask(&Request::ListTools), Response::Ok(_)));
     }
-    fn server_log(&self) -> String {
-        std::fs::read_to_string(self.root.join("server.log")).unwrap_or_default()
-    }
 }
 
 fn call(tool: &str, args: &str) -> Request {
@@ -149,14 +128,26 @@ fn refused(r: &Response) -> (Status, &str) {
     }
 }
 
+/// An OK body from keyd is a permit, and only ever for the one tool the policy allows.
+fn assert_read_file_permit(body: &[u8]) -> Permit {
+    let p = Permit::parse(body)
+        .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(body)));
+    let d = String::from_utf8_lossy(&p.decision).into_owned();
+    assert!(d.contains(r#""capability":"tool:fake/read_file""#), "{d}");
+    assert!(d.contains(r#""verdict":"ALLOW""#), "{d}");
+    p
+}
+
 #[test]
-fn policy_decides_and_only_allowed_calls_reach_the_upstream() {
+fn policy_decides_permits_and_spends_once() {
     let mut fx = start("policy");
     fx.alive();
-    match fx.ask(&call("read_file", r#"{"path":"a.txt"}"#)) {
-        Response::Ok(b) => assert!(String::from_utf8_lossy(&b).contains("a.txt")),
+    let permit = match fx.ask(&call("read_file", r#"{"path":"a.txt"}"#)) {
+        Response::Ok(b) => assert_read_file_permit(&b),
         r => panic!("{r:?}"),
-    }
+    };
+    assert!(String::from_utf8_lossy(&permit.action).contains("a.txt"));
+    assert_eq!(permit.hints, vec!["hint:readonly".to_owned()]);
     assert_eq!(
         refused(&fx.ask(&call("write_file", r#"{"path":"x"}"#))),
         (Status::Denied, "not_permitting")
@@ -165,8 +156,11 @@ fn policy_decides_and_only_allowed_calls_reach_the_upstream() {
         refused(&fx.ask(&call("no_such_tool", "{}"))),
         (Status::Denied, "unknown_tool")
     );
-    // Strict profile: a tool with no rule and no read-only hint is not allowed outright.
-    assert_ne!(fx.ask(&call("ask_roots", "{}")), Response::Ok(Vec::new()));
+    // Strict profile: a tool with no rule and no read-only hint gets no permit.
+    assert!(matches!(
+        fx.ask(&call("ask_roots", "{}")),
+        Response::Refused { .. }
+    ));
     // Irreversible: refused without a dos-cell consent, and with one (not verified yet).
     assert_eq!(
         refused(&fx.ask(&call("delete_everything", "{}"))),
@@ -186,12 +180,28 @@ fn policy_decides_and_only_allowed_calls_reach_the_upstream() {
         refused(&fx.ask(&with)),
         (Status::Deferred, "cell_consent_unverified")
     );
-    let log = fx.server_log();
-    assert!(log.contains("read_file"), "{log}");
-    for bad in ["write_file", "delete_everything", "no_such_tool"] {
-        assert!(!log.contains(bad), "{bad} reached the upstream: {log}");
-    }
+    // keyd runs no effects (D-05).
+    let exec = Request::Execute {
+        permit_jcs: permit.to_jcs().unwrap(),
+    };
+    assert_eq!(refused(&fx.ask(&exec)), (Status::Denied, "wrong_endpoint"));
+    // SPEND: once, then already spent.
+    let spend = Request::Spend {
+        token: permit.token_bytes().unwrap(),
+        expires_at_ms: 4_000_000_000_000,
+    };
+    let first = match fx.ask(&spend) {
+        Response::Ok(b) => String::from_utf8(b).unwrap(),
+        r => panic!("{r:?}"),
+    };
+    assert!(first.contains(r#""spend":"first""#), "{first}");
+    let again = match fx.ask(&spend) {
+        Response::Ok(b) => String::from_utf8(b).unwrap(),
+        r => panic!("{r:?}"),
+    };
+    assert!(again.contains(r#""spend":"already_spent""#), "{again}");
     assert!(fx.root.join("home").join("audit.jsonl").is_file());
+    assert!(fx.root.join("home").join("kernel.pub").is_file());
     fx.alive();
 }
 
@@ -220,8 +230,8 @@ fn header(kind: u8, len: u32) -> Vec<u8> {
 /// keyd's output is a sequence of well-formed response frames, each refusing (BAD_REQUEST,
 /// DENIED, DEFERRED). A connection is a stream: "valid frame + one more byte" is a valid,
 /// allowed call followed by a short header, and a bit flip inside the arguments can still be
-/// a valid call to the allowed tool. For those (`may_run`), an OK answer is accepted; what
-/// matters is that only the allowed tool ever reaches the upstream (checked on its log).
+/// a valid call to the allowed tool. For those (`may_run`), an OK answer is accepted, but it
+/// must be a permit for the allowed tool.
 fn assert_bad(out: &[u8], what: &str, may_run: bool) {
     let mut rest = out;
     while !rest.is_empty() {
@@ -237,7 +247,9 @@ fn assert_bad(out: &[u8], what: &str, may_run: bool) {
                 ),
                 "{what}: {status:?}"
             ),
-            Ok(Response::Ok(_)) if may_run => {}
+            Ok(Response::Ok(body)) if may_run => {
+                assert_read_file_permit(&body);
+            }
             other => panic!("{what}: {other:?} {out:?}"),
         }
     }
@@ -336,19 +348,6 @@ fn hostile_frames_are_refused_and_keyd_survives() {
         let mut s = fx.conn();
         s.write_all(b"DK").unwrap();
         drop(s);
-    }
-    // Bit flips of a valid frame may decode to another valid call: those must still be
-    // decided by policy. Nothing but the one tool the policy allows ever ran.
-    let log = fx.server_log();
-    for line in log.lines().filter(|l| !l.trim().is_empty()) {
-        assert!(
-            line.contains("\"read_file\"") || !line.contains("\"name\""),
-            "{line}"
-        );
-        assert!(
-            !line.contains("write_file") && !line.contains("delete_everything"),
-            "{line}"
-        );
     }
     fx.alive();
     // Two frames on one connection: both answered in order.

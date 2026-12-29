@@ -1,23 +1,19 @@
-//! `dos-keyd serve --home DIR --policy FILE --client NAME --server NAME
-//!     (--unix PATH [--mode OCTAL] | --tcp 127.0.0.1:PORT) [--irreversible TOOL]... -- UPSTREAM...`
+//! `dos-keyd serve --home DIR --policy FILE --tools FILE --client NAME --server NAME
+//!     (--unix PATH [--mode OCTAL] | --tcp 127.0.0.1:PORT) [--irreversible TOOL]...`
 //!
 //! Run it as its own OS user (`deploy/keyd/`). It prints one line to stderr when it listens:
-//! `dos-keyd: listening on <addr> kid <decision kid>`.
+//! `dos-keyd: listening on <addr> kid <decision kid> pub <decision verifying key hex>`.
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 use dos_keyd::{Config, Keyd};
+use dos_keyd_proto::net::Handler;
 
-fn usage() -> i32 {
-    eprintln!(
-        "usage: dos-keyd serve --home DIR --policy FILE --client NAME --server NAME \
-         (--unix PATH [--mode OCTAL] | --tcp 127.0.0.1:PORT) [--irreversible TOOL]... -- UPSTREAM..."
-    );
-    2
+fn read(path: &Path) -> Result<String, String> {
+    std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))
 }
 
 fn run() -> Result<(), String> {
@@ -25,15 +21,15 @@ fn run() -> Result<(), String> {
     if args.next().as_deref() != Some("serve") {
         return Err("expected `serve`".into());
     }
-    let (mut home, mut policy, mut client, mut server) = (None, None, None, None);
+    let (mut home, mut policy, mut tools, mut client, mut server) = (None, None, None, None, None);
     let (mut unix, mut tcp, mut mode) = (None::<PathBuf>, None::<String>, 0o600u32);
     let mut irreversible = BTreeSet::new();
-    let mut upstream = Vec::new();
     while let Some(a) = args.next() {
         let mut val = || args.next().ok_or(format!("{a} needs a value"));
         match a.as_str() {
             "--home" => home = Some(PathBuf::from(val()?)),
             "--policy" => policy = Some(PathBuf::from(val()?)),
+            "--tools" => tools = Some(PathBuf::from(val()?)),
             "--client" => client = Some(val()?),
             "--server" => server = Some(val()?),
             "--unix" => unix = Some(PathBuf::from(val()?)),
@@ -44,58 +40,50 @@ fn run() -> Result<(), String> {
             "--irreversible" => {
                 irreversible.insert(val()?);
             }
-            "--" => {
-                upstream.extend(args.by_ref());
-            }
             other => return Err(format!("unknown argument {other}")),
         }
     }
-    let policy = policy.ok_or("--policy is required")?;
-    let policy_text = std::fs::read_to_string(&policy)
-        .map_err(|e| format!("cannot read {}: {e}", policy.display()))?;
+    let policy: PathBuf = policy.ok_or("--policy is required")?;
+    let tools_path: PathBuf = tools.ok_or("--tools is required")?;
+    let tools: serde_json::Value = serde_json::from_str(&read(&tools_path)?)
+        .map_err(|e| format!("{}: {e}", tools_path.display()))?;
     let keyd = Keyd::open(Config {
         home: home.ok_or("--home is required")?,
-        policy_text,
+        policy_text: read(&policy)?,
         policy_origin: policy.display().to_string(),
         client: client.ok_or("--client is required")?,
         server: server.ok_or("--server is required")?,
+        tools,
         irreversible,
-        upstream,
-        upstream_timeout: Duration::from_secs(60),
     })?;
-    let kid = keyd.kid_hex();
+    let ready = format!("kid {} pub {}", keyd.kid_hex(), keyd.verifying_key_hex());
     let keyd = Arc::new(keyd);
+    let handler: Handler = Arc::new(move |f: &[u8]| keyd.handle_frame(f));
     match (unix, tcp) {
-        (Some(_p), None) => {
+        (Some(path), None) => {
             #[cfg(unix)]
             {
-                eprintln!("dos-keyd: listening on {} kid {kid}", _p.display());
-                dos_keyd::serve_unix(keyd, &_p, mode)
+                eprintln!("dos-keyd: listening on {} {ready}", path.display());
+                dos_keyd_proto::net::serve_unix(handler, &path, mode)
             }
             #[cfg(not(unix))]
             {
-                let _ = (mode, keyd);
+                let _ = (path, mode, handler, ready);
                 Err("--unix is not available on this platform".into())
             }
         }
         (None, Some(addr)) => {
             let l = std::net::TcpListener::bind(&addr).map_err(|e| format!("bind {addr}: {e}"))?;
             let local = l.local_addr().map_err(|e| e.to_string())?;
-            if !local.ip().is_loopback() {
-                return Err(format!("{local} is not loopback; refusing"));
-            }
             let _ = mode;
-            eprintln!("dos-keyd: listening on {local} kid {kid}");
-            dos_keyd::serve_tcp(keyd, l)
+            eprintln!("dos-keyd: listening on {local} {ready}");
+            dos_keyd_proto::net::serve_tcp(handler, l)
         }
         _ => Err("exactly one of --unix or --tcp".into()),
     }
 }
 
 fn main() {
-    if std::env::args().len() < 2 {
-        std::process::exit(usage());
-    }
     if let Err(e) = run() {
         eprintln!("dos-keyd: {e}");
         std::process::exit(2);

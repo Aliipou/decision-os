@@ -1,6 +1,7 @@
-//! The one upstream MCP server keyd launches and owns. Its stdin and stdout exist only in
-//! this process, so the gateway cannot write to it: every effect goes through `Pep::execute`.
-//! The server inherits keyd's environment (where its credentials live), never the gateway's.
+//! The one upstream MCP server the executor launches and owns. Its stdin and stdout exist
+//! only in this process, so the gateway cannot write to it: every effect goes through
+//! `Pep::execute`. D-06: the server starts with an empty environment plus an explicit
+//! allow-list of the executor's variables (where its credentials live), never the gateway's.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -31,7 +32,7 @@ pub struct Upstream {
     pub hints: BTreeMap<String, Vec<String>>,
 }
 
-/// Oracle `tool_hints` (same as `dos_exec::tool_hints`, which keyd does not link).
+/// Oracle `tool_hints` (same as `dos_exec::tool_hints`, which the executor does not link).
 pub fn tool_hints(tool: &Value) -> Vec<String> {
     let Some(ann) = tool.get("annotations").and_then(Value::as_object) else {
         return Vec::new();
@@ -52,9 +53,16 @@ pub fn tool_hints(tool: &Value) -> Vec<String> {
 
 impl Upstream {
     /// Starts `argv`, runs `initialize`, `notifications/initialized` and `tools/list`.
-    pub fn start(argv: &[String], timeout: Duration) -> Result<Upstream, String> {
+    pub fn start(argv: &[String], timeout: Duration, pass_env: &[String]) -> Result<Upstream, String> {
         let (prog, args) = argv.split_first().ok_or("no upstream command")?;
-        let mut child = Command::new(prog)
+        let mut cmd = Command::new(prog);
+        cmd.env_clear();
+        for name in pass_env {
+            if let Some(v) = std::env::var_os(name) {
+                cmd.env(name, v);
+            }
+        }
+        let mut child = cmd
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -67,7 +75,7 @@ impl Upstream {
         };
         let (tx, rx) = channel();
         std::thread::Builder::new()
-            .name("keyd-upstream".into())
+            .name("executor-upstream".into())
             .spawn(move || {
                 let mut r = BufReader::new(stdout);
                 let mut line = Vec::new();
@@ -100,7 +108,7 @@ impl Upstream {
         up.request(
             "initialize",
             json!({"protocolVersion": "2025-06-18", "capabilities": {},
-                   "clientInfo": {"name": "dos-keyd", "version": env!("CARGO_PKG_VERSION")}}),
+                   "clientInfo": {"name": "dos-executor", "version": env!("CARGO_PKG_VERSION")}}),
         )?;
         up.notify("notifications/initialized")?;
         let listed = up.request("tools/list", json!({}))?;

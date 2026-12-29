@@ -1,7 +1,7 @@
 [package]
 name = "dos-keyd"
 version = "0.1.0"
-description = "Decision OS keyd: the trusted process. Sole holder of the decision key, the audit key and the upstream credentials; accepts only dos-keyd-proto frames; mints, enforces (PEP), audits and runs the effect itself."
+description = "Decision OS keyd: decides, signs and spends (D-05). Sole holder of the decision key and the spent store; accepts only dos-keyd-proto frames; answers an allowed TOOL_CALL with a one-shot permit and never runs an effect."
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
@@ -18,7 +18,6 @@ path = "src/main.rs"
 dos-keyd-proto = { path = "../dos-keyd-proto" }
 dos-core = { path = "../dos-core" }
 dos-kernel = { path = "../dos-kernel" }
-dos-pep = { path = "../dos-pep" }
 dos-store = { path = "../dos-store" }
 dos-audit = { path = "../dos-audit" }
 dos-decision = { path = "../dos-decision" }

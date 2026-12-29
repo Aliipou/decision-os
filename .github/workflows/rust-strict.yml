@@ -36,7 +36,7 @@ jobs:
       - name: "keyd split: the untrusted relay links no key-holding crate"
         run: bash scripts/check-keyd-split.sh
       - name: "keyd split: TCB line counts (report only)"
-        run: python3 scripts/tcb-count.py dos-cli dos-keyd dos-relay
+        run: python3 scripts/tcb-count.py dos-cli dos-keyd dos-executor dos-relay
 
   deny:
     name: cargo-deny (advisories, licenses, bans, sources)

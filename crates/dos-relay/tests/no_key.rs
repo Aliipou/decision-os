@@ -1,6 +1,7 @@
 //! The untrusted relay holds no key: it does not link the key-holding crates, its binary
-//! carries none of their code, and (on Linux) after a full round trip its memory and
-//! environment contain neither keyd's seeds nor the upstream's credential.
+//! carries none of their code, and (on Linux) after a full round trip through keyd and the
+//! executor its memory and environment contain neither keyd's or the executor's seeds nor the
+//! upstream's credential.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -15,8 +16,9 @@ use std::process::{Child, Command, Stdio};
 use serde_json::{Value, json};
 
 /// Crates whose code may hold or use a secret. The relay must link none of them.
-const FORBIDDEN: [&str; 7] = [
+const FORBIDDEN: [&str; 8] = [
     "dos-kernel",
+    "dos-executor",
     "dos-pep",
     "dos-store",
     "dos-audit",
@@ -116,33 +118,54 @@ fn relay_binary_carries_no_key_crate_code() {
 }
 
 const POLICY: &str = "profile = \"strict\"\n\n[[rule]]\ntool = \"read_file\"\ndecision = \"allow\"\n\n[[rule]]\ntool = \"write_file\"\ndecision = \"deny\"\n";
+const TOOLS: &str = r#"{"tools":[{"name":"read_file","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true}},{"name":"write_file","inputSchema":{"type":"object"}}]}"#;
 
-struct Kill(Child, PathBuf);
+struct Kill(Child);
 impl Drop for Kill {
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
-        if !self.1.as_os_str().is_empty() {
-            let _ = std::fs::remove_dir_all(&self.1);
-        }
     }
 }
 
-fn start_keyd(root: &Path, token: &str) -> (Kill, String) {
+/// Reads a server's ready line, keeps draining its stderr, returns the line.
+fn ready(child: &mut Child, prefix: &str) -> String {
+    let mut err = BufReader::new(child.stderr.take().unwrap());
+    let mut line = String::new();
+    err.read_line(&mut line).unwrap();
+    assert!(line.starts_with(prefix), "no ready line: {line}");
+    std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = err.read_to_string(&mut s);
+    });
+    line
+}
+
+/// keyd (decides, signs, spends) and the executor (holds the upstream and its credential).
+/// Returns both and their addresses.
+fn start_trusted(root: &Path, token: &str) -> (Kill, Kill, String, String) {
     std::fs::write(root.join("policy.toml"), POLICY).unwrap();
-    let mut child = Command::new(bin("dos-keyd", "dos-keyd"))
+    std::fs::write(root.join("tools.json"), TOOLS).unwrap();
+    let mut keyd = Command::new(bin("dos-keyd", "dos-keyd"))
         .arg("serve")
-        .args(["--home".as_ref(), root.join("home").as_os_str()])
+        .args(["--home".as_ref(), root.join("keyd").as_os_str()])
         .args(["--policy".as_ref(), root.join("policy.toml").as_os_str()])
-        .args([
-            "--client",
-            "t",
-            "--server",
-            "fake",
-            "--tcp",
-            "127.0.0.1:0",
-            "--",
-        ])
+        .args(["--tools".as_ref(), root.join("tools.json").as_os_str()])
+        .args(["--client", "t", "--server", "fake", "--tcp", "127.0.0.1:0"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let line = ready(&mut keyd, "dos-keyd: listening on ");
+    let keyd_addr = line.split_whitespace().nth(3).unwrap().to_owned();
+    let pubkey = line.split(" pub ").nth(1).unwrap().trim().to_owned();
+    let mut exec = Command::new(bin("dos-executor", "dos-executor"))
+        .arg("serve")
+        .args(["--home".as_ref(), root.join("exec").as_os_str()])
+        .args(["--server", "fake", "--keyd-pub", &pubkey, "--keyd-tcp", &keyd_addr])
+        .args(["--tcp", "127.0.0.1:0"])
+        .args(["--pass-env", "SystemRoot", "--pass-env", "PATH"])
+        .args(["--pass-env", "UPSTREAM_API_TOKEN", "--"])
         .arg(bin("dos-exec", "dos-exec-fake-mcp"))
         .arg(root.join("server.log"))
         .env("UPSTREAM_API_TOKEN", token)
@@ -150,30 +173,20 @@ fn start_keyd(root: &Path, token: &str) -> (Kill, String) {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let mut err = BufReader::new(child.stderr.take().unwrap());
-    let mut line = String::new();
-    err.read_line(&mut line).unwrap();
-    std::thread::spawn(move || {
-        let mut s = String::new();
-        let _ = err.read_to_string(&mut s);
-    });
-    let addr = line
-        .strip_prefix("dos-keyd: listening on ")
-        .and_then(|r| r.split(' ').next())
-        .unwrap_or_else(|| panic!("no ready line: {line}"))
-        .to_owned();
-    (Kill(child, root.to_path_buf()), addr)
+    let line = ready(&mut exec, "dos-executor: listening on ");
+    let exec_addr = line.split_whitespace().nth(3).unwrap().to_owned();
+    (Kill(keyd), Kill(exec), keyd_addr, exec_addr)
 }
 
 #[test]
-fn end_to_end_through_keyd_and_the_relay_holds_no_secret() {
+fn end_to_end_through_keyd_and_the_executor_the_relay_holds_no_secret() {
     let root = std::env::temp_dir().join(format!("dos-relay-e2e-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let token = format!("tok-{}-{}", std::process::id(), "c0ffee5ecret");
-    let (_keyd, addr) = start_keyd(&root, &token);
+    let (keyd, exec, keyd_addr, exec_addr) = start_trusted(&root, &token);
     let mut relay = Command::new(env!("CARGO_BIN_EXE_dos-relay"))
-        .args(["--tcp", &addr])
+        .args(["--keyd-tcp", &keyd_addr, "--exec-tcp", &exec_addr])
         .env_remove("UPSTREAM_API_TOKEN")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -225,13 +238,20 @@ fn end_to_end_through_keyd_and_the_relay_holds_no_secret() {
         "{log}"
     );
 
-    let seed_hex = std::fs::read_to_string(root.join("home").join("kernel.key")).unwrap();
-    let audit_hex = std::fs::read_to_string(root.join("home").join("audit.key")).unwrap();
+    let seed_hex = std::fs::read_to_string(root.join("keyd").join("kernel.key")).unwrap();
+    let audit_hex = std::fs::read_to_string(root.join("keyd").join("audit.key")).unwrap();
+    let exec_audit = std::fs::read_to_string(root.join("exec").join("audit.key")).unwrap();
     assert_eq!(seed_hex.trim().len(), 64);
-    scan_relay(relay.id(), &[seed_hex.trim(), audit_hex.trim()], &token);
+    scan_relay(
+        relay.id(),
+        &[seed_hex.trim(), audit_hex.trim(), exec_audit.trim()],
+        &token,
+    );
     drop(input);
     let _ = relay.kill();
     let _ = relay.wait();
+    drop((keyd, exec));
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 fn unhex(s: &str) -> Vec<u8> {

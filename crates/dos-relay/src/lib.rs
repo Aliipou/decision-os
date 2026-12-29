@@ -1,16 +1,17 @@
 //! `dos-relay`: the untrusted side of the keyd split (`design/keyd-split.md`).
 //!
 //! It speaks MCP (newline-delimited JSON-RPC) on stdio to the agent and turns exactly two
-//! methods into keyd frames: `tools/list` -> LIST_TOOLS and `tools/call` -> TOOL_CALL. It
-//! holds no key, no credential and no upstream pipe; it cannot mint, verify, spend or audit.
-//! If the whole process is taken over, the most it can do is send frames keyd decides on.
+//! methods into frames: `tools/list` -> LIST_TOOLS to keyd, and `tools/call` -> TOOL_CALL to
+//! keyd, whose one-shot permit it hands unchanged to the executor as EXECUTE (decision D-05).
+//! It holds no key, no credential and no upstream pipe; it cannot mint, verify, spend or audit.
+//! If the whole process is taken over, the most it can do is send frames keyd and the executor
+//! decide on: a permit it alters fails the executor's PEP, a permit it replays is spent.
 #![forbid(unsafe_code)]
 
 use std::io::{BufRead, BufReader, Read, Write};
 
-use dos_keyd_proto::{
-    CellConsent, Request, Response, Status, decode_response, encode_request, read_response_frame,
-};
+pub use dos_keyd_proto::net::Client;
+use dos_keyd_proto::{CellConsent, Request, Response, Status};
 use serde_json::{Map, Value, json};
 
 /// JSON-RPC error code for a call keyd refused (same as `dos_exec::REFUSED_CODE`).
@@ -18,61 +19,11 @@ pub const REFUSED_CODE: i64 = -32001;
 /// Longest line accepted from the agent.
 pub const MAX_CLIENT_LINE: usize = 1024 * 1024;
 
-/// A byte stream to keyd.
-pub trait Conn: Read + Write + Send {}
-impl<T: Read + Write + Send> Conn for T {}
-
-/// How to reach keyd. One connection, opened on first use and again after an error.
-pub struct Client {
-    connect: Box<dyn Fn() -> std::io::Result<Box<dyn Conn>> + Send>,
-    conn: Option<Box<dyn Conn>>,
-}
-
-impl Client {
-    pub fn new(connect: Box<dyn Fn() -> std::io::Result<Box<dyn Conn>> + Send>) -> Client {
-        Client {
-            connect,
-            conn: None,
-        }
-    }
-
-    pub fn tcp(addr: String) -> Client {
-        Client::new(Box::new(move || {
-            let s = std::net::TcpStream::connect(&addr)?;
-            if !s.peer_addr()?.ip().is_loopback() {
-                return Err(std::io::Error::other("keyd is not on a loopback address"));
-            }
-            Ok(Box::new(s) as Box<dyn Conn>)
-        }))
-    }
-
-    #[cfg(unix)]
-    pub fn unix(path: std::path::PathBuf) -> Client {
-        Client::new(Box::new(move || {
-            Ok(Box::new(std::os::unix::net::UnixStream::connect(&path)?) as Box<dyn Conn>)
-        }))
-    }
-
-    /// One round trip. `Err` means keyd could not be asked: the caller refuses.
-    pub fn call(&mut self, r: &Request) -> Result<Response, String> {
-        let frame = encode_request(r).map_err(|e| format!("cannot encode ({})", e.0.code()))?;
-        if self.conn.is_none() {
-            self.conn = Some((self.connect)().map_err(|e| format!("keyd unreachable: {e}"))?);
-        }
-        let Some(c) = self.conn.as_mut() else {
-            return Err("keyd unreachable".into());
-        };
-        let out = c
-            .write_all(&frame)
-            .and_then(|()| c.flush())
-            .map_err(|e| e.to_string())
-            .and_then(|()| read_response_frame(c).map_err(|e| format!("{e:?}")))
-            .and_then(|b| decode_response(&b).map_err(|e| e.code().to_owned()));
-        if out.is_err() {
-            self.conn = None;
-        }
-        out.map_err(|e| format!("keyd round trip failed: {e}"))
-    }
+/// The two servers the relay talks to: keyd (LIST_TOOLS, TOOL_CALL -> permit) and the
+/// executor (EXECUTE permit -> result). The relay only carries the permit between them.
+pub struct Peers {
+    pub keyd: Client,
+    pub executor: Client,
 }
 
 fn rpc_error(id: &Value, code: i64, message: &str) -> Value {
@@ -118,7 +69,7 @@ fn answer(resp: Result<Response, String>, id: &Value) -> Value {
     match resp {
         Ok(Response::Ok(body)) => match serde_json::from_slice::<Value>(&body) {
             Ok(v) => rpc_result(id, v),
-            Err(_) => rpc_error(id, -32603, "keyd returned an unreadable result"),
+            Err(_) => rpc_error(id, -32603, "decision-os returned an unreadable result"),
         },
         Ok(Response::Refused {
             status,
@@ -142,7 +93,7 @@ fn answer(resp: Result<Response, String>, id: &Value) -> Value {
 }
 
 /// Handles one message from the agent; `None` for a notification or a dropped message.
-pub fn on_message(client: &mut Client, msg: &Value) -> Option<Value> {
+pub fn on_message(peers: &Peers, msg: &Value) -> Option<Value> {
     let id = msg.get("id")?.clone();
     let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
     let empty = Map::new();
@@ -164,7 +115,7 @@ pub fn on_message(client: &mut Client, msg: &Value) -> Option<Value> {
             )
         }
         "ping" => rpc_result(&id, json!({})),
-        "tools/list" => answer(client.call(&Request::ListTools), &id),
+        "tools/list" => answer(peers.keyd.call(&Request::ListTools), &id),
         "tools/call" => {
             let Some(tool) = params.get("name").and_then(Value::as_str) else {
                 return Some(rpc_error(&id, -32602, "tools/call needs a string name"));
@@ -187,14 +138,22 @@ pub fn on_message(client: &mut Client, msg: &Value) -> Option<Value> {
                 args_jcs,
                 consent,
             };
-            answer(client.call(&req), &id)
+            // keyd decides; only an OK answer is a permit, and only a permit reaches the
+            // executor. A refusal is passed back as is.
+            match peers.keyd.call(&req) {
+                Ok(Response::Ok(permit_jcs)) => answer(
+                    peers.executor.call(&Request::Execute { permit_jcs }),
+                    &id,
+                ),
+                other => answer(other, &id),
+            }
         }
         _ => rpc_error(&id, -32601, "method not supported by the decision-os relay"),
     })
 }
 
 /// Serves the agent on `input`/`output` until `input` closes.
-pub fn run<R: Read, W: Write>(client: &mut Client, input: R, mut output: W) {
+pub fn run<R: Read, W: Write>(peers: &Peers, input: R, mut output: W) {
     let mut r = BufReader::new(input);
     let mut line = Vec::new();
     loop {
@@ -215,7 +174,7 @@ pub fn run<R: Read, W: Write>(client: &mut Client, input: R, mut output: W) {
             continue;
         }
         let reply = match serde_json::from_slice::<Value>(&line) {
-            Ok(msg) if msg.is_object() => on_message(client, &msg),
+            Ok(msg) if msg.is_object() => on_message(peers, &msg),
             _ => Some(rpc_error(&Value::Null, -32700, "parse error")),
         };
         if let Some(rep) = reply

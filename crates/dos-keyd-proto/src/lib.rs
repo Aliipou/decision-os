@@ -1,7 +1,7 @@
 //! The keyd wire format, version 1 (`design/keyd-split.md` section 3).
 //!
 //! The untrusted gateway process can reach the key-holding process (`dos-keyd`) only with
-//! these frames. There is no free text, no JSON-RPC, no SQL or shell: a request is one of two
+//! these frames. There is no free text, no JSON-RPC, no SQL or shell: a request is one of four
 //! fixed kinds, every field has a length prefix and a bound, and every meaning has exactly one
 //! encoding. [`decode_request`] accepts a frame only if re-encoding the result gives back the
 //! same bytes, so a non-canonical frame (extra bytes, a longer length prefix, a different
@@ -12,7 +12,7 @@
 //! ```text
 //! 0..4   magic "DKYD"
 //! 4      version 0x01
-//! 5      kind    0x01 LIST_TOOLS | 0x02 TOOL_CALL
+//! 5      kind    0x01 LIST_TOOLS | 0x02 TOOL_CALL | 0x03 EXECUTE | 0x04 SPEND
 //! 6..10  body length, u32, <= MAX_REQUEST_BODY
 //! body   LIST_TOOLS: empty
 //!        TOOL_CALL : u8 tool_len (1..=128) | tool (A-Z a-z 0-9 _ - .)
@@ -20,7 +20,13 @@
 //!                    u8 consent_tag: 0x00 none
 //!                                  | 0x01 cell: u8 thing_len (1..=64) | thing (dos-cell id)
 //!                                               u64 seq | u64 exp | u8 n (1..=8) | n x 64 sig
+//!        EXECUTE   : u32 permit_len (2..=MAX_PERMIT) | permit (JCS bytes of a JSON object:
+//!                    the one-shot permit keyd issued; sent to the executor, never to keyd)
+//!        SPEND     : 16-byte token id | u64 expires_at_ms (executor -> keyd; keyd spends once)
 //! ```
+//!
+//! Decision D-05: keyd decides, signs and spends; the executor runs the effect for a permit;
+//! the gateway (relay) holds no key and only carries the permit from one to the other.
 //!
 //! Response frame:
 //!
@@ -37,6 +43,9 @@
 
 use std::io::Read;
 
+pub mod net;
+pub mod permit;
+
 pub const REQUEST_MAGIC: [u8; 4] = *b"DKYD";
 pub const RESPONSE_MAGIC: [u8; 4] = *b"DKYR";
 pub const VERSION: u8 = 1;
@@ -44,6 +53,8 @@ pub const HEADER_LEN: usize = 10;
 
 pub const KIND_LIST_TOOLS: u8 = 0x01;
 pub const KIND_TOOL_CALL: u8 = 0x02;
+pub const KIND_EXECUTE: u8 = 0x03;
+pub const KIND_SPEND: u8 = 0x04;
 
 pub const MAX_TOOL: usize = 128;
 pub const MAX_ARGS: usize = 256 * 1024;
@@ -51,9 +62,11 @@ pub const MAX_THING: usize = 64;
 pub const MAX_SIGS: usize = 8;
 pub const MAX_CODE: usize = 64;
 pub const MAX_MESSAGE: usize = 1024;
-/// Largest TOOL_CALL body: tool, args, the largest consent block.
-pub const MAX_REQUEST_BODY: usize =
-    1 + MAX_TOOL + 4 + MAX_ARGS + 1 + 1 + MAX_THING + 8 + 8 + 1 + MAX_SIGS * 64;
+/// Largest permit: the action (arguments plus fixed members), the decision, the hints.
+pub const MAX_PERMIT: usize = MAX_ARGS + 16 * 1024;
+/// Largest body: an EXECUTE frame (a TOOL_CALL body is smaller:
+/// `1 + MAX_TOOL + 4 + MAX_ARGS + 1 + 1 + MAX_THING + 8 + 8 + 1 + MAX_SIGS * 64`).
+pub const MAX_REQUEST_BODY: usize = 4 + MAX_PERMIT;
 pub const MAX_RESPONSE_BODY: usize = 4 * 1024 * 1024;
 
 /// A dos-cell owner-consent block: every holder of `thing` signed "delete `thing` as decision
@@ -77,6 +90,10 @@ pub enum Request {
         args_jcs: Vec<u8>,
         consent: Option<CellConsent>,
     },
+    /// To the executor: run the effect of this permit (JCS bytes of the permit object).
+    Execute { permit_jcs: Vec<u8> },
+    /// To keyd, from the executor: spend this token id once (keyd's durable store and clock).
+    Spend { token: [u8; 16], expires_at_ms: u64 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -183,8 +200,9 @@ pub fn valid_message(s: &str) -> bool {
 
 /// The arguments are the JCS bytes of a JSON object: strict I-JSON parse, and re-encoding
 /// gives back exactly these bytes.
+/// (Used for arguments and permits; each field's own length bound is checked by the codec.)
 pub fn args_are_jcs_object(b: &[u8]) -> bool {
-    if !(2..=MAX_ARGS).contains(&b.len()) {
+    if !(2..=MAX_PERMIT).contains(&b.len()) {
         return false;
     }
     match dos_core::canon::parse_strict(b) {
@@ -332,6 +350,39 @@ pub fn decode_request_with(
                 consent,
             }
         }
+        KIND_EXECUTE => {
+            let mut c = Cur(body);
+            let pl = c.u32().ok_or(DecodeError::Short)? as usize;
+            if !(2..=MAX_PERMIT).contains(&pl) {
+                return Err(DecodeError::BadArgs);
+            }
+            let permit = c.take(pl).ok_or(DecodeError::Short)?;
+            if !args_ok(permit) {
+                return Err(DecodeError::BadArgs);
+            }
+            if !c.0.is_empty() {
+                return Err(DecodeError::Trailing);
+            }
+            Request::Execute {
+                permit_jcs: permit.to_vec(),
+            }
+        }
+        KIND_SPEND => {
+            let mut c = Cur(body);
+            let token: [u8; 16] = c
+                .take(16)
+                .ok_or(DecodeError::Short)?
+                .try_into()
+                .map_err(|_| DecodeError::Short)?;
+            let expires_at_ms = c.u64().ok_or(DecodeError::Short)?;
+            if !c.0.is_empty() {
+                return Err(DecodeError::Trailing);
+            }
+            Request::Spend {
+                token,
+                expires_at_ms,
+            }
+        }
         _ => return Err(DecodeError::BadKind),
     };
     // One meaning, one spelling: the frame must be exactly what `encode_request` writes.
@@ -429,6 +480,24 @@ pub fn encode_request_with(
                 }
             }
             frame(REQUEST_MAGIC, KIND_TOOL_CALL, &b, MAX_REQUEST_BODY)
+        }
+        Request::Execute { permit_jcs } => {
+            if !(2..=MAX_PERMIT).contains(&permit_jcs.len()) || !args_ok(permit_jcs) {
+                return Err(EncodeError(DecodeError::BadArgs));
+            }
+            let mut b = Vec::with_capacity(4 + permit_jcs.len());
+            b.extend_from_slice(&(permit_jcs.len() as u32).to_be_bytes());
+            b.extend_from_slice(permit_jcs);
+            frame(REQUEST_MAGIC, KIND_EXECUTE, &b, MAX_REQUEST_BODY)
+        }
+        Request::Spend {
+            token,
+            expires_at_ms,
+        } => {
+            let mut b = Vec::with_capacity(24);
+            b.extend_from_slice(token);
+            b.extend_from_slice(&expires_at_ms.to_be_bytes());
+            frame(REQUEST_MAGIC, KIND_SPEND, &b, MAX_REQUEST_BODY)
         }
     }
 }

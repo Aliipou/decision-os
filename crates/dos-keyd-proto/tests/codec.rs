@@ -70,6 +70,9 @@ fn arb_consent() -> impl Strategy<Value = Option<CellConsent>> {
 fn arb_request() -> impl Strategy<Value = Request> {
     prop_oneof![
         Just(Request::ListTools),
+        arb_args().prop_map(|permit_jcs| Request::Execute { permit_jcs }),
+        (any::<[u8; 16]>(), any::<u64>())
+            .prop_map(|(token, expires_at_ms)| Request::Spend { token, expires_at_ms }),
         (arb_tool(), arb_args(), arb_consent()).prop_map(|(tool, args_jcs, consent)| {
             Request::ToolCall {
                 tool,
@@ -135,12 +138,9 @@ proptest! {
             _ => g.truncate(i),
         }
         prop_assert_ne!(&g, &f);
-        match decode_request(&g) {
-            Ok(r2) => {
-                prop_assert_eq!(encode_request(&r2).unwrap(), g);
-                prop_assert_ne!(r2, r);
-            }
-            Err(_) => {}
+        if let Ok(r2) = decode_request(&g) {
+            prop_assert_eq!(encode_request(&r2).unwrap(), g);
+            prop_assert_ne!(r2, r);
         }
     }
 

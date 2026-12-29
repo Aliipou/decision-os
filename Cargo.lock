@@ -281,6 +281,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "dos-executor"
+version = "0.1.0"
+dependencies = [
+ "dos-audit",
+ "dos-core",
+ "dos-kernel",
+ "dos-keyd-proto",
+ "dos-pep",
+ "getrandom",
+ "serde_json",
+]
+
+[[package]]
 name = "dos-gateway"
 version = "0.1.0"
 dependencies = [
@@ -329,7 +342,6 @@ dependencies = [
  "dos-decision",
  "dos-kernel",
  "dos-keyd-proto",
- "dos-pep",
  "dos-store",
  "getrandom",
  "proptest",
