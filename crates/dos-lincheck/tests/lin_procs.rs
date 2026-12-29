@@ -41,12 +41,17 @@ fn child() -> i32 {
     };
     let client: u32 = env("DOS_LIN_CLIENT").parse().unwrap();
     let seed: u64 = env("DOS_LIN_SEED").parse().unwrap();
+    // Expiries come from the ROUND seed, shared by every process of the round: one token
+    // id has one expiry, as a real token does. (With the per-client seed, two processes
+    // spent the same id with different expiries, so after a purge the later expiry was a
+    // legitimate new First and at_most_once failed: Windows CI run 51269013866.)
+    let exp_seed: u64 = env("DOS_LIN_EXP_SEED").parse().unwrap();
     let start: u32 = env("DOS_LIN_START").parse().unwrap();
     let w = Workload {
         clients: 1,
         ops_per_client: 30,
         tokens: 4,
-        seed,
+        seed: exp_seed,
         fixed_exp: true,
     };
     let mut log = std::fs::OpenOptions::new()
@@ -72,12 +77,14 @@ fn child() -> i32 {
     0
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spawn(
     backend: &str,
     path: &Path,
     log: &Path,
     client: u32,
     seed: u64,
+    exp_seed: u64,
     start: u32,
     fp: Option<&str>,
 ) -> std::process::Child {
@@ -88,6 +95,7 @@ fn spawn(
         .env("DOS_LIN_LOG", log)
         .env("DOS_LIN_CLIENT", client.to_string())
         .env("DOS_LIN_SEED", seed.to_string())
+        .env("DOS_LIN_EXP_SEED", exp_seed.to_string())
         .env("DOS_LIN_START", start.to_string())
         .env_remove("DOS_FAILPOINTS")
         .stdout(Stdio::null())
@@ -131,7 +139,7 @@ fn parent() -> i32 {
                 kids.push((
                     c,
                     log.clone(),
-                    spawn(backend, &path, &log, c, seed + u64::from(c), 0, fp),
+                    spawn(backend, &path, &log, c, seed + u64::from(c), seed, 0, fp),
                 ));
             }
             let mut crashed = false;
@@ -153,7 +161,7 @@ fn parent() -> i32 {
             if crashed {
                 // restart: a new process continues where the killed one stopped
                 let log = dir.join("client-9.log");
-                let out = spawn(backend, &path, &log, 9, seed, 15, None)
+                let out = spawn(backend, &path, &log, 9, seed, seed, 15, None)
                     .wait_with_output()
                     .unwrap();
                 if !out.status.success() {

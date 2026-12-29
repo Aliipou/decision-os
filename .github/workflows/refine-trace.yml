@@ -86,7 +86,7 @@ jobs:
           grep -q 'trace_refinement: ok' trace.log
       - name: Traces of the 68-row crash matrix
         run: |
-          DOS_EF_MATRIX_OUT=matrix.md cargo test -p dos-lincheck --test crash_matrix --locked 2>&1 | tee cm.log
+          DOS_EF_MATRIX_OUT="$GITHUB_WORKSPACE/matrix.md" cargo test -p dos-lincheck --test crash_matrix --locked 2>&1 | tee cm.log
           grep -q 'crash_matrix: 68 rows, 0 failing' cm.log
           test "$(grep -c '| accepted (' matrix.md)" -eq 68
       - name: RT-4 mutant traces must be rejected
