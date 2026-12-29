@@ -153,10 +153,18 @@ fn count_kinds(text: &str, kinds: &mut std::collections::BTreeMap<String, u64>) 
 }
 
 fn part_b(jar: &Path, rounds: u64) -> bool {
-    let mut ok = true;
+    let mut all_ok = true;
     for kind in ["file", "sqlite"] {
+        // Verdict per backend: a failure of one backend must not relabel the other.
+        let mut ok = true;
         let (mut events, mut kills) = (0usize, 0u32);
-        for round in 0..rounds {
+        // Whether child 0 reaches its kill point depends on how the OS interleaves the
+        // four processes (others may spend the shared tokens first). Every round is checked;
+        // if none of the first `rounds` killed a child, up to 3 x `rounds` extra rounds (new
+        // seeds) run until one does, so the kill evidence is not left to scheduling luck.
+        // Still no kill after that: vacuous, the test fails.
+        let mut round = 0u64;
+        while round < rounds || (kills == 0 && round < rounds.saturating_mul(4)) {
             let dir = scratch(&format!("b-{kind}-{round}"));
             let path = if kind == "file" {
                 dir.join("spent")
@@ -204,17 +212,19 @@ fn part_b(jar: &Path, rounds: u64) -> bool {
                 }
             }
             let _ = std::fs::remove_dir_all(&dir);
+            round += 1;
         }
         println!(
-            "TRACE-EVIDENCE part=B backend={kind} rounds={rounds} kills={kills} events={events} verdict={}",
+            "TRACE-EVIDENCE part=B backend={kind} rounds={round} kills={kills} events={events} verdict={}",
             if ok { "accepted" } else { "REJECTED" }
         );
         if kills == 0 {
-            eprintln!("B {kind}: no child was killed: vacuous");
+            eprintln!("B {kind}: no child was killed in {round} rounds: vacuous");
             ok = false;
         }
+        all_ok &= ok;
     }
-    ok
+    all_ok
 }
 
 /// A deterministic real trace: First, replay, purge past the expiry (mark unit, delete
