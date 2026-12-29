@@ -58,6 +58,10 @@ cwd shadowing (`python -P`), first-start sqlite lock, Windows notification code 
 through a tool name, ghost approvals after a killed proxy, `tools/call` without an id,
 ungated gzip responses, lost replies on half-closed stdin.
 
+| ID | Gap | Requirement | Status | Closure evidence (test or vector, CI run) |
+|---|---|---|---|---|
+| DEC-FF-01 | S0 (gate bypass). The balanced profile allows any tool whose NAME reads as read-only (or that has `hint:readonly`), whatever its arguments: `query_database {"sql": "DROP TABLE users"}` ran and dropped a test server's table. Same in the oracle. | Under balanced a read is auto-allowed only when every argument key is in a known-safe allow-list with a value of that key's kind; anything else asks, also in observe mode (`findings/decision-freeform.md`). Explicit rules, learned choices and the other profiles unchanged. Residual: a tool whose effect is not visible in its arguments. | fixed on `fix/classify-allowlist` (PR into rust/integrate, not merged); owner decisions E44/E45/E46 2026-12-29 (`uri` not allow-listed; observe never lifts an Ask or Deny on any path) | crates/dos-decision/tests/rt_dec_ff_01.rs and readonly_allowlist.rs, crates/dos-gateway/tests/rt_dec_ff_01_gateway.rs; conformance/vectors/policy/redteam-dec-ff-01-*.json (5), evaluate-roargs-*.json and pdp-roargs-*.json (21). No CI run yet. |
+
 ## Docs and definitions
 
 | ID | Gap | Requirement |

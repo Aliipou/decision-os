@@ -151,7 +151,7 @@ from the oracle, the vector records both: `oracle_expected` and `expected`.
 
 | Area | Files | What it covers |
 |---|---:|---|
-| `policy` | 331 | gateway policy rules, profiles, errors |
+| `policy` | 359 | gateway policy rules, profiles, errors (28 for DEC-FF-01/E45 on `fix/classify-allowlist`: 5 permanent red-team, 14 more divergences of which 2 supersede pdp-14/pdp-15, 9 controls) |
 | `install` | 109 | client config wrap, unwrap, restore |
 | `meet` | 108 | the verdict lattice, parse, compose |
 | `jcs` | 106 | RFC 8785 canonical form |
@@ -159,7 +159,7 @@ from the oracle, the vector records both: `oracle_expected` and `expected`.
 | `llm` | 26 | model gateway rewrites |
 | `audit` | 16 | chain, truncation, fork, anchors |
 | `selftest` | 15 | the runner itself |
-| **Total** | **795** | |
+| **Total** | **823** | |
 
 Not yet covered: the `executor` area (every refusal of the PEP, KNOWN_GAPS CS-1), `mcp`,
 `fingerprint`, `authority`, `attenuation`, `guardrails`. The Rust adapter answers
@@ -226,6 +226,7 @@ canonicalization and complete mediation are OPEN. Status and the F3 list are in
   decisions bind the hints (`context_digest`, PEP `context_mismatch`), docs corrected (no
   Kani harness for mint; proptest). rt_tp1_03 as changed: owner accepted 2026-12-22. Needs
   verifier round 2. See `status/trusted-path-1.md`.
+- **DEC-FF-01, S0 (`fix/classify-allowlist`, PR into rust/integrate, not merged):** the balanced profile auto-allowed a read-named tool whatever its arguments (`query_database {"sql": "DROP TABLE users"}` dropped a test server's table; the oracle does the same). Owner decisions 2026-12-29 (ESCALATION.md E44/E45/E46): a balanced read runs only when every argument key is in a known-safe allow-list (`uri` is not), anything else asks; observe mode never turns an Ask or a Deny into an Allow on any path. Finding `findings/decision-freeform.md`, status `status/classify-freeform.md`.
 - **Complete mediation at the OS boundary (`task/gate-user`, pushed, no PR):** the gate as
   its own Linux user so the agent never holds the credential. Mode 1: `deploy/systemd/`
   (socket 0660 group `dos-agent`, `Accept=yes` so the unchanged `mcp-proxy --path trusted`

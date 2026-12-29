@@ -159,54 +159,75 @@ fn kinds(log: &[Value]) -> Vec<String> {
         .collect()
 }
 
+/// The trusted-path evidence for a call that ran: an intent with a decision digest, and an
+/// outcome entry that points back at it and records the effect as run.
+fn assert_ran(log: &[Value], tool: &str) {
+    let intent = log
+        .iter()
+        .find(|e| e["kind"] == json!("intent") && e["tool"] == json!(tool))
+        .unwrap_or_else(|| panic!("no intent for {tool}: {log:?}"));
+    assert_eq!(intent["decision_digest"].as_str().map(str::len), Some(64));
+    let outcome = log
+        .iter()
+        .find(|e| e["kind"] == json!("outcome") && e["intent_hash"] == intent["entry_hash"])
+        .unwrap_or_else(|| panic!("no outcome for {tool}: {log:?}"));
+    assert_eq!(outcome["executed"], json!(true));
+}
+
 #[test]
 fn trusted_path_allowed_runs_through_the_pep_denied_never_forwarded() {
     let f = fx("trusted", POLICY);
     let replies = f.session(
         Some(GatePath::Trusted),
         &[
-            call(2, "read_file", json!({"path": "/tmp/x", "n": 1})),
+            call(2, "read_file", json!({"path": "/tmp/x", "limit": 1})),
             call(3, "delete_everything", json!({})),
             json!({"jsonrpc": "2.0", "id": 4, "method": "resources/read",
                 "params": {"uri": "file:///r"}}),
-            call(5, "read_file", json!({"n": 9007199254740993_u64})),
+            call(5, "read_file", json!({"limit": 9007199254740993_u64})),
         ],
     );
     assert!(reply(&replies, 2).get("result").is_some(), "{replies:?}");
     assert_eq!(reply(&replies, 3)["result"]["isError"], json!(true));
-    assert!(reply(&replies, 4).get("result").is_some(), "{replies:?}");
+    // E46 (owner decision 2026-12-29): `uri` is not a known-safe key, so under balanced a
+    // resources/read asks; this session never approves it, so it is refused and never served.
+    // (Before E46: the resource read ran. The placeholder key `n` above became `limit`.)
+    let r4 = reply(&replies, 4);
+    assert!(
+        r4.get("error").is_some() || r4["result"]["isError"] == json!(true),
+        "{replies:?}"
+    );
     // An argument the decision cannot carry exactly is refused as a JSON-RPC error.
     assert_eq!(reply(&replies, 5)["error"]["code"], json!(REFUSED_CODE));
     let served = f.served();
     assert!(served.contains(r#""path":"/tmp/x""#), "{served}");
-    assert!(served.contains("file:///r"), "{served}");
+    assert!(!served.contains("file:///r"), "{served}");
     assert!(!served.contains("delete_everything"), "{served}");
     assert!(!served.contains("9007199254740993"), "{served}");
     let log = f.audit();
-    // read_file: intent+outcome; delete: policy DENY at the proxy; resource: intent+outcome;
-    // big integer: kernel refused. Calls run in parallel, so the order is not fixed.
-    let mut k = kinds(&log);
+    // read_file: intent+outcome; delete: policy DENY at the proxy; big integer: kernel
+    // refused. Calls run in parallel, so the order is not fixed. The resource read (an
+    // unapproved Ask since E46) has no intent, no outcome and nothing executed.
+    // The resource read is audited as the intent tool `resource:fake/file:///r` (none since E46)
+    // or, when the proxy refuses it, as `fake/resources/read`.
+    let is_res = |e: &Value| {
+        e["tool"] == json!("resource:fake/file:///r") || e["tool"] == json!("fake/resources/read")
+    };
+    let others: Vec<Value> = log.iter().filter(|e| !is_res(e)).cloned().collect();
+    let mut k = kinds(&others);
     k.sort();
-    assert_eq!(
-        k,
-        ["DENY", "intent", "intent", "outcome", "outcome", "refused"],
+    assert_eq!(k, ["DENY", "intent", "outcome", "refused"], "{log:?}");
+    let res: Vec<&Value> = log.iter().filter(|e| is_res(e)).collect();
+    assert_eq!(res.len(), 1, "{log:?}");
+    assert_eq!(res[0]["verdict"], json!("DENY"), "{log:?}");
+    assert_eq!(res[0]["executed"], json!(false), "{log:?}");
+    assert!(
+        res[0]["reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("(unknown argument key)")),
         "{log:?}"
     );
-    let intent_for = |tool: &str| {
-        log.iter()
-            .find(|e| e["kind"] == json!("intent") && e["tool"] == json!(tool))
-            .unwrap_or_else(|| panic!("no intent for {tool}: {log:?}"))
-    };
-    for tool in ["fake/read_file", "resource:fake/file:///r"] {
-        let intent = intent_for(tool);
-        assert_eq!(intent["decision_digest"].as_str().map(str::len), Some(64));
-        // Its outcome entry points back at it and records the effect as run.
-        let outcome = log
-            .iter()
-            .find(|e| e["kind"] == json!("outcome") && e["intent_hash"] == intent["entry_hash"])
-            .unwrap_or_else(|| panic!("no outcome for {tool}: {log:?}"));
-        assert_eq!(outcome["executed"], json!(true));
-    }
+    assert_ran(&log, "fake/read_file");
     let refused = log.iter().find(|e| e["kind"] == json!("refused")).unwrap();
     assert_eq!(refused["code"], json!("malformed_action"));
     assert!(
@@ -217,6 +238,32 @@ fn trusted_path_allowed_runs_through_the_pep_denied_never_forwarded() {
         log.iter()
             .all(|e| e.get("executed") != Some(&json!(true)) || e["kind"] == json!("outcome"))
     );
+
+    // Before E46 the resource read above ran and was checked like read_file. E46 (owner
+    // decision 2026-12-29) keeps a balanced resource read an Ask, so the same evidence for a
+    // resource read that runs on the trusted path is checked here, allowed by an explicit rule.
+    let g = fx(
+        "trusted-resource",
+        &format!("{POLICY}\n[[rule]]\ntool = \"resources/read\"\ndecision = \"allow\"\n"),
+    );
+    let res_replies = g.session(
+        Some(GatePath::Trusted),
+        &[
+            json!({"jsonrpc": "2.0", "id": 4, "method": "resources/read",
+            "params": {"uri": "file:///r"}}),
+        ],
+    );
+    assert!(
+        reply(&res_replies, 4).get("result").is_some(),
+        "{res_replies:?}"
+    );
+    let res_served = g.served();
+    assert!(res_served.contains("file:///r"), "{res_served}");
+    let res_log = g.audit();
+    let mut k = kinds(&res_log);
+    k.sort();
+    assert_eq!(k, ["intent", "outcome"], "{res_log:?}");
+    assert_ran(&res_log, "resource:fake/file:///r");
 }
 
 #[test]

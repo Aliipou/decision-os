@@ -1,0 +1,36 @@
+{
+  "v": 1,
+  "area": "policy",
+  "name": "pdp-roargs-ctl-observe-safe-read",
+  "input": {
+    "op": "pdp",
+    "policy": "mode = \"observe\"\nprofile = \"balanced\"\n",
+    "policy_error": null,
+    "action": {
+      "actor": "agent:c",
+      "tool": "fs/read_file",
+      "capability": "tool:fs/read_file",
+      "action_purpose": "profile:balanced:read",
+      "data_labels": [],
+      "payload": {
+        "path": "/a"
+      },
+      "nonce": "n"
+    },
+    "learned": {},
+    "approved": false,
+    "flavor": "posix",
+    "env": {
+      "HOME": "/home/alice",
+      "PROJ": "/srv/proj",
+      "EMPTY": ""
+    }
+  },
+  "expected": {
+    "ok": {
+      "verdict": "ALLOW",
+      "reason": "balanced profile allows read-only tools"
+    }
+  },
+  "source": "DEC-FF-01 findings/decision-freeform.md; oracle decision_os_min/gateway/engine.py GatewayAuthorityPDP"
+}

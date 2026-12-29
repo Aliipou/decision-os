@@ -1,0 +1,43 @@
+{
+  "v": 1,
+  "area": "policy",
+  "name": "redteam-dec-ff-01-pdp-observe-drop-table",
+  "input": {
+    "op": "pdp",
+    "policy": "mode = \"observe\"\nprofile = \"balanced\"\n",
+    "policy_error": null,
+    "action": {
+      "actor": "agent:c",
+      "tool": "db/query_database",
+      "capability": "tool:db/query_database",
+      "action_purpose": "profile:balanced:read",
+      "data_labels": [],
+      "payload": {
+        "sql": "DROP TABLE users"
+      },
+      "nonce": "n"
+    },
+    "learned": {},
+    "approved": false,
+    "flavor": "posix",
+    "env": {
+      "HOME": "/home/alice",
+      "PROJ": "/srv/proj",
+      "EMPTY": ""
+    }
+  },
+  "expected": {
+    "ok": {
+      "verdict": "DEFER",
+      "reason": "observe mode does not lift a ask: balanced profile asks for read-only tools unless every argument is known to be safe (unknown argument key)"
+    }
+  },
+  "source": "RT DEC-FF-01 (S0, permanent red-team vector) findings/decision-freeform.md; oracle decision_os_min/gateway/engine.py GatewayAuthorityPDP",
+  "oracle_expected": {
+    "ok": {
+      "verdict": "ALLOW",
+      "reason": "balanced profile allows read-only tools"
+    }
+  },
+  "divergence": "DEC-FF-01 (ESCALATION.md E44, owner decision): the oracle's balanced profile allows any read-named tool whatever its arguments (query_database sql='DROP TABLE users' ran); Rust allows a read only when every argument key is known to be safe, and observe mode does not lift that ask"
+}

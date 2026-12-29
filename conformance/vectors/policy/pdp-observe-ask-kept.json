@@ -1,0 +1,44 @@
+{
+  "v": 1,
+  "area": "policy",
+  "name": "pdp-observe-ask-kept",
+  "input": {
+    "op": "pdp",
+    "policy": "mode = \"observe\"\n\n[[rule]]\ntool = \"write_file\"\ndecision = \"ask\"\n\n[[rule]]\ntool = \"rm\"\ndecision = \"deny\"\n",
+    "policy_error": null,
+    "action": {
+      "actor": "agent:c",
+      "tool": "fs/write_file",
+      "capability": "tool:fs/write_file",
+      "action_purpose": "rule:1",
+      "data_labels": [],
+      "payload": null,
+      "nonce": "n"
+    },
+    "learned": {},
+    "approved": false,
+    "flavor": "posix",
+    "env": {
+      "HOME": "/home/alice",
+      "PROJ": "/srv/proj",
+      "EMPTY": ""
+    }
+  },
+  "expected": {
+    "ok": {
+      "verdict": "DEFER",
+      "reason": "observe mode does not lift a ask: needs approval by rule 1 (tool=write_file)"
+    }
+  },
+  "source": "E45 supersedes pdp-15; oracle decision_os_min/gateway/engine.py GatewayAuthorityPDP",
+  "oracle_expected": {
+    "ok": {
+      "verdict": "ALLOW",
+      "reason": "observe: would ask: needs approval by rule 1 (tool=write_file)"
+    }
+  },
+  "divergence": "E45 (owner decision 2026-12-29; E41): observe mode never turns an Ask or a Deny into an Allow; the oracle's PDP returns ALLOW with 'observe: would ...', Rust keeps the enforce verdict and says 'observe mode does not lift a ...'",
+  "supersedes": [
+    "pdp-15"
+  ]
+}

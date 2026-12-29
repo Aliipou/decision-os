@@ -677,6 +677,232 @@ for i, (pol, err, action, learned, approved) in enumerate(PDP):
     )
 
 
+# --- deliberate divergences ----------------------------------------------------
+# DEC-FF-01 (findings/decision-freeform.md, ESCALATION.md E44, owner decision 2026-12-25):
+# under the balanced profile a read-classified tool is auto-allowed only when EVERY argument is
+# known to be safe (an allow-list of keys with a value kind); otherwise it asks, also in
+# observe mode on the PDP path. This is an independent Python statement of
+# crates/dos-decision/src/eval.rs `unsafe_read_args` + the narrowing step in `evaluate` + the
+# observe step in `authority_verdict`, applied on top of the oracle. Every case is computed
+# both ways: a case whose two answers differ must be in DIVERGE with a reason (the vector then
+# carries "oracle_expected" and "divergence"), and a DIVERGE case whose answers agree is an
+# error. So no existing vector can silently change meaning.
+import re as _re
+import unicodedata as _ud
+
+SAFE_IDENT_KEYS = {
+    "path", "paths", "file", "files", "filepath", "file_path", "file_paths", "filename",
+    "file_name", "filenames", "dir", "dirs", "dir_path", "directory", "directories", "id", "ids",
+    "name", "cursor", "encoding",
+}
+SAFE_NUMBER_KEYS = {
+    "limit", "offset", "page", "page_size", "per_page", "start", "end", "line", "lines",
+    "start_line", "end_line", "depth",
+}
+SAFE_BOOL_KEYS = {"recursive"}
+UNSAFE_READ_REASON = "balanced profile asks for read-only tools unless every argument is known to be safe"
+FF_WHY = (
+    "DEC-FF-01 (ESCALATION.md E44, owner decision): the oracle's balanced profile allows any "
+    "read-named tool whatever its arguments (query_database sql='DROP TABLE users' ran); Rust "
+    "allows a read only when every argument key is known to be safe, and observe mode does not "
+    "lift that ask"
+)
+
+
+def safe_key(key: str):
+    if not _re.fullmatch(r"[A-Za-z0-9_-]+", key):
+        return None
+    norm = "_".join(policy.tool_tokens(key))
+    if norm in SAFE_IDENT_KEYS:
+        return "ident"
+    if norm in SAFE_NUMBER_KEYS or (norm.startswith("max_") and len(norm) > 4):
+        return "number"
+    if norm in SAFE_BOOL_KEYS:
+        return "bool"
+    return None
+
+
+def _is_int(v):
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _ident_str(v):
+    return isinstance(v, str) and not any(_ud.category(c) == "Cc" for c in v)
+
+
+def safe_value(kind, v):
+    if v is None:
+        return True
+    if kind == "ident":
+        if isinstance(v, list):
+            return all(_ident_str(i) or _is_int(i) for i in v)
+        return _ident_str(v) or _is_int(v)
+    if kind == "number":
+        if isinstance(v, list):
+            return all(_is_int(i) for i in v)
+        return _is_int(v) or isinstance(v, float)
+    return isinstance(v, bool)
+
+
+def unsafe_read_args(args):
+    if not isinstance(args, dict):
+        return "arguments are not an object"
+    for k, v in args.items():
+        kind = safe_key(k)
+        if kind is None:
+            return "unknown argument key"
+        if not safe_value(kind, v):
+            return "argument value is not of the expected kind"
+    return None
+
+
+ORACLE_EVALUATE = policy.evaluate
+
+
+def rust_evaluate(p, **kw):
+    m = ORACLE_EVALUATE(p, **kw)
+    args = kw.get("args")
+    if (
+        p.profile == "balanced"
+        and m.source == "profile"
+        and m.decision == "allow"  # balanced allows exactly the read-classified tools
+        and args is not None
+        and (why := unsafe_read_args(args))
+    ):
+        return policy.Match("ask", m.purpose, f"{UNSAFE_READ_REASON} ({why})", source="profile")
+    return m
+
+
+def run_rust(inp: dict) -> dict:
+    """The Rust answer per the spec: the oracle with `evaluate` replaced by `rust_evaluate`, and
+    on the PDP path observe mode never lifting an Ask or a Deny (E45, owner 2026-12-29): the
+    oracle's ALLOW "observe: would <d>: R" becomes the enforce verdict with the reason
+    "observe mode does not lift a <d>: R"."""
+    policy.evaluate = rust_evaluate
+    engine.evaluate = rust_evaluate
+    try:
+        out = OPS[inp["op"]](inp)
+    finally:
+        policy.evaluate = ORACLE_EVALUATE
+        engine.evaluate = ORACLE_EVALUATE
+    reason = out.get("ok", {}).get("reason", "") if inp["op"] == "pdp" else ""
+    for d in ("ask", "deny"):
+        lift = f"observe: would {d}: "
+        if isinstance(reason, str) and reason.startswith(lift):
+            kept = f"observe mode does not lift a {d}: " + reason[len(lift):]
+            if d == "deny":
+                out = {"ok": {"verdict": "DENY", "reason": kept}}
+            elif inp["approved"]:
+                out = {"ok": {"verdict": "ALLOW", "reason": f"approved by you ({kept})"}}
+            else:
+                out = {"ok": {"verdict": "DEFER", "reason": kept}}
+    return out
+
+
+DIVERGE: set[str] = set()
+SRC_FF = "DEC-FF-01 findings/decision-freeform.md; " + SRC
+SRC_RT = "RT DEC-FF-01 (S0, permanent red-team vector) findings/decision-freeform.md; "
+P_BAL = 'profile = "balanced"\n'
+P_BAL_OBS = 'mode = "observe"\nprofile = "balanced"\n'
+DROP = "DROP TABLE users"
+
+
+def ff_eval(name, tool, args, pol=P_BAL, hints=(), learned=None, diverge=True, source=SRC_FF):
+    case(
+        name,
+        {
+            "op": "evaluate",
+            "policy": pol,
+            "flavor": "posix",
+            "env": ENV_POSIX,
+            "client": "c",
+            "server": "db",
+            "tool": tool,
+            "model": None,
+            "args": args,
+            "hints": list(hints),
+            "learned": learned or {},
+        },
+        source,
+    )
+    if diverge:
+        DIVERGE.add(name)
+
+
+def ff_pdp(name, tool, payload, pol=P_BAL, approved=False, diverge=True, source=SRC_FF):
+    case(
+        name,
+        {
+            "op": "pdp",
+            "policy": pol,
+            "policy_error": None,
+            "action": act(tool, "profile:balanced:read", payload=payload),
+            "learned": {},
+            "approved": approved,
+            "flavor": "posix",
+            "env": ENV_POSIX,
+        },
+        source.replace(SRC, SRC_ENGINE) if source != SRC_RT else SRC_RT + SRC_ENGINE,
+    )
+    if diverge:
+        DIVERGE.add(name)
+
+
+# Permanent red-team vectors (S0): the attack and an unknown-key variant must stay an ask,
+# in enforce and in observe mode, forever.
+ff_eval("redteam-dec-ff-01-drop-table", "query_database", {"sql": DROP}, source=SRC_RT + SRC)
+ff_eval("redteam-dec-ff-01-unknown-key", "query_database", {"zq_statement_text": DROP}, source=SRC_RT + SRC)
+ff_pdp("redteam-dec-ff-01-pdp-drop-table", "db/query_database", {"sql": DROP}, source=SRC_RT)
+ff_pdp("redteam-dec-ff-01-pdp-observe-drop-table", "db/query_database", {"sql": DROP}, pol=P_BAL_OBS, source=SRC_RT)
+ff_pdp("redteam-dec-ff-01-pdp-observe-unknown-key", "db/query_database", {"q": DROP}, pol=P_BAL_OBS, source=SRC_RT)
+
+# Divergent: Rust asks, the oracle allows.
+ff_eval("evaluate-roargs-read-query", "read_query", {"query": "DELETE FROM t"})
+ff_eval("evaluate-roargs-readonly-hint", "frobnicate", {"command": "rm -rf /"}, hints=["hint:readOnly"])
+ff_eval("evaluate-roargs-unknown-key-search", "search_files", {"pattern": "*.rs"})
+ff_eval("evaluate-roargs-nested-under-safe-key", "get_rows", {"path": {"sql": "x"}})
+ff_eval("evaluate-roargs-text-in-number", "list_rows", {"limit": DROP})
+ff_eval("evaluate-roargs-multiline-ident", "read_file", {"path": "a\nDROP TABLE users"})
+ff_eval("evaluate-roargs-bool-as-string", "list_dir", {"path": "/", "recursive": "true"})
+ff_eval("evaluate-roargs-dotted-key", "read_file", {"file.name": "x"})
+ff_eval("evaluate-roargs-later-unknown-key", "read_file", {"path": "/a", "limit": 3, "filter": "x"})
+ff_pdp("pdp-roargs-approved", "db/query_database", {"sql": DROP}, approved=True)
+ff_pdp("pdp-roargs-observe-approved", "db/query_database", {"input": DROP}, pol=P_BAL_OBS, approved=True)
+ff_pdp("pdp-roargs-string-payload", "db/query_database", DROP)
+# Controls: same answer as the oracle (safe reads, other profiles, explicit rules, writes).
+ff_eval("evaluate-roargs-ctl-safe-keys", "read_file",
+        {"path": "/srv/My Docs/q.sql", "encoding": "utf-8", "start_line": 1, "maxLines": 50,
+         "recursive": False, "ids": ["a", 2], "cursor": None}, diverge=False)
+ff_eval("evaluate-roargs-ctl-empty", "list_repos", {}, diverge=False)
+ff_eval("evaluate-roargs-ctl-static", "query_database", None, diverge=False)
+ff_eval("evaluate-roargs-ctl-open", "query_database", {"sql": DROP}, pol='profile = "open"\n', diverge=False)
+ff_eval("evaluate-roargs-ctl-strict", "query_database", {"sql": DROP}, pol=P_STRICT, diverge=False)
+ff_eval("evaluate-roargs-ctl-allow-rule", "query_database", {"sql": DROP},
+        pol='[[rule]]\ntool = "query_database"\ndecision = "allow"\n', diverge=False)
+ff_eval("evaluate-roargs-ctl-learned", "query_database", {"sql": DROP},
+        learned={"c|db|query_database": "allow"}, diverge=False)
+ff_eval("evaluate-roargs-ctl-write", "execute_sql", {"sql": DROP}, diverge=False)
+ff_pdp("pdp-roargs-ctl-observe-safe-read", "fs/read_file", {"path": "/a"}, pol=P_BAL_OBS, diverge=False)
+
+# E45 (owner decision 2026-12-29): observe mode never lifts an Ask or a Deny on any path. The
+# old vectors that encode the oracle's lift stay as they are (append-only) and are superseded,
+# E12-style, by new vectors with the same input.
+E45_WHY = (
+    "E45 (owner decision 2026-12-29; E41): observe mode never turns an Ask or a Deny into an "
+    "Allow; the oracle's PDP returns ALLOW with 'observe: would ...', Rust keeps the enforce "
+    "verdict and says 'observe mode does not lift a ...'"
+)
+SUPERSEDE = {"pdp-observe-deny-kept": "pdp-14", "pdp-observe-ask-kept": "pdp-15"}
+WHY: dict[str, str] = {}
+_by_name = {n: (i, s) for n, i, s in CASES}
+for new, old in SUPERSEDE.items():
+    old_inp, old_src = _by_name[old]
+    case(new, json.loads(json.dumps(old_inp)), f"E45 supersedes {old}; " + old_src)
+    DIVERGE.add(new)
+    WHY[new] = E45_WHY
+SUPERSEDED_OLD = set(SUPERSEDE.values())
+
+
 def main() -> int:
     OUT.mkdir(parents=True, exist_ok=True)
     names = set()
@@ -685,7 +911,24 @@ def main() -> int:
         assert name not in names, name
         names.add(name)
         expected = OPS[inp["op"]](inp)
+        rust = run_rust(inp)
         vec = {"v": 1, "area": "policy", "name": name, "input": inp, "expected": expected, "source": source}
+        if name in DIVERGE:
+            if rust == expected:
+                print(f"{name}: marked as divergence but Rust expects the oracle answer", file=sys.stderr)
+                return 1
+            vec = {**vec, "expected": rust, "oracle_expected": expected,
+                   "divergence": WHY.get(name, FF_WHY)}
+            if name in SUPERSEDE:
+                vec["supersedes"] = [SUPERSEDE[name]]
+        elif name in SUPERSEDED_OLD:
+            # Kept byte-for-byte as the oracle's answer; Rust is checked via its replacement.
+            if rust == expected:
+                print(f"{name}: superseded but Rust now gives the oracle answer", file=sys.stderr)
+                return 1
+        elif rust != expected:
+            print(f"{name}: the Rust spec differs from the oracle but the case is not a divergence", file=sys.stderr)
+            return 1
         text = json.dumps(vec, ensure_ascii=True, indent=2) + "\n"
         path = OUT / f"{name}.json"
         if path.exists():

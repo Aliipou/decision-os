@@ -215,9 +215,12 @@ mod tests {
         )
         .unwrap();
         act.action_purpose = Some("rule:1".into());
+        // Superseded expectation (owner decision on ESCALATION.md E45, 2026-12-29): this used to
+        // assert `Verdict::Allow` with an "observe: would deny: " reason (the oracle). Observe
+        // mode never turns a Deny or an Ask into an Allow; it keeps the enforce verdict.
         let r = authority_verdict(Ok(&obs), &act, &[], &e, || false);
-        assert_eq!(r.verdict, Verdict::Allow);
-        assert!(r.reason.starts_with("observe: would deny: "));
+        assert_eq!(r.verdict, Verdict::Deny);
+        assert!(r.reason.starts_with("observe mode does not lift a deny: "));
     }
 
     #[test]

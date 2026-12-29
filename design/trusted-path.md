@@ -22,6 +22,8 @@ On `rust/integrate` no product crate depends on `dos-pep`, `dos-authority` or `d
   commented out. The binary has no model gateway command.
 - `PolicyEngine::decide` turns any non-Allow into Allow in observe mode
   (`crates/dos-gateway/src/engine.rs`, `observing()`): an emergency suspension of every rule.
+  *Correction 2026-12-26: no longer true. Since trusted-path-1 the engine never lifts a Deny or
+  an Ask in observe mode (E41); see `design/trusted-path-1.md` and ESCALATION.md E44/E45.*
 - Approvals (`<home>/approvals/<id>.json`) and learned choices (`<home>/learned.json`) are
   unsigned files in a directory the agent's OS user can write. The audit key
   (`<home>/keys/audit.key`, `dos_ui::home::ensure_key`) is readable by the same user.
@@ -535,6 +537,11 @@ resources. Checked in `verify_chain_owned` (new refusal code `sovereign_resource
 evaluator. Lean: `machine_never_covers_dos` next to `owned_chain_within_domain`.
 
 ### 6.7 Observe mode
+
+*Correction 2026-12-26: the next paragraph describes the code before trusted-path-1. The gateway
+engine no longer lifts a Deny or an Ask in observe mode; the oracle-shaped PDP
+(`authority_verdict`) does not either since the owner decision on ESCALATION.md E45
+(2026-12-29).*
 
 Today observe turns every DENY and Ask into ALLOW (`engine.rs`). That is the emergency
 suspension of the axioms the theory forbids. Two options:

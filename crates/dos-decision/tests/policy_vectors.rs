@@ -181,6 +181,7 @@ fn policy_vectors_match_the_oracle() {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../conformance/vectors/policy");
     let mut n = 0;
     let mut failures = Vec::new();
+    let mut vectors = Vec::new();
     for entry in fs::read_dir(&dir).unwrap() {
         let path = entry.unwrap().path();
         if path.extension().and_then(|e| e.to_str()) != Some("json") {
@@ -188,6 +189,53 @@ fn policy_vectors_match_the_oracle() {
         }
         let v: J = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(v["area"], "policy");
+        vectors.push(v);
+    }
+    // Supersession (spec/CONFORMANCE.md, E12 precedent; E45 for policy): the Rust code is not
+    // an oracle, so a vector another one names in "supersedes" is checked only through its
+    // replacement. A bad target (missing, itself, a chain) or a replacement without a reason
+    // is a failure.
+    let names: Vec<String> = vectors
+        .iter()
+        .map(|v| v["name"].as_str().unwrap().to_string())
+        .collect();
+    let mut superseded = Vec::new();
+    for v in &vectors {
+        let Some(list) = v.get("supersedes") else {
+            continue;
+        };
+        let me = v["name"].as_str().unwrap();
+        let list = list.as_array().unwrap();
+        assert!(!list.is_empty(), "{me}: empty supersedes");
+        assert!(
+            v.get("oracle_expected").is_some()
+                || v.get("gap").is_some()
+                || v.get("divergence").is_some(),
+            "{me}: supersedes without oracle_expected, gap or divergence"
+        );
+        for t in list {
+            let t = t.as_str().unwrap();
+            assert!(
+                t != me && names.iter().any(|x| x == t),
+                "{me}: bad target {t}"
+            );
+            let target = vectors.iter().find(|x| x["name"] == t).unwrap();
+            assert!(target.get("supersedes").is_none(), "{me}: chain via {t}");
+            superseded.push(t.to_string());
+        }
+    }
+    // E45: these encode the oracle's observe mode (an Ask or Deny lifted to ALLOW). They must
+    // stay superseded, or the fix would silently be un-pinned.
+    for must in ["pdp-14", "pdp-15"] {
+        assert!(
+            superseded.iter().any(|s| s == must),
+            "{must} is no longer superseded"
+        );
+    }
+    for v in &vectors {
+        if superseded.iter().any(|s| v["name"] == s.as_str()) {
+            continue;
+        }
         let got = run(&v["input"]);
         if got != v["expected"] {
             failures.push(format!(
