@@ -469,6 +469,10 @@ impl FileSink {
 
 /// Removes the marker after a rollback that worked, durably on Unix (directory sync).
 fn remove_marker(path: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    if seam::FAIL_MARKER_REMOVE.with(std::cell::Cell::get) {
+        return Err(std::io::Error::other("injected marker removal failure"));
+    }
     fs::remove_file(path)?;
     #[cfg(unix)]
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
@@ -497,6 +501,8 @@ mod seam {
         /// Test-only: the append returns right after the marker, before the rollback and
         /// without touching any in-memory state (a process that dies at that point).
         pub(super) static CRASH_BEFORE_ROLLBACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// Test-only fault injection: removing the marker after a clean rollback fails.
+        pub(super) static FAIL_MARKER_REMOVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
     /// Test-only: what a restart does to this process's memory of one poisoned log.
@@ -925,5 +931,114 @@ mod rollback_tests {
         assert!(!marker, "marker left after a clean rollback");
         assert!(!poisoned);
         assert_eq!(n, 0);
+    }
+
+    fn flaky_sink(path: &Path, fail: &Arc<AtomicBool>) -> FileSink {
+        FileSink::open_with_anchor(path, &[9u8; 32], Some(Box::new(FlakyAnchor(fail.clone()))))
+            .unwrap()
+    }
+
+    /// The marker cannot be removed after a rollback that worked: the log holds no entry,
+    /// but the marker stays and every sink refuses until the owner clears it (fail closed,
+    /// a false-positive poison, never a duplicate). The process registry is not set, since
+    /// no rollback failed.
+    #[test]
+    fn marker_removal_failure_after_a_clean_rollback_fails_closed() {
+        let dir =
+            std::env::temp_dir().join(format!("dos-audit-poison-norm-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("audit.log");
+        let fail = Arc::new(AtomicBool::new(true));
+        let sink = flaky_sink(&path, &fail);
+        seam::FAIL_MARKER_REMOVE.with(|c| c.set(true));
+        let first = sink.append(ENTRY);
+        seam::FAIL_MARKER_REMOVE.with(|c| c.set(false));
+        fail.store(false, Ordering::SeqCst);
+        let marker = sink.poison_path().exists();
+        let retry = sink.append(ENTRY);
+        let other = flaky_sink(&path, &fail).append(ENTRY);
+        let n = lines(&path);
+        let registry = sink.poisoned_here();
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(first, Err(StoreError::Unavailable));
+        assert!(marker, "marker must stay when its removal fails");
+        assert_eq!(retry, Err(StoreError::Unavailable));
+        assert_eq!(other, Err(StoreError::Unavailable));
+        assert!(!registry, "no rollback failed, so no process-wide poison");
+        assert_eq!(n, 0, "the clean rollback left no entry");
+    }
+
+    /// A poisoned log is rotated by rename; its marker stays under the old name. A new log
+    /// created at the old path is refused by that marker after a restart (fail closed; the
+    /// owner clears it after inspecting the rotated log).
+    #[test]
+    fn a_marker_left_by_rotation_refuses_the_new_log_at_that_path() {
+        let (path, fail, sink) = poisoned_log("poison-rotate-new");
+        let rotated = path.with_extension("log.1");
+        seam::forget_poisoned_log(&sink); // restart
+        drop(sink);
+        fs::rename(&path, &rotated).unwrap();
+        let fresh = flaky_sink(&path, &fail);
+        let r = fresh.append(ENTRY);
+        let n = lines(&path);
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+        assert_eq!(r, Err(StoreError::Unavailable));
+        assert_eq!(n, 0);
+    }
+
+    /// W6 ACCEPTANCE (fails today, see ESCALATION.md RV45-W6): the rollback AND the marker
+    /// write both fail, then the process restarts. No durable poison exists, so today the
+    /// restarted process continues the log (it is ahead of its anchor and verifies) and the
+    /// retry becomes a second entry. Required: the restarted process refuses.
+    #[test]
+    #[ignore = "W6 acceptance: no durable poison when rollback and marker both fail; see ESCALATION.md RV45-W6"]
+    fn w6_rollback_and_marker_both_fail_then_a_restart_refuses_the_retry() {
+        let dir =
+            std::env::temp_dir().join(format!("dos-audit-w6-bothfail-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("audit.log");
+        let fail = Arc::new(AtomicBool::new(true));
+        let sink = flaky_sink(&path, &fail);
+        seam::FAIL_ROLLBACK.with(|c| c.set(true));
+        seam::FAIL_MARKER.with(|c| c.set(true));
+        let first = sink.append(ENTRY);
+        seam::FAIL_ROLLBACK.with(|c| c.set(false));
+        seam::FAIL_MARKER.with(|c| c.set(false));
+        seam::forget_poisoned_log(&sink); // restart
+        drop(sink);
+        fail.store(false, Ordering::SeqCst);
+        let retry = flaky_sink(&path, &fail).append(ENTRY);
+        let n = lines(&path);
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(first, Err(StoreError::Unavailable));
+        assert_eq!(
+            retry,
+            Err(StoreError::Unavailable),
+            "restart accepted the retry"
+        );
+        assert_eq!(n, 1);
+    }
+
+    /// W6 ACCEPTANCE (fails today, see ESCALATION.md RV45-W6): a poisoned log is rotated by
+    /// rename and the marker stays under the old name. After a restart a sink on the
+    /// rotated name sees no marker and appends the retry. Required: the poison follows the
+    /// file, not the name.
+    #[test]
+    #[ignore = "W6 acceptance: the marker follows the name, not the file; see ESCALATION.md RV45-W6"]
+    fn w6_a_renamed_poisoned_log_refuses_the_retry() {
+        let (path, fail, sink) = poisoned_log("w6-rotate-old");
+        let rotated = path.with_extension("log.1");
+        seam::forget_poisoned_log(&sink); // restart
+        drop(sink);
+        fs::rename(&path, &rotated).unwrap();
+        let r = flaky_sink(&rotated, &fail).append(ENTRY);
+        let n = lines(&rotated);
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+        assert_eq!(
+            r,
+            Err(StoreError::Unavailable),
+            "rotated log accepted the retry"
+        );
+        assert_eq!(n, 1);
     }
 }
