@@ -11,6 +11,9 @@ permissions:
 # The Python suite validates the pure-Python reference implementation in a single
 # type system. The Rust TCB is validated by the rust-check + TCB-tests jobs.
 env:
+  # The repo root pins rustc 1.96 (rust-toolchain.toml); the oracle's wasmtime 50.0.4
+  # needs 1.97, so oracle jobs build with the stable toolchain installed below.
+  RUSTUP_TOOLCHAIN: stable
   AUTHGATE_BACKEND: python
   AUTHGATE_ADMIN_TOKEN: ci-admin-token
 

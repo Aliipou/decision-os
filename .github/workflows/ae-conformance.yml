@@ -6,7 +6,8 @@ name: AE conformance
 # as it has a driver. A FAIL or a BROKEN probe fails the job.
 on:
   push:
-    branches: [main]
+    # rust/integrate is the integration line (PR #2): merges into it are checked too.
+    branches: [main, rust/integrate]
   pull_request:
   workflow_dispatch:
 

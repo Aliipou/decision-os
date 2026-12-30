@@ -16,6 +16,11 @@ on:
       - "oracle/sluicegate-py/tests/test_seccomp_adversarial.py"
       - ".github/workflows/oracle-sluicegate-seccomp.yml"
   workflow_dispatch:
+# The repo root pins rustc 1.96 (rust-toolchain.toml); the oracle's wasmtime 50.0.4 needs 1.97,
+# so oracle jobs build with the stable toolchain installed below.
+env:
+  RUSTUP_TOOLCHAIN: stable
+
 permissions:
   contents: read
 
