@@ -35,9 +35,8 @@ What each theorem group says, in one line:
 
 ## Kani harnesses (bounded, on the real code, `#[cfg(kani)]` next to the code)
 
-Run `cargo kani -p <crate>`; CI installs Kani (`formal.yml`). Not installable locally, so
-**the dos-authority harnesses below have never been run**; `dos-core` harnesses are the
-earlier ones.
+Run `cargo kani -p <crate>`. CI runs both crates on every pull request (`formal.yml`). All 20
+harnesses below verified on `40b281a`, run 52677888472. The harness in `dos-consent` is not run in CI.
 
 | Crate / file | Harnesses | Bound |
 |---|---|---|

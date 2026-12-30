@@ -1,8 +1,8 @@
 # Decision OS: project guide
 
-Measured on 2026-11-29 on branch `rust/integrate` after merging the gateway and pep fixes, owner-domain and the standards task (PR #2, draft).
-Every number below was measured, not estimated. "Measured" means a command in the last
-section was run. Where something was not measured, the text says so.
+Measured on 2026-12-30 on `rust/integrate` @ `40b281a`, the default branch. The laptop
+numbers in section 4.2 are older and carry their own date. Every number was measured by a command in
+the last section or read from the CI run named next to it. Where something was not measured, the text says so.
 
 ## 1. What this is
 
@@ -60,53 +60,66 @@ cross-checks run in CI only.
 
 ## 3. The parts
 
-Code lines are non-blank, non-comment lines outside `#[cfg(test)]` and Kani blocks. Test
-lines are everything under `tests/`. Tests are the results of one full workspace run
-(9 min 27 s).
+Code lines are non-blank, non-comment lines outside `#[cfg(test)]` and Kani blocks. Test lines are
+the Rust files under `tests/`. The last column counts `#[test]` functions in the crate.
 
-| Crate | Role | Code | Test lines | Tests passed | Failed | Ignored |
-|---|---|---:|---:|---:|---:|---:|
-| `dos-core` | canonical form (JCS), fingerprint, verdict lattice, Ed25519 | 994 | 2,517 | 125 | 0 | 4 |
-| `dos-pep` | policy enforcement point: verify, bind, expire, spend once, audit, run | 520 | 1,428 | 49 | 0 | 0 |
-| `dos-authority` | signed capabilities, attenuation, delegation, builtin PDP | 1,030 | 2,645 | 137 | 0 | 0 |
-| `dos-audit` | hash-chained, signed audit log, verifier, anchors | 839 | 2,822 | 74 | 0 | 4 |
-| `dos-store` | one-time spend of token ids (memory, file, sqlite) | 624 | 1,232 | 32 | 0 | 0 |
-| `dos-decision` | gateway policy: TOML rules, profiles, learned choices | 2,116 | 494 | 32 | 0 | 0 |
-| `dos-exec` | stdio MCP proxy that gates every `tools/call` | 1,437 | 1,014 | 35 | 0 | 0 |
-| `dos-gateway` | wiring: policy engine, approvals, signed audit | 350 | 848 | 21 | 0 | 0 |
-| `dos-consent` (ws/consent, 2026-12-15, not in the totals) | consent v2: fingerprint-bound records, WYSIWYS rendering, disclosure, right class, capacity, revocation, fraud, duress | 1,416 | 2,124 | 28 (63 vectors) | 0 | 0 |
-| `dos-llm` | model gateway: OpenAI chat, Responses, Anthropic Messages | 1,908 | 292 | 9 | 0 | 0 |
-| `dos-install` | MCP client config wrap, unwrap, byte-exact restore | 2,573 | 914 | 30 | 0 | 0 |
-| `dos-ui` | loopback dashboard, approvals, shared home formats | 883 | 881 | 25 | 0 | 0 |
-| `dos-cli` | the `decision-os` binary | 396 | 959 | 16 | 0 | 0 |
-| `dos-conformance` | runs vectors against any adapter and diffs | 2,076 | 1,861 | 36 | 5 | 0 |
-| `dos-core-adapter` | Rust adapter for the conformance runner | 902 | 0 | 8 | 0 | 0 |
-| **Total** | | **16,648** | **17,907** | **629** | **5** | **8** |
+| Crate | Role | Code | Test lines | Test functions |
+|---|---|---:|---:|---:|
+| `dos-core` | canonical form (JCS), fingerprint, verdict lattice, Ed25519 | 1,038 | 2,517 | 129 |
+| `dos-pep` | policy enforcement point: verify, bind, expire, spend once, audit, run | 581 | 2,347 | 61 |
+| `dos-kernel` | mints the signed decision for one action | 311 | 813 | 16 |
+| `dos-authority` | signed capabilities, attenuation, delegation, builtin PDP | 1,030 | 2,645 | 129 |
+| `dos-audit` | hash-chained, signed audit log, verifier, anchors | 926 | 3,267 | 97 |
+| `dos-store` | one-time spend of token ids (memory, file, sqlite), durable clock mark | 1,015 | 1,522 | 53 |
+| `dos-consent` | consent v2: bound records, disclosure, capacity, revocation, fraud, duress | 1,404 | 1,604 | 28 |
+| `dos-decision` | gateway policy: TOML rules, profiles, learned choices | 2,116 | 494 | 32 |
+| `dos-exec` | stdio MCP proxy that gates every `tools/call` | 1,510 | 1,318 | 37 |
+| `dos-gateway` | wiring: policy engine, approvals, trusted path, signed audit | 2,556 | 4,643 | 100 |
+| `dos-llm` | model gateway: OpenAI chat, Responses, Anthropic Messages | 1,908 | 292 | 7 |
+| `dos-install` | MCP client config wrap, unwrap, byte-exact restore | 2,573 | 914 | 35 |
+| `dos-ui` | loopback dashboard, approvals, shared home formats | 924 | 881 | 25 |
+| `dos-cli` | the `decision-os` binary | 453 | 1,043 | 19 |
+| `dos-conformance` | runs vectors against any adapter and diffs | 2,086 | 1,935 | 44 |
+| `dos-core-adapter` | Rust adapter for the conformance runner | 902 | 0 | 8 |
+| **Total** | | **21,333** | **26,235** | **820** |
 
-The 5 failures are Windows-only environment failures in `dos-conformance`
-(`orphan_holding_stderr_does_not_hang`, `rt_h3`, `rt_h10`, `rt_h11` twice, `rt_h14`). They need
-a working `python` or `yes` on the host, which this machine does not have. They are not
-skipped. They run in Linux CI.
+CI run [52677888321](https://github.com/Aliipou/decision-os/actions/runs/52677888321): Linux 809
+passed, Windows 806 passed, 0 failed, 10 ignored on each. The macOS job had not started when this was
+written.
 
 ### Reading the table
-- **Trusted core** is `dos-core` plus `dos-pep`: 994 + 520 = **1,514** code lines. The
-  budget in `RUST_REWRITE.md` is 1,500. It is **14 lines over**, and no CI job enforces the
-  budget yet (KNOWN_GAPS SG-15). Moving the fingerprint into `dos-core` (commit 884fc3f)
-  added 26 lines net. Open item: trim it or measure it by a script in CI.
-- **RT-4 fix (`fix/pep-durable-clock`, not merged, not in the counts above):** the spent
-  store keeps a durable high-water mark (`design/pep-durable-clock.md`). It adds about 25
-  code lines to `dos-core` (two defaulted `SpentStore` methods) and about 15 to `dos-pep`,
-  which widens the trusted-core overrun.
+- **Trusted core** is `dos-core` plus `dos-pep`: 1,038 + 581 = **1,619** code lines. The budget in
+  `RUST_REWRITE.md` is 1,500, so it is **119 lines over**. No CI job enforces the budget yet
+  (KNOWN_GAPS SG-15).
 - **Largest crates** are `dos-install` (2,573) and `dos-decision` (2,116). Both reproduce
   Python behaviour byte for byte, which is why they are large. They are outside the trusted
   core.
-- **Least tested for its size:** `dos-llm` has 9 tests for 1,908 code lines, and
-  `dos-decision` has 32 tests for 2,116 lines. They have vectors (section 5) but no
-  red-team round beyond `dos-decision`.
+- **Least tested for its size:** `dos-llm` has 7 test functions for 1,908 code lines, and
+  `dos-decision` has 32 for 2,116. They also have vectors (section 5). Review has found real
+  problems in both; the fixes are in PR #61 and PR #58.
 
 ## 4. Benchmarks
 
-### 4.1 Speed (measured)
+### 4.1 End to end (measured in CI)
+
+The real `decision-os mcp-proxy` binary in front of a stub MCP server, one call at a time, 1,000 calls
+per series after warm-up. GitHub Linux runners, commit `384128b` (parent `ad3bda0`), runs
+[52415092396](https://github.com/Aliipou/decision-os/actions/runs/52415092396) and
+[52448903013](https://github.com/Aliipou/decision-os/actions/runs/52448903013). The ranges cover six
+runner jobs on three CPU types.
+
+| Path | Median (p50) | p99 |
+|---|---:|---:|
+| Trusted path, allowed | 2.1 to 3.3 ms | 3.4 to 180 ms |
+| Trusted path, denied | 0.8 to 1.2 ms | 1.4 to 77 ms |
+| Legacy path, allowed | 0.9 to 1.3 ms | 1.2 to 5.3 ms |
+| No gateway (stub alone) | 0.02 to 0.03 ms | 0.03 to 0.06 ms |
+
+An allowed call on the trusted path writes two audit entries. One audit append with its anchor takes
+about 0.8 to 1.1 ms, so disk writes are probably the main cost. That is not profiled. Many calls at
+once, Windows and macOS were not measured. PR #71 is the first speed change for the audit log.
+
+### 4.2 Crypto and canonical form (laptop, 2026-11-29)
 Machine: Intel Core i5-7300U, 2 cores, 4 threads, 7.9 GB RAM, Windows 10. Release build,
 Rust 1.96.0 GNU toolchain. Median of 7 runs. One thread. Cold CPU boost is not controlled.
 
@@ -121,27 +134,24 @@ Rust 1.96.0 GNU toolchain. Median of 7 runs. One thread. Cold CPU boost is not c
 | PEP crypto path (parse + fingerprint + verify) | 54,746 ns | 18,266 |
 
 Reading: one signature check dominates the per-call cost. A call costs about 55 microseconds
-of crypto, so one core of this laptop can admit about 18,000 calls per second before spend,
-audit and store I/O. Those three were **not measured**. The spend store and audit append
-are fsync-bound and will be far slower than the crypto. No end-to-end latency number exists
-yet. That is an open item.
+of crypto, so the crypto alone would allow about 18,000 calls per second on one core of this
+laptop. The real limit is far lower; see section 4.1.
 
 The benchmark program is a throwaway outside the repo. It is not committed.
 
-### 4.2 Size and quality gates
+### 4.3 Size and quality gates
 
 | Gate | Target | Measured | State |
 |---|---|---|---|
-| Trusted core code lines | 1,500 | 1,514 | over by 14 |
-| Tests passing, Windows run | all | 629 of 634 | 5 environment failures (pass in Linux CI) |
-| Conformance vector files | n/a | 795 files, 941 named cases | see section 5 |
-| Kani harnesses | all prove | 20 (11 `dos-core`, 9 `dos-authority`) | all verify in CI |
-| Lean theorems | 0 `sorry`, standard axioms | 68 in 4 files | checked locally with Lean 4.36.0, CI pending |
-| Fuzz targets | build in CI | 5 written in `fuzz/` | build and CI run not verified (the audit target was never built, status/audit.md) |
-| Locked dependencies | no open advisory | 104 packages | 1 open: RUSTSEC-2026-0573 in the frozen oracle (E9) |
-| Workflows | n/a | 11 | all green on `ecb093b` except supply chain |
-| Red-team rounds | each crate | 8 findings files | none yet on store, exec, llm, ui, cli |
-| Verifier rounds | each crate | 0 | not started |
+| Trusted core code lines | 1,500 | 1,619 | over by 119, not enforced in CI |
+| Tests | all pass | 0 failed on Linux and Windows | macOS job still queued |
+| Conformance vector files | n/a | 795 | see section 5 |
+| Kani harnesses in CI | all verify | 20 of 20 | one more, in `dos-consent`, is not run in CI |
+| Lean theorems | no `sorry`, standard axioms | 915 in 9 files | checked in CI |
+| Weakened-hypothesis mutants of the top theorem | all must fail to prove | 15 of 15 | checked in CI |
+| Fuzz targets | build and run briefly | both fuzz jobs pass | short runs only |
+| Dependencies | no open advisory | `cargo-deny` and `cargo-audit` pass | checked in CI |
+| Bypass attacks as the agent's own Linux user | all refused | pass | `gate-user` workflow |
 
 ## 5. Conformance vectors
 
@@ -167,57 +177,56 @@ selftest, audit, jcs, meet, sign, policy, llm and install (merged from `task/ada
 
 ## 6. Proofs
 
+**The full table, layer by layer, is in [PROOF_STATUS.md](PROOF_STATUS.md).**
+
 | File | Models | Theorems |
 |---|---|---:|
-| `formal/audit/Audit.lean` | hash chain of `dos-audit` | 8 |
+| `formal/audit/Audit.lean` | hash chain of `dos-audit` | 10 |
 | `formal/audit/Verdict.lean` | verdict lattice of `dos-core` | 12 |
-| `formal/authority/Authority.lean` | attenuation, delegation, expiry, epoch, revocation | 23 |
+| `formal/authority/Authority.lean` | attenuation, delegation, expiry, epoch, revocation | 27 |
+| `formal/core-v2/CoreV2.lean` | legitimacy and consent rules | 161 |
 | `formal/pep/Pep.lean` | verdict composition and one-time spend | 21 |
-| **Total (Lean 4.36.0)** | | **68** |
+| `formal/pep/PepDurable.lean` | durable clock mark and restart | 20 |
+| `formal/stack/Stack.lean` | the whole stack and the top theorem | 116 |
+| `formal/stack/Discharge.lean` | the layer models connected to the top theorem | 387 |
+| `formal/stack/Regressions.lean` | red-team attacks on the model, each refuted | 161 |
+| **Total (Lean 4.36.0, in CI)** | | **915** |
 
-On `ws/consent` (not merged): `formal/core-v2/CoreV2.lean` gains a `ConsentV2` block of 39
-theorems (161 `theorem` declarations in the file, 2026-12-16) (consent v2 validity rule, `decideC_allow_iff`, WYSIWYS, inalienable, fraud,
-future-only revocation, duress), axioms standard only (`status/consent.md`).
+The two generated files repeat theorems of the layer files, so the total is not a count of
+different theorems. 20 Kani harnesses check pure functions of the real code for bounded inputs. The
+Rocq/Iris models in `formal/iris/` are not built in CI.
 
-Plus 20 Kani harnesses on the real code (bounded), and Rocq/Iris models of the old
-delegation walk in `formal/iris/` (prior art, not built in CI).
+These are proofs of the design. Proofs of the Rust code itself exist for the enforcement point, the
+authority chain and the consent gate, on the branches `refine/pep`, `refine/authority` and
+`refine/fdk`. They are not merged. For the current code, the link between model and code is tests,
+vectors and Kani.
 
-What is proved is a model of the design. What links the model to the Rust code is tests,
-vectors and Kani on the pure functions. There is no refinement proof yet. The route to one
-is in `formal/README.md`: differential tests, then Aeneas to Lean, then Verus if needed.
-
-Known limit of the lattice proofs: they cover the final verdict, not each input's obligation.
-That gap let a signed LIMIT be lost against a live CONTAIN (E14). It is fixed in the PEP
-(a LIMIT from any input owes a minimized payload) and pinned by `rt_fail_signed_limit_obligation_survives_live_contain`,
-but the Lean model of composition still does not state it.
-
-Stack level (F1/F2, branch `formal/f1-stack`, local): `formal/stack/Stack.lean` states
-No Unauthorized Effect for the whole stack and proves it (`Stack.no_unauthorized_effect`) from
-10 per-layer obligations and 3 named hypotheses (EUF-CMA, fingerprint collision resistance,
-crash model). FDK (CoreV2), authority (dos-authority and the sluicegate chain model), PEP and
-audit are discharged by the existing models (model proofs only). Kernel signing, executor,
-canonicalization and complete mediation are OPEN. Status and the F3 list are in
-`status/f1-stack.md`.
+Known limit: the lattice proofs cover the final verdict, not the obligation of each input. A signed
+LIMIT could get lost next to a live CONTAIN (E14). The enforcement point handles this, and a test
+pins it, but `Pep.lean` does not state it.
 
 ## 7. State and open work
 
-- **Consent v2 (`ws/consent`, local, not pushed):** `dos-consent` and the gateway's
-  `ConsentEngine`; owner items E-B1 to E-B9 in `ESCALATION.md` (E-B7, E-B8 decided
-  2026-12-17). Review round 1 (bug-hunter, S3 B1-B3) fixed on 2026-12-16: all-or-nothing
-  consume with a durable `FileUseLog`, a high-water clock for consent decisions and
-  receipts, scan-order independent gate. Review round 2 (F1-F3) fixed on 2026-12-17: the use
-  log is OS-locked and re-read per spend (shared by processes), the high-water mark and the
-  received revocations/disavowals are persisted, decisions never precede the latest receipt,
-  and out-of-window clock readings are refused. A verified waiver now denies even with a
-  stale source (E-B7).
-- **PR #2** (`rust/integrate`) is a draft. Every check is green except the supply chain job.
-- **Open escalations** (16 entries, E1 to E16): E1 to E7, E9, E10, E13, E15 (when `verify_chain`
-  becomes owned-only) and E16 need an owner decision. E14 is fixed (option 1, 9b92e58). The one
-  that blocks the merge is E9: the supply-chain job in the frozen oracle's CI fails on
-  RUSTSEC-2026-0573. A time-boxed ignore under `conformance/oracle-locks/` is prepared but not
-  wired in, because it weakens a security gate and the owner decides that.
-- **Merged into `rust/integrate` (local, not pushed):** `fix/pep-gateway`, `task/owner-domain`
-  (with its Lean theorem), `task/strict`. `review/rt-pep` is inside `fix/pep-gateway`.
+State on 2026-12-30. `rust/integrate` is the default branch. `main` holds the older, mostly Python
+state, and all its commits are also in `rust/integrate`.
+
+**Merged since the last version of this page:** the trusted path (#17), consent v2 (#35), the audit
+lock (#39), the restart double-spend fix (#42), the audit key id (#44), the durable clock mark (#46)
+and CI on this branch (#68). #44 and #46 still need the owner's review after the fact.
+
+**Open security work:**
+- #58: automatic allow of reads only with safe arguments. Review found more cases; being fixed.
+- #60: make the trusted path the only MCP path. In review.
+- #61: refuse model answers and arguments that cannot be read exactly. Being fixed.
+- #45, #62: audit log behaviour after a failed write, and log text that cannot be faked.
+- #38, #64: revocation on the trusted path. #38 was rejected in review and #64 depends on it.
+- #57: the signing key in its own process.
+- #37: an OS sandbox for tools and for the agent.
+- The signed delegation chain is not called on the live path. There is no PR for this yet.
+
+**Open proof work:** see [PROOF_STATUS.md](PROOF_STATUS.md).
+
+**Notes on parts that are merged:**
 - **PR #17** (`task/trusted-path-1`): red-team round 1 (RT-TP1-01..04: forged and reused
   approval ids, float arguments, model route variants) fixed with the repros kept; approvals
   lift an Ask only through a human-resolved record and are spent once. Verifier round 1
@@ -226,26 +235,28 @@ canonicalization and complete mediation are OPEN. Status and the F3 list are in
   decisions bind the hints (`context_digest`, PEP `context_mismatch`), docs corrected (no
   Kani harness for mint; proptest). rt_tp1_03 as changed: owner accepted 2026-12-22. Needs
   verifier round 2. See `status/trusted-path-1.md`.
-- **Complete mediation at the OS boundary (`task/gate-user`, pushed, no PR):** the gate as
-  its own Linux user so the agent never holds the credential. Mode 1: `deploy/systemd/`
+- **The gate as its own Linux user:** the
+  agent never holds the credential. Mode 1: `deploy/systemd/`
   (socket 0660 group `dos-agent`, `Accept=yes` so the unchanged `mcp-proxy --path trusted`
   serves each connection; token via `LoadCredential=`; hardening). Mode 2: `deploy/ssh/`
   (gate on a separate Linux host, sshd `ForceCommand`; also serves Windows agents).
   `scripts/close_bypass.sh` runs every bypass attack as the agent; CI
   `.github/workflows/gate-user.yml` on `ubuntu-latest` under real systemd. Guide:
   `docs/gate-setup.md`; gap row MED-1 in `spec/KNOWN_GAPS.md`; evidence `status/gate-user.md`.
-- **Not done:** the `executor` and `mcp` vectors; `dos-py` (Phase 4); the signed release
-  binaries (Phase 5); an end-to-end latency benchmark; fuzz targets in CI; any verifier
-  round; the `dos-pep` Kani and fuzz targets.
+
+**Not done:** the `executor` and `mcp` vectors, `dos-py` (Phase 4), signed release binaries
+(Phase 5), speed under many calls at once, and long fuzz runs.
 
 ## 8. Reproduce every number
 
 | Number | Command |
 |---|---|
-| Tests | `cargo test --workspace --no-fail-fast`, sum the `test result` lines |
+| Tests passed | the `rust-strict` CI run; sum the `test result` lines of one OS |
+| Test functions | `grep -rhcE '#\[(tokio::)?test\]' crates/<crate>`, summed |
 | Code lines | non-blank, non-comment lines in `crates/*/src/*.rs`, minus text from the first `#[cfg(test)]` or `#[cfg(kani)]` |
 | Vectors | `find conformance/vectors -name '*.json' \| wc -l` |
 | Lean theorems | `grep -cE '^(theorem\|lemma) '` over `formal/**/*.lean` |
 | Kani harnesses | `grep -rn '#\[kani::proof\]' crates \| wc -l` |
-| Speed | a release build that loops each `dos-core` call, median of 7 runs of N iterations |
+| End-to-end speed | branch `ci/perf-baseline`, its workflow |
+| Crypto speed | a release build that loops each `dos-core` call, median of 7 runs of N iterations |
 | Escalations | `grep -cE '^## E[0-9]+' ESCALATION.md` |
