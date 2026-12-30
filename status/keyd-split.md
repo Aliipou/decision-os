@@ -28,15 +28,33 @@ Plan rows: `design/trusted-path.md` PRs 14-17 (mode B), owner direction 2026-12-
   with the Linux `/proc` scan on ubuntu); cargo-deny, cargo-audit, MSRV, cargo doc, source
   policy (with check-keyd-split.sh and tcb-count.py), both fuzz smokes SUCCESS.
   `test (macos-latest)` CANCELLED before it started (no runner within the timeout; no steps ran).
-- Run 52449977997 (protected, ad41bfa): full-gate job 162270744584: `cargo fmt` ok,
-  `cargo clippy` ok (the single_match finding of the previous run is fixed), conformance ok,
-  protected paths ok; `cargo test` FAILED only in `dos-lincheck --test lin_procs`
-  ("file: no child was killed inside a spend: vacuous"), a timing-dependent harness in a crate
-  this branch does not touch. Not investigated further; rerun pending.
+- Run 52449977997 (protected, ad41bfa): full-gate FAILED on `cargo fmt` (dos-relay
+  lib.rs and no_key.rs), fixed by `cargo fmt` in 5f915ef. Correction: an earlier version of
+  this file blamed `dos-lincheck lin_procs`; that log came from a scratch file shared with
+  another session (PR #38). `dos-lincheck` is not in this branch's tree.
 - Run 52449977896 (formal, ad41bfa): lean SUCCESS; kani CANCELLED (no runner). The Kani
   harnesses of dos-keyd-proto are therefore still NOT RUN.
 - Previous design (pre-D-05) run 52416037943: ubuntu SUCCESS; windows failed on a reset
   connection, fixed by the drain in `net.rs` (now green on windows above).
+
+## D-44 and red-team fixes (head bdf2c51, then the Kani-bounds commit)
+
+- D-44 (5f915ef): SO_PEERCRED peer rules, `--reversible` allow-list. Linux tests
+  `peer_uid.rs` (wrong-uid relay gets no permit; wrong-uid executor cannot spend) pass on
+  ubuntu (run 52637433559, job 162890553457).
+- HUNT-KEYD-1 (S0, permit without audit), HUNT-KEYD-2 (S1, destructive+readOnly skipped the
+  irreversible check): tests in 57d0996 (`tests/hunt_keyd.rs`), fixes in bdf2c51. Red: run
+  52640473076 on 5a1c4e9 (= bdf2c51 with keyd's lib.rs reverted to before the fix): both tests
+  FAILED on ubuntu (162900738014) and windows (162900737872). Green on bdf2c51: ubuntu
+  162902355202, windows 162902414854.
+- HUNT-INT-1 (S1, executor PepSink refused `decision_kid` after #44): red on 57d0996 (run
+  52637269111, `a_permit_runs_once_and_only_as_signed` audit_unavailable, ubuntu and windows);
+  green on bdf2c51. Protected full-gate on bdf2c51: SUCCESS (job 162891605269).
+- macOS: cancelled on every run (no runner assigned; no steps ran). NOT RUN.
+- Kani: dos-core and dos-authority harnesses verified; `dos-keyd-proto`
+  `response_decoder_total_and_canonical` hit the 60-minute job limit (job 162890553566), so
+  the keyd harnesses are NOT PROVED. Bounds lowered to 36/24 bytes in the next commit; result
+  pending.
 
 ## Earlier local evidence (Windows, before the no-local-build rule of 2026-12-29)
 

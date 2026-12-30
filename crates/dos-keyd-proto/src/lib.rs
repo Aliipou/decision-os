@@ -670,14 +670,16 @@ mod proofs {
         b.first() == Some(&b'{') && b.last() == Some(&b'}')
     }
 
-    /// For every frame up to 40 bytes: no panic, and an accepted frame is exactly the
-    /// encoding of what it decodes to (so every non-canonical frame is refused).
+    /// For every frame up to 36 bytes: no panic, and an accepted frame is exactly the
+    /// encoding of what it decodes to (so every non-canonical frame is refused). 36 bytes
+    /// covers every kind: LIST_TOOLS (10), EXECUTE (16+), TOOL_CALL (19+), SPEND (34).
+    /// (Bounds lowered from 40 after CI job 162890553566 hit the 60-minute limit.)
     #[kani::proof]
-    #[kani::unwind(48)]
+    #[kani::unwind(40)]
     fn request_decoder_total_and_canonical() {
         let len: usize = kani::any();
-        kani::assume(len <= 40);
-        let buf: [u8; 40] = kani::any();
+        kani::assume(len <= 36);
+        let buf: [u8; 36] = kani::any();
         let frame = &buf[..len];
         if let Ok(r) = decode_request_with(frame, args_brace) {
             let again = encode_request_with(&r, args_brace);
@@ -697,12 +699,15 @@ mod proofs {
         }
     }
 
+    /// As above for responses, up to 24 bytes: OK frames with a small object and refusals
+    /// (14+ bytes) with short codes and messages. 40 bytes did not finish within the
+    /// 60-minute CI limit (job 162890553566).
     #[kani::proof]
-    #[kani::unwind(48)]
+    #[kani::unwind(28)]
     fn response_decoder_total_and_canonical() {
         let len: usize = kani::any();
-        kani::assume(len <= 40);
-        let buf: [u8; 40] = kani::any();
+        kani::assume(len <= 24);
+        let buf: [u8; 24] = kani::any();
         let frame = &buf[..len];
         if let Ok(r) = decode_response_with(frame, args_brace) {
             let again = encode_response_with(&r, args_brace);
