@@ -1,0 +1,26 @@
+[package]
+name = "dos-executor"
+version = "0.1.0"
+description = "Decision OS executor (D-05): runs the effect of a one-shot permit issued by dos-keyd. Holds the upstream MCP server and its credentials, verifies the permit with the PEP under keyd's pinned public key, spends it once at keyd, audits. Holds no decision key."
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "dos-executor"
+path = "src/main.rs"
+
+[dependencies]
+dos-keyd-proto = { path = "../dos-keyd-proto" }
+dos-core = { path = "../dos-core" }
+dos-pep = { path = "../dos-pep" }
+dos-audit = { path = "../dos-audit" }
+getrandom = "0.4"
+serde_json = "1"
+
+[dev-dependencies]
+dos-kernel = { path = "../dos-kernel" }

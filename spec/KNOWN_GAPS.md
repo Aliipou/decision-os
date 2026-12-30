@@ -58,6 +58,17 @@ cwd shadowing (`python -P`), first-start sqlite lock, Windows notification code 
 through a tool name, ghost approvals after a killed proxy, `tools/call` without an id,
 ungated gzip responses, lost replies on half-closed stdin.
 
+### Process separation (task/keyd-split, 2026-12-26, `design/keyd-split.md`)
+
+| ID | Gap | Requirement | Status |
+|---|---|---|---|
+| KS-1 | Mode A: `decision-os mcp-proxy` links the minter, PEP, stores and audit key with the UI, model proxy, installer and dashboard in one process (17,240 code lines next to the key). | Key-holding code in its own process and OS user; the agent-facing process links no key crate (checked by `cargo tree`). | open on `rust/integrate`; slice on `task/keyd-split` (D-05: dos-keyd decides/signs/spends, dos-executor runs permits, dos-relay carries; one path: MCP `tools/call`) |
+| KS-2 | keyd's socket has no peer check: on Linux only the socket directory mode limits who connects; the Windows transport is loopback TCP, which any local user can reach. | SO_PEERCRED uid check (Linux) and a named pipe with an ACL for the relay's user (Windows). | Linux: closed on `task/keyd-split` (D-44: per-frame uid rules in keyd and the executor, `tests/peer_uid.rs`). Windows: open, Windows is not a keyd host (D-44; named pipes later) |
+| KS-3 | Irreversible tools are refused outright by keyd: the dos-cell owner-consent block is carried on the wire but not verified (dos-cell is not merged). | `dos_cell::consented` and `allowed` (proved on code) checked in keyd before the mint, with a durable per-thing counter. | open (design section 7) |
+| KS-4 | keyd has no approvals: every policy Ask is DEFER. | Approvals and consent records from a human channel that is not the relay's socket. | open |
+| KS-5 | keyd's SPEND frame is open to any peer that can reach its socket: a peer that knows a permit's token id can burn it (denial of one call; no effect is caused). | SPEND accepted only from the executor's uid (SO_PEERCRED). | closed on `task/keyd-split` (D-44; `a_peer_that_is_not_the_executor_cannot_spend`) |
+| KS-6 | Two signed logs: keyd logs mints, the executor logs the PEP's intent and outcome. | One reconciled view (or the executor's entries countersigned into keyd's chain). | open |
+
 ## Docs and definitions
 
 | ID | Gap | Requirement |

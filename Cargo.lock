@@ -281,6 +281,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "dos-executor"
+version = "0.1.0"
+dependencies = [
+ "dos-audit",
+ "dos-core",
+ "dos-kernel",
+ "dos-keyd-proto",
+ "dos-pep",
+ "getrandom",
+ "serde_json",
+]
+
+[[package]]
 name = "dos-gateway"
 version = "0.1.0"
 dependencies = [
@@ -321,6 +334,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "dos-keyd"
+version = "0.1.0"
+dependencies = [
+ "dos-audit",
+ "dos-core",
+ "dos-decision",
+ "dos-kernel",
+ "dos-keyd-proto",
+ "dos-store",
+ "getrandom",
+ "proptest",
+ "serde_json",
+]
+
+[[package]]
+name = "dos-keyd-proto"
+version = "0.1.0"
+dependencies = [
+ "dos-core",
+ "proptest",
+ "rustix",
+]
+
+[[package]]
 name = "dos-llm"
 version = "0.1.0"
 dependencies = [
@@ -337,6 +374,15 @@ dependencies = [
  "dos-store",
  "proptest",
  "sha2",
+]
+
+[[package]]
+name = "dos-relay"
+version = "0.1.0"
+dependencies = [
+ "dos-core",
+ "dos-keyd-proto",
+ "serde_json",
 ]
 
 [[package]]

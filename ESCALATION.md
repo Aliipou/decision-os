@@ -621,3 +621,58 @@ holds the bucket is still an escape. Design: `design/audit-s3-anchor.md` (an `S3
 `dos_audit::Anchor`, entries plus signed heads, put-only role, MinIO object-lock test in CI as
 a stand-in, real AWS as a manual owner step). Not implemented yet; condition (b) of E-GU-1
 item 5 stays OPEN until it is implemented and the release-gate test passes.
+## E-KEYD-1 (task/keyd-split, 2026-12-26): how keyd authenticates its peer on Linux
+
+`dos-keyd` (the key-holding process, `design/keyd-split.md`) listens on a unix socket. Today the
+boundary is the file system: the socket lives in `/run/dos-keyd/` (owner `dos-gate`, group
+`dos-agent`, 0750) and only members of `dos-agent` can reach it. Options:
+
+1. Keep the directory mode only (no code). Any process of a `dos-agent` member can connect.
+2. Add an `SO_PEERCRED` check: keyd reads the peer's uid/gid and refuses anything but the
+   configured relay uid. Needs `rustix` (already a `cfg(unix)` dependency of `dos-store`) in
+   `dos-keyd`, no `unsafe`. Defends against a second local account that was added to the group
+   by mistake; does not help against the agent itself (it runs as the relay's uid).
+3. 2 plus a per-boot token handed to the relay by systemd (`LoadCredential`), sent as a first
+   frame. Adds a frame kind (wire v2).
+
+Update 2026-12-29 (D-05): the executor (user `dos-exec`) also connects to keyd, to send SPEND.
+With option 1 any `dos-agent` member can send SPEND and burn a permit whose 128-bit token id it
+knows (it cannot cause an effect). Option 2 should then allow the relay uid for LIST_TOOLS and
+TOOL_CALL and only the executor uid for SPEND; the executor's socket likewise allows only the
+relay uid.
+
+Recommend: 2 (cheap, closes a misconfiguration class and restricts SPEND). Decision needed.
+
+**Decided 2026-12-29 (D-44): option 2.** keyd answers TOOL_CALL and LIST_TOOLS only for the
+relay's uid and SPEND only for the executor's uid; the executor runs EXECUTE only for the
+relay's uid; uids come from the command line or unit; both refuse to start on a unix socket
+without them. Implemented on `task/keyd-split` (`dos_keyd_proto::net::peer_uid` via rustix,
+no `unsafe`; test `crates/dos-keyd/tests/peer_uid.rs`).
+
+## E-KEYD-2 (task/keyd-split, 2026-12-26): Windows transport for keyd
+
+Std Rust has no named pipes and no AF_UNIX on Windows, and the workspace forbids `unsafe`. The
+slice uses loopback TCP, which every local user can reach (development only; documented in
+`dos_keyd::serve_tcp`). Options: (a) a named pipe through a vetted crate (`windows-sys` or
+`interprocess`), with a DACL that allows only the relay's SID, plus `GetNamedPipeClientProcessId`
+for the peer check; (b) keep Windows as agent-only and run keyd on a Linux host (the
+`task/gate-user` mode 2 stance); (c) loopback TCP plus a token in a file only the relay's user
+can read. Recommend: (b) now (matches `docs/gate-setup.md`: Windows is not a gate host), (a)
+later. **Decided 2026-12-29 (D-44): (b)**; TCP stays development-only and refuses a
+non-loopback address; named pipes with ACLs are later work. Also on Windows: the ACL of keyd's home and key files is not checked by
+keyd (on Unix 0600 is enforced at load).
+
+## E-KEYD-3 (task/keyd-split, 2026-12-26): dos-cell as the lock for irreversible effects
+
+`design/keyd-split.md` section 7: an owner-declared irreversible tool needs a dos-cell consent
+(every holder signed this exact act) checked in keyd with `dos_cell::consented` and
+`dos_cell::allowed`, before policy and mint. Needs: merge `crates/dos-cell` (local branch
+`proof/closed-discharge`) into `rust/integrate`; where the irreversible list and the
+thing-argument mapping live (keyd command line now; later the signed constitution); and whether
+upstream `destructiveHint` alone makes a tool irreversible (implemented: yes, fail-closed).
+Until then keyd refuses every irreversible call. Decision needed on the three points.
+
+**Decided 2026-12-29 (D-44):** irreversible is everything not on the owner-pinned reversible
+allow-list (D-34); `destructiveHint=true` is always irreversible; irreversible calls stay
+refused until dos-cell (#53) merges, then require the cell's signatures. Not yet implemented
+on `task/keyd-split`: keyd still uses the `--irreversible` deny-list plus `destructiveHint`.

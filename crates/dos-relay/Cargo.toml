@@ -1,0 +1,20 @@
+[package]
+name = "dos-relay"
+version = "0.1.0"
+description = "Decision OS relay: the untrusted, key-free side of the keyd split. Speaks MCP on stdio to the agent and dos-keyd-proto frames to dos-keyd. Must never link dos-kernel, dos-pep, dos-store, dos-audit, dos-authority or dos-decision (scripts/check-keyd-split.sh)."
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "dos-relay"
+path = "src/main.rs"
+
+[dependencies]
+dos-keyd-proto = { path = "../dos-keyd-proto" }
+dos-core = { path = "../dos-core" }
+serde_json = "1"

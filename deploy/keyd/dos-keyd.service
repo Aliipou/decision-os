@@ -1,0 +1,62 @@
+# Decision OS keyd: the key-holding process of the keyd split (design/keyd-split.md).
+# UNTESTED on Linux in this slice: written from the dos-gate hardening of branch
+# task/gate-user (deploy/systemd/dos-gate@.service, docs/gate-setup.md). Run it there first.
+#
+# One long-running instance per upstream MCP server. Decision D-05: it decides, signs and
+# spends; it holds the decision key, its audit key and the spent store, and no upstream and no
+# credential (those are in dos-executor.service). The relay (user dos-agent) and the executor
+# (user dos-exec, supplementary group dos-agent) reach it only through /run/dos-keyd/keyd.sock
+# (directory dos-gate:dos-agent 0750, socket 0666 inside it).
+
+[Unit]
+Description=Decision OS keyd (trusted process)
+
+[Service]
+Type=simple
+User=dos-gate
+Group=dos-gate
+ExecStartPre=+/bin/chgrp dos-agent /run/dos-keyd
+# Peer uids (E-KEYD-1, D-44): TOOL_CALL/LIST_TOOLS only from dos-agent (the relay), SPEND
+# only from dos-exec (the executor); checked per frame with SO_PEERCRED.
+ExecStart=/bin/sh -c 'exec /usr/local/bin/dos-keyd serve --home /var/lib/dos-keyd --policy /etc/dos-keyd/policy.toml --tools /etc/dos-keyd/tools.json --client agent --server cloud --unix /run/dos-keyd/keyd.sock --mode 0666 --relay-uid "$(id -u dos-agent)" --executor-uid "$(id -u dos-exec)" --reversible read_file --reversible list_files'
+StandardError=journal
+Environment=HOME=/var/lib/dos-keyd
+RuntimeDirectory=dos-keyd
+RuntimeDirectoryMode=0750
+StateDirectory=dos-keyd
+StateDirectoryMode=0700
+ReadWritePaths=/var/lib/dos-keyd
+UMask=0077
+
+# Hardening (same as dos-gate@.service).
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+KeyringMode=private
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=multi-user.target
