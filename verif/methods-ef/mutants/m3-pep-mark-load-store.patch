@@ -1,0 +1,17 @@
+Non-atomic instance mark reintroduced: Pep::clock raises the high-water mark with a
+load followed by a store instead of fetch_max (a concurrent raise can be lost).
+Expected: loom test instance_mark_is_monotone FAILS.
+--- a/crates/dos-pep/src/lib.rs
++++ b/crates/dos-pep/src/lib.rs
+@@ -136,7 +136,10 @@
+         }
+         let durable = self.spent.high_water().map_err(unavailable)?;
+         let now = now.max(durable.unwrap_or(i64::MIN));
+-        Ok(self.high_water.fetch_max(now, Ordering::SeqCst).max(now))
++        // MUTANT: load + store instead of fetch_max
++        let seen = self.high_water.load(Ordering::SeqCst).max(now);
++        self.high_water.store(seen, Ordering::SeqCst);
++        Ok(seen)
+     }
+
+     fn refuse(&self, code: Code, now: i64, d: &Digests) -> Refusal {

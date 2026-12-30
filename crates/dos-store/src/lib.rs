@@ -9,6 +9,32 @@
 pub use dos_core::store::{Spend, SpendAt, SpentStore, StoreError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+/// A named crash/fault boundary (DOS-P02). With the test-only `failpoints` feature an
+/// armed point aborts the process or makes the enclosing function return `Unavailable`;
+/// without the feature it expands to nothing.
+macro_rules! fail_point {
+    ($name:literal) => {
+        #[cfg(feature = "failpoints")]
+        {
+            if dos_failpoint::hit($name).is_err() {
+                return Err($crate::StoreError::Unavailable);
+            }
+        }
+    };
+}
+
+/// A trace event of a durable step (refine/trace-spentstore; vocabulary of
+/// formal/persistence/SpentStoreDurable.tla). Emitted only with the test-only `trace`
+/// feature, while the store's exclusive lock is held; otherwise expands to nothing.
+macro_rules! trace_ev {
+    ($($arg:tt)*) => {
+        #[cfg(feature = "trace")]
+        {
+            dos_failpoint::trace(format_args!($($arg)*));
+        }
+    };
+}
+
 mod file;
 mod fsutil;
 mod sqlite;

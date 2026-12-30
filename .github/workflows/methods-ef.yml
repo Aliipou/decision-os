@@ -1,0 +1,117 @@
+name: methods-ef (linearizability, loom, crash matrix)
+
+# verif/methods-ef (owner registry DOS-P01/A05, DOS-P02/A06, DOS-P03):
+#  - linearizability of the File and Sqlite spent stores (threads and processes, with
+#    kills), WGL checker with self-tests against broken doubles;
+#  - Loom model checking of the PEP's in-process concurrency;
+#  - the crash/fault-injection matrix (failpoints, test-only feature);
+#  - mutants: each reintroduced bug must fail its test.
+# Every step fails the job on failure: pipefail, no continue-on-error.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - "crates/dos-store/**"
+      - "crates/dos-pep/**"
+      - "crates/dos-audit/**"
+      - "crates/dos-core/**"
+      - "crates/dos-failpoint/**"
+      - "crates/dos-lincheck/**"
+      - "verif/methods-ef/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/methods-ef.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  linearizability:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install the pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Failpoint crate and checker self-tests, thread histories
+        env:
+          DOS_LIN_RUNS: "60"
+        run: |
+          set -euo pipefail
+          cargo test -p dos-failpoint --locked
+          cargo test -p dos-lincheck --lib --test linearizability --locked -- --nocapture 2>&1 | tee lin.log
+          grep -c 'verdict=all-linearizable' lin.log | grep -qx 6
+          grep -q 'SELFTEST-CTS histories=40 rejected=[1-9]' lin.log
+          grep -q 'SELFTEST-MARK histories=40 rejected=[1-9]' lin.log
+      - name: Process histories with kills and restarts
+        env:
+          DOS_LIN_PROC_ROUNDS: "12"
+        run: |
+          set -euo pipefail
+          cargo test -p dos-lincheck --test lin_procs --locked 2>&1 | tee procs.log
+          grep -q 'lin_procs: ok' procs.log
+
+  crash-matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install the pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Crash and fault injection at every boundary
+        env:
+          DOS_EF_MATRIX_OUT: ${{ runner.temp }}/crash_matrix.md
+        run: |
+          set -euo pipefail
+          cargo test -p dos-lincheck --test crash_matrix --locked 2>&1 | tee crash.log
+          grep -q 'crash_matrix: [0-9]* rows, 0 failing' crash.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: crash-matrix
+          path: ${{ runner.temp }}/crash_matrix.md
+          if-no-files-found: error
+      - name: Failpoints are not linked into a normal build of the stores
+        run: |
+          set -euo pipefail
+          cargo tree -p dos-store -e normal --locked | tee tree.txt
+          ! grep -q dos-failpoint tree.txt
+          cargo tree -p dos-audit -e normal --locked | tee tree2.txt
+          ! grep -q dos-failpoint tree2.txt
+
+  loom:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      # RUSTFLAGS replaces .cargo/config.toml's rustflags: repeat the fiat backend flag.
+      RUSTFLAGS: --cfg loom --cfg curve25519_dalek_backend="fiat"
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install the pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Loom model of the PEP clock and spend path
+        run: |
+          set -euo pipefail
+          cargo test -p dos-pep --test loom_pep --release --locked -- --nocapture 2>&1 | tee loom.log
+          grep -q 'test result: ok. 3 passed' loom.log
+
+  mutants:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install the pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Every reintroduced bug fails its test
+        run: |
+          set -euo pipefail
+          bash verif/methods-ef/run-mutants.sh m1 m2 m3 m4

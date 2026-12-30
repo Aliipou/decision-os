@@ -27,6 +27,11 @@ use dos_core::store::{
 };
 use dos_core::verdict::Verdict;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+// Under `--cfg loom` (tests/loom_pep.rs only) the instance mark is loom's model atomic, so
+// loom explores every interleaving of the clock and spend paths (verif/methods-ef).
+#[cfg(loom)]
+use loom::sync::atomic::{AtomicI64, Ordering};
+#[cfg(not(loom))]
 use std::sync::atomic::{AtomicI64, Ordering};
 
 /// One call. `authority` and `evaluators` are the live verdicts at execution time; they

@@ -1,0 +1,29 @@
+Non-atomic spend reintroduced: SqliteSpentStore::try_spend_at checks "is it spent?"
+outside the write transaction, then sets with INSERT OR REPLACE (check-then-set).
+Expected: linearizability tests on sqlite FAIL (double First / not linearizable).
+--- a/crates/dos-store/src/sqlite.rs
++++ b/crates/dos-store/src/sqlite.rs
+@@ -256,6 +256,12 @@
+         let id = token_id.as_bytes();
+         let mut conn = self.conn.lock().map_err(u)?;
+         self.still_present()?;
++        // MUTANT: the check runs outside the IMMEDIATE transaction
++        let existed = conn
++            .query_row("SELECT COUNT(*) FROM spent WHERE token_id = ?1", params![id], |r| r.get::<_, i64>(0))
++            .map_err(u)?
++            > 0;
++        std::thread::yield_now();
+         let tx = conn
+             .transaction_with_behavior(TransactionBehavior::Immediate)
+             .map_err(u)?;
+@@ -270,7 +276,7 @@
+             match tx.execute(
+-                "INSERT INTO spent (token_id, expires_at) VALUES (?1, ?2)",
++                "INSERT OR REPLACE INTO spent (token_id, expires_at) VALUES (?1, ?2)",
+                 params![id, expires_at_unix_ms],
+             ) {
+-                Ok(1) => Spend::First,
+-                Ok(_) => return Err(U),
++                Ok(1) if !existed => Spend::First,
++                Ok(_) => Spend::AlreadySpent,
+                 Err(e)

@@ -1,0 +1,13 @@
+[package]
+name = "dos-failpoint"
+version = "0.1.0"
+description = "Decision OS test-only failpoints (DOS-P02 crash/fault injection). Linked only through a crate's `failpoints` feature; inert in release builds."
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
