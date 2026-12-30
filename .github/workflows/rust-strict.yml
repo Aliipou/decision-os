@@ -5,7 +5,8 @@ name: rust-strict
 # The oracle workspaces have their own checks and are not covered here.
 on:
   push:
-    branches: [main]
+    # rust/integrate is the integration line (PR #2): merges into it are checked too.
+    branches: [main, rust/integrate]
   pull_request:
   workflow_dispatch:
   # Daily, so an advisory exception expires (and new advisories show up) without a push.
