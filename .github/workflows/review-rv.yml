@@ -17,7 +17,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install "mcp==1.12.4"
+      - name: official Python MCP SDK (stdio server used by rv60-1)
+        run: |
+          pip install "mcp>=1.20,<2"
+          python3 -c 'from importlib.metadata import version; from mcp.server.fastmcp import FastMCP; print("mcp", version("mcp"))'
       - run: rustup show active-toolchain || rustup toolchain install
       - name: build the fake server
         run: cargo build --locked -p dos-exec --bin dos-exec-fake-mcp
