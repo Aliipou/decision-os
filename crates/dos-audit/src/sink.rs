@@ -4,12 +4,14 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use dos_core::canon::{self, Value};
 use dos_core::sign::{Domain, SigningKey, hex_encode};
 use dos_core::store::{AuditReceipt, AuditSink, KeyStore, StoreError};
 
 use crate::anchor::{Anchor, FileAnchor, Head};
+use crate::chain::{Tail, TailError, may_append, poisoned_after_failure, tail_head};
 use crate::entry::{
     GENESIS, RESERVED, field, hash_of, legacy_hash_of, seq_field, seq_value, signing_bytes,
     str_field,
@@ -35,6 +37,10 @@ pub struct FileSink {
     adopt_unanchored: bool,
     /// Serializes appends within the process; the file lock does it across processes.
     state: Mutex<()>,
+    /// Set when a failed append could not be rolled back: the log may hold an entry whose
+    /// append reported Err, so every later append refuses (fail closed) instead of
+    /// writing a second copy (A-ROLLBACK).
+    poisoned: AtomicBool,
 }
 
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
@@ -96,7 +102,15 @@ impl FileSink {
             anchor,
             adopt_unanchored: false,
             state: Mutex::new(()),
+            poisoned: AtomicBool::new(false),
         })
+    }
+
+    /// True once a failed append could not be rolled back. A poisoned sink refuses every
+    /// append; the log must be checked (it may hold an entry whose append reported Err)
+    /// and the sink reopened.
+    pub fn is_poisoned(&self) -> bool {
+        self.poisoned.load(Ordering::SeqCst)
     }
 
     /// Recovers from a crash in the middle of a write (kill -9, power loss): removes a last
@@ -137,28 +151,24 @@ impl FileSink {
     }
 }
 
-/// Finds the head of the log bytes. Fails closed on anything but a clean tail.
+/// Finds the head of the log bytes. Fails closed on anything but a clean tail. The decision
+/// (first line on genesis, last line chained to the one before, next seq) is `chain::tail_head`,
+/// the proved core; this function only splits and parses the last two lines.
 fn scan_tail(bytes: &[u8]) -> Result<State, StoreError> {
+    let genesis = GENESIS.to_string();
     if bytes.is_empty() {
-        return Ok(State {
-            next_seq: 0,
-            last_hash: GENESIS.into(),
-        });
+        return head_state(&genesis, &None, &None);
     }
     let body = bytes.strip_suffix(b"\n").ok_or(StoreError::Unavailable)?;
     let split = body.iter().rposition(|b| *b == b'\n');
     let line = body
         .get(split.map_or(0, |i| i + 1)..)
         .ok_or(StoreError::Unavailable)?;
-    let (seq, prev_hash, hash) = parse_tail_line(line)?;
+    let last = Some(parse_tail_line(line)?);
     // The line before the last one must be the one the last one chains to: this refuses
     // a duplicated or spliced tail that a lone last-line check would accept.
-    match split {
-        None => {
-            if seq != 0 || prev_hash != GENESIS {
-                return Err(StoreError::Unavailable);
-            }
-        }
+    let before = match split {
+        None => None,
         Some(i) => {
             let before = body.get(..i).ok_or(StoreError::Unavailable)?;
             let pstart = before
@@ -166,20 +176,29 @@ fn scan_tail(bytes: &[u8]) -> Result<State, StoreError> {
                 .rposition(|b| *b == b'\n')
                 .map_or(0, |j| j + 1);
             let pline = before.get(pstart..).ok_or(StoreError::Unavailable)?;
-            let (pseq, _, phash) = parse_tail_line(pline)?;
-            if pseq.checked_add(1) != Some(seq) || phash != prev_hash {
-                return Err(StoreError::Unavailable);
-            }
+            Some(parse_tail_line(pline)?)
         }
-    }
+    };
+    head_state(&genesis, &last, &before)
+}
+
+/// `chain::tail_head`, as the sink's `State`.
+fn head_state(
+    genesis: &String,
+    last: &Option<Tail<String>>,
+    before: &Option<Tail<String>>,
+) -> Result<State, StoreError> {
+    let (next_seq, last_hash) = tail_head(genesis, last, before).map_err(|e| match e {
+        TailError::Broken | TailError::Full => StoreError::Unavailable,
+    })?;
     Ok(State {
-        next_seq: seq.checked_add(1).ok_or(StoreError::Unavailable)?,
-        last_hash: hash,
+        next_seq,
+        last_hash: last_hash.clone(),
     })
 }
 
 /// `(seq, prev_hash, entry_hash)` of one log line, after checking its own hash.
-fn parse_tail_line(line: &[u8]) -> Result<(u64, String, String), StoreError> {
+fn parse_tail_line(line: &[u8]) -> Result<Tail<String>, StoreError> {
     let Value::Object(m) = canon::parse_strict(line).map_err(|_| StoreError::Unavailable)? else {
         return Err(StoreError::Unavailable);
     };
@@ -192,7 +211,11 @@ fn parse_tail_line(line: &[u8]) -> Result<(u64, String, String), StoreError> {
     if !jcs_ok && legacy_hash_of(&m).as_deref() != Some(hash) {
         return Err(StoreError::Unavailable);
     }
-    Ok((seq, prev.to_string(), hash.to_string()))
+    Ok(Tail {
+        seq,
+        prev: prev.to_string(),
+        hash: hash.to_string(),
+    })
 }
 
 impl FileSink {
@@ -299,6 +322,10 @@ impl FileSink {
         }
         self.locked(|| {
             use std::io::{Seek as _, SeekFrom};
+            // `chain::may_append`: a poisoned sink refuses (A-ROLLBACK).
+            if !may_append(self.is_poisoned()) {
+                return Err(StoreError::Unavailable);
+            }
             // Not opened in append mode: a failed append is rolled back with `set_len`.
             let mut f = OpenOptions::new()
                 .read(true)
@@ -331,13 +358,34 @@ impl FileSink {
                 Ok(())
             })();
             if let Err(e) = written {
-                // Err must mean "no entry": take back what was written (best effort).
-                let _ = f.set_len(len);
-                let _ = f.sync_all();
+                // Err must mean "no entry": take back what was written. If that fails the
+                // entry may stay in the log, so refuse every later append (fail closed).
+                // `chain::poisoned_after_failure`; the flag is only ever set, never cleared.
+                if poisoned_after_failure(self.is_poisoned(), rollback(&f, len).is_ok()) {
+                    self.poisoned.store(true, Ordering::SeqCst);
+                }
                 return Err(e);
             }
             Ok(receipt)
         })
+    }
+}
+
+/// Truncates a failed append back to `len` and makes that durable.
+fn rollback(f: &File, len: u64) -> std::io::Result<()> {
+    #[cfg(test)]
+    if seam::FAIL_ROLLBACK.with(std::cell::Cell::get) {
+        return Err(std::io::Error::other("injected rollback failure"));
+    }
+    f.set_len(len)?;
+    f.sync_all()
+}
+
+#[cfg(test)]
+mod seam {
+    thread_local! {
+        /// Test-only fault injection: the rollback of a failed append fails.
+        pub(super) static FAIL_ROLLBACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 }
 
@@ -410,4 +458,101 @@ fn has_python_line_break(line: &[u8]) -> bool {
         || line
             .windows(3)
             .any(|w| w == [0xE2, 0x80, 0xA8] || w == [0xE2, 0x80, 0xA9])
+}
+
+#[cfg(test)]
+mod rollback_tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// An anchor whose publish fails on demand: the entry's bytes are written and synced,
+    /// then the append fails (a write failure after the bytes land).
+    struct FlakyAnchor(Arc<AtomicBool>);
+    impl Anchor for FlakyAnchor {
+        fn publish(&self, _head: &Head) -> Result<(), StoreError> {
+            if self.0.load(Ordering::SeqCst) {
+                Err(StoreError::Unavailable)
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    fn lines(p: &Path) -> usize {
+        fs::read(p).unwrap().iter().filter(|b| **b == b'\n').count()
+    }
+
+    /// A-ROLLBACK: the append fails after its bytes landed and the rollback also fails.
+    /// The entry stays in the log while the caller saw Err; a retry through this sink
+    /// must then refuse instead of writing a second copy.
+    #[test]
+    fn failed_rollback_poisons_the_sink() {
+        let dir = std::env::temp_dir().join(format!("dos-audit-rollback-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("audit.log");
+        let fail = Arc::new(AtomicBool::new(true));
+        let sink = FileSink::open_with_anchor(
+            &path,
+            &[9u8; 32],
+            Some(Box::new(FlakyAnchor(fail.clone()))),
+        )
+        .unwrap();
+        let entry = br#"{"kind":"outcome","ran":true,"tok":"t1"}"#;
+
+        seam::FAIL_ROLLBACK.with(|c| c.set(true));
+        let first = sink.append(entry);
+        seam::FAIL_ROLLBACK.with(|c| c.set(false));
+        assert_eq!(
+            first,
+            Err(StoreError::Unavailable),
+            "append must report failure"
+        );
+        // The state the bug leaves: the entry is still in the log and verifies.
+        assert_eq!(
+            lines(&path),
+            1,
+            "entry still present after a failed rollback"
+        );
+        assert!(sink.verify_own(None).is_ok(), "the leftover entry verifies");
+
+        // A retry (now with everything healthy) must not write a duplicate entry.
+        fail.store(false, Ordering::SeqCst);
+        let retry = sink.append(entry);
+        let n = lines(&path);
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(
+            retry,
+            Err(StoreError::Unavailable),
+            "poisoned sink must refuse"
+        );
+        assert!(sink.is_poisoned());
+        assert_eq!(n, 1, "retry wrote a duplicate entry");
+    }
+
+    /// A failed append whose rollback works leaves no entry and does not poison.
+    #[test]
+    fn successful_rollback_does_not_poison() {
+        let dir =
+            std::env::temp_dir().join(format!("dos-audit-rollback-ok-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("audit.log");
+        let fail = Arc::new(AtomicBool::new(true));
+        let sink = FileSink::open_with_anchor(
+            &path,
+            &[9u8; 32],
+            Some(Box::new(FlakyAnchor(fail.clone()))),
+        )
+        .unwrap();
+        let entry = br#"{"kind":"outcome","ran":true,"tok":"t1"}"#;
+        assert_eq!(sink.append(entry), Err(StoreError::Unavailable));
+        assert_eq!(lines(&path), 0);
+        fail.store(false, Ordering::SeqCst);
+        let r = sink.append(entry);
+        let n = lines(&path);
+        let _ = fs::remove_dir_all(&dir);
+        assert!(r.is_ok(), "{r:?}");
+        assert_eq!(n, 1);
+    }
 }
