@@ -621,3 +621,52 @@ holds the bucket is still an escape. Design: `design/audit-s3-anchor.md` (an `S3
 `dos_audit::Anchor`, entries plus signed heads, put-only role, MinIO object-lock test in CI as
 a stand-in, real AWS as a manual owner step). Not implemented yet; condition (b) of E-GU-1
 item 5 stays OPEN until it is implemented and the release-gate test passes.
+
+## RV45 (PR #45 review, 2026-12-29): audit anchor lockout after a publish that failed late (pre-existing, owner decision)
+
+Found while fixing RV45-1 (durable poison after a failed rollback, `crates/dos-audit/src/sink.rs`).
+Not introduced by #45; recorded here, not fixed.
+
+`FileSink::append` writes and syncs the entry, then publishes the new head to the anchor; if
+`Anchor::publish` returns Err the entry is rolled back (truncated). If the publish actually took
+effect before reporting Err (a remote anchor whose request landed but whose reply was lost; a
+`FileAnchor` whose `rename` completed but was reported failed), the rollback succeeds and the
+anchor now names a head (`seq`, `entry_hash`) that is no longer in the log. From then on
+`check_against_anchor` sees a log shorter than its anchor (the same shape as a truncation attack)
+and refuses every append: the sink is locked out, fail closed, so every audited call is refused
+until an owner intervenes. The two cases cannot be told apart from the log alone.
+
+Options: (1) keep the lockout (fail closed; owner inspects, then re-anchors to the real head with
+an explicit, audited tool); (2) on a publish error, re-read the anchor before rolling back and keep
+the entry when the anchor already names it (Err then becomes "unknown", needing the same durable
+poison as RV45-1); (3) make publishing idempotent and verifiable (anchor returns a signed receipt).
+
+Decision needed: which option, and whether a re-anchor tool is acceptable (it can mask a real
+truncation if misused).
+
+## RV45-W6 (PR #45 review rounds 2-3, 2026-12-30): audit poison gaps and the recovery contract (owner decision; W6 acceptance)
+
+State at PR #45 (`crates/dos-audit/src/sink.rs`): a failed append writes `<log>.poisoned` before its
+rollback; a failed rollback also poisons the log for every sink in the process. Proposed recovery
+contract, **not yet approved by the owner**: stop the processes, verify the log and anchor, decide
+whether the named entry stands, delete the marker, restart. Deleting the marker is not evidence that
+the log is sound; the restarted process re-checks the tail, and the whole log only when it is ahead
+of its anchor.
+
+Open gaps. Each has an `#[ignore]`d acceptance test in `sink.rs` that fails today:
+1. The rollback AND the marker write both fail, then a restart: no durable poison, so the retry is
+   appended (`w6_rollback_and_marker_both_fail_then_a_restart_refuses_the_retry`). It cannot be
+   closed inside the sink when the filesystem refuses both truncate and create. A candidate rule:
+   refuse a log that is ahead of its anchor until the owner verifies it. That rule also covers gap
+   4, at the cost of an owner step after every crash.
+2. Rotation by rename: the marker follows the name, so the rotated log accepts the retry after a
+   restart (`w6_a_renamed_poisoned_log_refuses_the_retry`). The new log at the old path is refused
+   by the stale marker, which fails closed (tested).
+3. A hard link to the poisoned log (RV45-3, probe `rv45b_alias_probe.rs`): the registry, marker and
+   lock are keyed by path. Proposed fix: refuse to write through a log with more than one link,
+   under the lock, using the same check as #67 E-A2 (`single_link`, same-file + winapi-util).
+   Same mechanism, so no conflict; land #67 first or port it unchanged.
+4. A crash after the entry is synced and before the append returns leaves an unacknowledged entry.
+   It needs idempotency (a caller intent id the sink can look up) or reconciliation; blind retry is
+   not acceptable.
+Until these are closed, there is no claim of exactly-once or crash-safe audit logging.
