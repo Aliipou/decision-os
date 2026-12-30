@@ -1,0 +1,79 @@
+name: review-rv
+on:
+  push:
+    branches: ["review/rv60"]
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  PR60: 1d24851be8960ec524de7d6b46ba0aab5d0ffcbe
+  PR58: 29469ff182204a6bf65115b632c0ebdf3f82a12e
+  PR37: 349db37d541996b3d316d9469875af717060f12d
+jobs:
+  probes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "mcp==1.12.4"
+      - run: rustup show active-toolchain || rustup toolchain install
+      - name: build the fake server
+        run: cargo build --locked -p dos-exec --bin dos-exec-fake-mcp
+      - name: rv60-1 CR smuggling
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p dos-gateway --test rv60_smuggle -- --nocapture
+      - name: rv60-2 upgrade from the Python gateway
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p dos-cli --test rv60_upgrade -- --nocapture
+      - name: rv60-3 duplicate id
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p dos-gateway --test rv60_duplicate_id -- --nocapture
+      - name: rv60-4 approval provenance
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p dos-gateway --test rv60_approval_audit -- --nocapture
+      - name: rv60-5 ungated methods
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p dos-gateway --test rv60_ungated_methods -- --nocapture
+      - name: rv60-6 provider-side MCP through the model proxy
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p dos-gateway --test rv60_provider_mcp -- --nocapture
+  merge-58:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - run: rustup show active-toolchain || rustup toolchain install
+      - name: merge 58 into 60 (keep both sides of ESCALATION.md)
+        run: |
+          set -e
+          git config user.name rv && git config user.email rv@example.invalid
+          git checkout -q --detach "$PR60"
+          git merge --no-commit "$PR58" || true
+          git diff --name-only --diff-filter=U
+          test "$(git diff --name-only --diff-filter=U)" = "ESCALATION.md"
+          sed -i -E '/^(<<<<<<< |=======$|>>>>>>> )/d' ESCALATION.md
+      - run: cargo test --locked --no-fail-fast -p dos-decision -p dos-exec -p dos-gateway -p dos-cli
+  merge-37:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - run: rustup show active-toolchain || rustup toolchain install
+      - name: merge 37 into 60 (usage string of 37, without --path legacy)
+        run: |
+          set -e
+          git config user.name rv && git config user.email rv@example.invalid
+          git checkout -q --detach "$PR60"
+          git merge --no-commit "$PR37" || true
+          test "$(git diff --name-only --diff-filter=U)" = "crates/dos-cli/src/lib.rs"
+          sed -i -E '/^<<<<<<< /,/^=======$/d; /^>>>>>>> /d; s/legacy\|trusted/trusted/g' crates/dos-cli/src/lib.rs
+      - run: cargo test --locked --no-fail-fast -p dos-exec -p dos-gateway -p dos-cli
+      - name: boundary tests that need root
+        if: ${{ !cancelled() }}
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo -E
+        run: cargo test --locked --no-fail-fast -p dos-exec --test os_boundary_linux -- --ignored --test-threads=1
