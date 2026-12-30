@@ -138,7 +138,7 @@ The benchmark program is a throwaway outside the repo. It is not committed.
 | Kani harnesses | all prove | 20 (11 `dos-core`, 9 `dos-authority`) | all verify in CI |
 | Lean theorems | 0 `sorry`, standard axioms | 68 in 4 files | checked locally with Lean 4.36.0, CI pending |
 | Fuzz targets | build in CI | 5 written in `fuzz/` | build and CI run not verified (the audit target was never built, status/audit.md) |
-| Locked dependencies | no open advisory | 104 packages | 1 open: RUSTSEC-2026-0573 in the frozen oracle (E9) |
+| Locked dependencies | no open advisory | 104 packages | 1 open: RUSTSEC-2026-0573 in the frozen oracle (E9); retired 2026-12-29 with the oracle copy (D-10) |
 | Workflows | n/a | 11 | all green on `ecb093b` except supply chain |
 | Red-team rounds | each crate | 8 findings files | none yet on store, exec, llm, ui, cli |
 | Verifier rounds | each crate | 0 | not started |
@@ -216,6 +216,8 @@ canonicalization and complete mediation are OPEN. Status and the F3 list are in
   that blocks the merge is E9: the supply-chain job in the frozen oracle's CI fails on
   RUSTSEC-2026-0573. A time-boxed ignore under `conformance/oracle-locks/` is prepared but not
   wired in, because it weakens a security gate and the owner decides that.
+  Retired 2026-12-29 (D-10): `oracle/sluicegate-py` and its workflows were removed, so the
+  exception and the job it gated no longer exist here (see ESCALATION.md E9 note).
 - **Merged into `rust/integrate` (local, not pushed):** `fix/pep-gateway`, `task/owner-domain`
   (with its Lean theorem), `task/strict`. `review/rt-pep` is inside `fix/pep-gateway`.
 - **PR #17** (`task/trusted-path-1`): red-team round 1 (RT-TP1-01..04: forged and reused

@@ -5,7 +5,7 @@ Imported on 2026-11-28 from the owner's private repo `Aliipou/sg-rust-verif-lab`
 Rocq 9 with Iris and HeapLang.
 
 ## What it is
-A HeapLang model of `validate_chain` from the OLD kernel (`oracle/sluicegate-py/authgate-kernel`
+A HeapLang model of `validate_chain` from the OLD kernel (`Aliipou/sluicegate@c731f31:authgate-kernel`, formerly `oracle/sluicegate-py/authgate-kernel`
 `dag.rs`, leaf first), and machine-checked proofs about it: attenuation never amplifies rights,
 the walk respects depth, epoch, signature, root, resource and parent binding, and a bundle-lookup
 variant with a key-aware signature oracle (`root_key` vs `issuer_key`). `Print Assumptions` is
