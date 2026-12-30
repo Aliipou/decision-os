@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 dos-core = { path = "../dos-core" }
+dos-authority = { path = "../dos-authority" }
 
 [dev-dependencies]
 dos-pep = { path = "../dos-pep" }

@@ -141,6 +141,21 @@ impl BuiltinPdp {
         })
     }
 
+    /// As [`BuiltinPdp::decide_owned`], and no principal of the chain is disqualified
+    /// ([`crate::chain::verify_chain_live`]). The kernel minter uses this path.
+    pub fn decide_live<A: TrustAnchors + ?Sized, R: RevocationSource + ?Sized>(
+        &self,
+        chain: &[SignedCapability],
+        request: &Request<'_>,
+        anchors: &A,
+        revocations: &R,
+        now_unix_ms: i64,
+    ) -> AuthorityDecision {
+        self.decide_with(request, || {
+            crate::chain::verify_chain_live(chain, anchors, revocations, now_unix_ms)
+        })
+    }
+
     fn decide_with(
         &self,
         request: &Request<'_>,

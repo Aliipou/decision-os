@@ -14,7 +14,10 @@ use dos_core::canon::{self, Value};
 use dos_core::sign::{Domain, Kid, Signature, SigningKey, VerifyingKey};
 use dos_core::store::KeyStore;
 
-use crate::cap::{CapId, MAX_SAFE_INTEGER, VERSION, as_str, as_uint, uint_value};
+use crate::cap::{
+    CapId, Link, MAX_SAFE_INTEGER, SignedCapability, VERSION, as_str, as_uint, uint_value,
+};
+use crate::chain::authenticate_chain;
 use crate::error::AuthorityError;
 
 /// Largest accepted encoding of a signed notice.
@@ -102,12 +105,15 @@ impl SignedRevocation {
         &self.notice
     }
 
-    pub fn to_jcs(&self) -> Result<Vec<u8>, AuthorityError> {
-        let v = Value::Object(alloc::vec![
+    pub fn to_value(&self) -> Result<Value, AuthorityError> {
+        Ok(Value::Object(alloc::vec![
             ("notice".to_string(), self.notice.to_value()?),
             ("sig".to_string(), Value::String(self.sig.to_hex())),
-        ]);
-        canon::to_jcs(&v).map_err(|_| AuthorityError::BadValue)
+        ]))
+    }
+
+    pub fn to_jcs(&self) -> Result<Vec<u8>, AuthorityError> {
+        canon::to_jcs(&self.to_value()?).map_err(|_| AuthorityError::BadValue)
     }
 
     /// Strict decode. Verification is a separate step ([`SignedRevocation::verify`]).
@@ -116,7 +122,12 @@ impl SignedRevocation {
             return Err(AuthorityError::TooLarge);
         }
         let v = canon::parse_strict(bytes).map_err(|_| AuthorityError::BadEncoding)?;
-        let Value::Object(m) = &v else {
+        SignedRevocation::from_value(&v)
+    }
+
+    /// Strict decode of an already parsed value (same rules as [`SignedRevocation::parse`]).
+    pub fn from_value(v: &Value) -> Result<SignedRevocation, AuthorityError> {
+        let Value::Object(m) = v else {
             return Err(AuthorityError::BadShape);
         };
         if m.len() != 2 || m.iter().any(|(k, _)| k != "notice" && k != "sig") {
@@ -144,6 +155,62 @@ impl SignedRevocation {
             body_jcs,
             sig,
         })
+    }
+
+    /// Holder revocation (E41, J3-05, J5-01): verifies this notice against `chain`, the
+    /// authentic chain (root trusted by `keys` at `now_unix_ms`) that contains the target.
+    ///
+    /// The signer must be the issuer of the target link or of a link above it: the root
+    /// anchor (link 0) or the holder of any ancestor capability (the subject of link
+    /// `j - 1` issues link `j`). The delegate (the target's subject), its descendants, an
+    /// operator and any other key are refused (`RevokerNotAncestor`). No signature of the
+    /// delegate is needed, so the delegate cannot block it. Liveness of the chain is not
+    /// required: an expired or already revoked link may be revoked again.
+    ///
+    /// Returns the index of the target in `chain`; the record to keep is
+    /// `chain[..=index]` plus this notice.
+    pub fn verify_holder<K: KeyStore + ?Sized>(
+        &self,
+        chain: &[SignedCapability],
+        keys: &K,
+        now_unix_ms: i64,
+    ) -> Result<usize, AuthorityError> {
+        authenticate_chain(chain, keys, now_unix_ms)?;
+        let target = chain
+            .iter()
+            .position(|l| l.id() == &self.notice.target)
+            .ok_or(AuthorityError::TargetNotInChain)?;
+        let above = chain
+            .get(..=target)
+            .ok_or(AuthorityError::TargetNotInChain)?;
+        let signer = above
+            .iter()
+            .position(|l| l.capability().kid() == &self.notice.kid)
+            .ok_or(AuthorityError::RevokerNotAncestor)?;
+        let link = above
+            .get(signer)
+            .ok_or(AuthorityError::RevokerNotAncestor)?;
+        let vk = match link.capability().link() {
+            Link::Root => {
+                let bytes = keys
+                    .verifying_key(&self.notice.kid.to_hex(), now_unix_ms)
+                    .map_err(|_| AuthorityError::StoreUnavailable)?
+                    .ok_or(AuthorityError::UntrustedRoot)?;
+                VerifyingKey::from_bytes(&bytes).map_err(|_| AuthorityError::UntrustedRoot)?
+            }
+            Link::Delegated { issuer_key, .. } => **issuer_key,
+        };
+        vk.verify_with_kid(
+            Domain::Revocation,
+            &self.body_jcs,
+            &self.sig,
+            &self.notice.kid,
+        )
+        .map_err(|e| match e {
+            dos_core::sign::SignError::KidMismatch => AuthorityError::KidMismatch,
+            _ => AuthorityError::BadSignature,
+        })?;
+        Ok(target)
     }
 
     /// Strict verification against a trusted root key (by `kid`) at `now_unix_ms`.
