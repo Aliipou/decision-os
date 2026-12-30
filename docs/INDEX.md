@@ -12,7 +12,9 @@ and `spec/KNOWN_GAPS.md` records the disagreement.
 
 - [Rewrite plan](../RUST_REWRITE.md) and [how work is run](../CLAUDE.md)
 - [Project guide: rules, parts, benchmarks, state](PROJECT.md)
+- [Proof status, layer by layer](PROOF_STATUS.md)
 - [Known gaps](../spec/KNOWN_GAPS.md)
+- [Run the gate as its own user](gate-setup.md)
 - [Branch and PR inventory, merge order](BRANCH_INVENTORY.md) (snapshot 2026-12-14)
 
 ## Rust implementation: audit log (`dos-audit`)
@@ -32,7 +34,7 @@ and `spec/KNOWN_GAPS.md` records the disagreement.
 
 ## Formal
 
-- This repository: [formal/audit/](../formal/audit/) (Lean 4 models of the audit chain and the verdict logic).
+- This repository: [proof status](PROOF_STATUS.md), then [formal/](../formal/README.md): Lean 4 models of the audit chain, verdicts, authority, consent, enforcement point and the whole stack.
 - SG: [formal/](../oracle/sluicegate-py/formal/) (Lean 4, TLA+, Kani), [axiomatic foundation](../oracle/sluicegate-py/AXIOMATIC_FOUNDATION.md)
 
 ## Decisions and positioning
