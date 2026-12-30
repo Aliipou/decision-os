@@ -1,0 +1,19 @@
+path,reason,plan
+# Every file outside oracle/ that is not Rust, Lean, Rocq, TLA+, shell or page markup needs a row here.
+# Checked by crates/dos-conformance/tests/language_policy.rs. Rules: docs/LANGUAGE_POLICY.md.
+.claude/hooks/guard.py,repository process hook; never shipped,port to a small Rust binary (owner-protected path)
+conformance/adapters/oracle-decision-os-min/adapter.py,runs the frozen Python reference,delete together with the reference
+conformance/gen/install_from_oracle.py,writes vectors from the frozen Python reference,delete when the vectors are frozen (PR #72)
+conformance/gen/llm_from_oracle.py,writes vectors from the frozen Python reference,delete when the vectors are frozen (PR #72)
+conformance/gen/policy_from_oracle.py,writes vectors from the frozen Python reference,delete when the vectors are frozen (PR #72)
+conformance/gen/verdict_from_oracle.py,writes vectors from the frozen Python reference,delete when the vectors are frozen (PR #72)
+crates/dos-core/tests/jcs/differential.py,independent second implementation for a differential test,keep; test only
+crates/dos-core/tests/jcs/gen_vectors.py,independent second implementation for a differential test,keep; test only
+formal/stack/assemble.py,builds generated Lean files,port to a Lean script
+formal/stack/mutants.py,proof mutation gate,port to Rust or shell without weakening the gate
+scripts/check_advisory_expiry.py,checks that advisory exceptions expire,port to Rust
+scripts/gate_user/agent_attacks.py,plays the attacking agent in the bypass test,port to Rust
+scripts/gate_user/cloud_backend.py,fake cloud service in the bypass test,port to Rust
+scripts/gate_user/cloud_mcp_server.py,fake MCP server in the bypass test,port to Rust
+tests/docs/test_owner_decisions.py,checks a document,port to a cargo test
+tests/redteam/sign_diff/gen.py,independent second implementation for a differential test,keep; test only
